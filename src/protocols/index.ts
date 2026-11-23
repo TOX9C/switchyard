@@ -1,9 +1,12 @@
-import { DirectError } from "../domain/errors.ts";
+import type { DirectError } from "../domain/errors.ts";
 import type { ClientProtocol, UpstreamProtocol } from "../domain/types.ts";
 import { chatCodec } from "./chat.ts";
 import { anthropicCodec } from "./anthropic.ts";
 import { responsesCodec } from "./responses.ts";
+import { geminiCodec } from "./gemini.ts";
+import { antigravityCodec } from "./antigravity.ts";
 import type { SseEvent } from "./sse.ts";
+import type { AntigravityContext } from "./antigravity.ts";
 
 export type { SseEvent } from "./sse.ts";
 export { encodeSse, parseSse } from "./sse.ts";
@@ -36,11 +39,17 @@ export const codecs: Record<"openai-chat" | "anthropic" | "openai-responses", Pr
 	"openai-responses": responsesCodec,
 };
 
+export const upstreamCodecs = {
+	gemini: geminiCodec,
+	antigravity: antigravityCodec,
+} satisfies Record<"gemini" | "antigravity", Omit<ProtocolCodec, "errorBody">>;
+
 export function translateRequest(
 	from: ClientProtocol,
 	to: UpstreamProtocol,
 	body: unknown,
 	model: string,
+	ctx?: AntigravityContext,
 ): unknown {
 	if (from === to) {
 		return typeof body === "object" && body !== null && !Array.isArray(body)
@@ -48,8 +57,11 @@ export function translateRequest(
 			: body;
 	}
 	const chat = codecs[from].requestToChat(body);
-	if (to !== "openai-chat" && to !== "anthropic" && to !== "openai-responses") {
-		throw new DirectError(501, "INVALID_REQUEST", "upstream codec not built yet");
+	if (to === "gemini") {
+		return upstreamCodecs.gemini.requestFromChat(chat, model);
+	}
+	if (to === "antigravity") {
+		return antigravityCodec.requestFromChat(chat, model, ctx);
 	}
 	return codecs[to].requestFromChat(chat, model);
 }
