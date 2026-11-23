@@ -1,6 +1,5 @@
 node_modules/
 dist/
-spike/
 *.sqlite
 *.sqlite-*
 secret.key
