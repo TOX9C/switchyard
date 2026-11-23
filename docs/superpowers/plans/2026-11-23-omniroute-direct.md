@@ -26,6 +26,8 @@
 - An upstream `Retry-After` value (delta-seconds or HTTP date) overrides `cooldownMs` after clamping to 0–21_600_000.
 - After 2 consecutive auth failures (401/403), a key becomes `invalid`. A 402 invalidates it immediately. A success resets failures and clears cooldown. Only the Providers UI "Reset key" restores an invalid key.
 - After output is committed (the first byte written to the client), no further key attempt is allowed.
+- Upstream requests have no timeout after the connection is established. Only client abort ends them. NVIDIA Kimi was measured at a 160 s time to first byte (`docs/spike-findings.md`). Fastify's `requestTimeout`, `connectionTimeout`, and `keepAliveTimeout` must not cut a waiting stream, and undici's `headersTimeout`/`bodyTimeout` are set to 0.
+- Credential labels are user-defined and never default to an account email. OAuth credentials default to the connection ID.
 - Logs: a 200-entry in-memory ring. Prompts and response bodies are never stored.
 - Unknown token counts stay `null`, never `0`. TPS is `output / ((finished - firstToken)/1000)` and stays `null` when the first-token time or output tokens are unknown.
 - Day boundaries use the `TZ` env, which defaults to `Asia/Baghdad`.
