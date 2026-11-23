@@ -1,0 +1,554 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseRoute } from "../../src/domain/route.ts";
+import { DirectError } from "../../src/domain/errors.ts";
+import {
+	connectionKey,
+	credentialKey,
+	type KeyState,
+} from "../../src/storage/repo.ts";
+import { DEFAULT_KEY_POLICY, type KeyPolicy } from "../../src/domain/types.ts";
+import { resolveRoute, type ResolvedRoute } from "../../src/pipeline/resolve.ts";
+import { executeRequest, type PipelineDeps } from "../../src/pipeline/execute.ts";
+import { createMemorySink } from "../../src/pipeline/sink.ts";
+import {
+	addConnection,
+	addCredential,
+	addProvider,
+	chatChunk,
+	chatDoneChunk,
+	chatRequestBody,
+	jsonScript,
+	makeDeps,
+	makeRepoEnv,
+	rawScript,
+	sseScript,
+	hangScript,
+	startMockUpstream,
+	type DepsEnv,
+	type MockUpstream,
+	type RepoEnv,
+} from "./helpers.ts";
+
+const CHAT_OK = {
+	id: "chatcmpl-1",
+	object: "chat.completion",
+	choices: [
+		{
+			index: 0,
+			message: { role: "assistant", content: "all good" },
+			finish_reason: "stop",
+		},
+	],
+	usage: { prompt_tokens: 3, completion_tokens: 2 },
+};
+
+const GEMINI_OK = {
+	candidates: [
+		{
+			index: 0,
+			content: { role: "model", parts: [{ text: "gemini says hi" }] },
+			finishReason: "STOP",
+		},
+	],
+	usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 3 },
+};
+
+type Fixture = {
+	env: RepoEnv;
+	mock: MockUpstream;
+	depsEnv: DepsEnv;
+	route: ResolvedRoute;
+	connKey: string;
+};
+
+async function fixture(
+	opts: {
+		providerId?: string;
+		baseUrl?: string;
+		connectionId?: string;
+		policy?: Partial<KeyPolicy>;
+		creds?: { id: string; secret: string; priority?: number; label?: string }[];
+		extraConnections?: { id: string }[];
+	} = {},
+): Promise<Fixture> {
+	const mock = await startMockUpstream();
+	const env = makeRepoEnv();
+	const provider = addProvider(env.repo, {
+		id: opts.providerId ?? "nvidia",
+		baseUrl: opts.baseUrl ?? mock.url,
+	});
+	const conn = addConnection(env.repo, {
+		id: opts.connectionId ?? "main",
+		providerId: provider.id,
+		keyPolicy: { ...DEFAULT_KEY_POLICY, ...opts.policy },
+	});
+	for (const c of opts.creds ?? []) {
+		addCredential(env.repo, conn, c.id, c.secret, {
+			priority: c.priority ?? 1,
+			label: c.label,
+		});
+	}
+	for (const extra of opts.extraConnections ?? []) {
+		addConnection(env.repo, { id: extra.id, providerId: provider.id });
+	}
+	const depsEnv = makeDeps(env.repo);
+	const route = resolveRoute(
+		parseRoute(`${provider.id}@${conn.id}/m`),
+		"openai-chat",
+		env.repo,
+	);
+	return { env, mock, depsEnv, route, connKey: connectionKey(provider.id, conn.id) };
+}
+
+async function cleanup(f: Fixture) {
+	f.env.cleanup();
+	await f.mock.close();
+}
+
+function run(
+	f: Fixture,
+	opts: { stream?: boolean; body?: unknown; signal?: AbortSignal; client?: string } = {},
+) {
+	const sink = createMemorySink();
+	const controller = new AbortController();
+	const signal = opts.signal ?? controller.signal;
+	const p = executeRequest(
+		{
+			requestId: "req-1",
+			client: opts.client ?? "test",
+			route: f.route,
+			body: opts.body ?? chatRequestBody("m", opts.stream ?? false),
+			stream: opts.stream ?? false,
+			signal,
+			sink,
+		},
+		f.depsEnv.deps,
+	);
+	return { sink, controller, p };
+}
+
+async function waitFor(cond: () => boolean, what: string, timeoutMs = 3000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!cond()) {
+		if (Date.now() > deadline) throw new Error(`waitFor timed out: ${what}`);
+		await new Promise((r) => setTimeout(r, 5));
+	}
+}
+
+function lastLog(f: Fixture) {
+	const snap = f.depsEnv.logs.snapshot();
+	return snap[snap.length - 1];
+}
+
+test("exact route only: provider b is never contacted", async () => {
+	const mockA = await startMockUpstream();
+	const mockB = await startMockUpstream();
+	const env = makeRepoEnv();
+	try {
+		addProvider(env.repo, { id: "a", baseUrl: mockA.url });
+		addProvider(env.repo, { id: "b", baseUrl: mockB.url });
+		const connA = addConnection(env.repo, { id: "main", providerId: "a" });
+		addConnection(env.repo, { id: "main", providerId: "b" });
+		addCredential(env.repo, connA, "k1", "sec-a");
+		mockA.setScript("sec-a", jsonScript(500, { error: { message: "boom" } }));
+		const depsEnv = makeDeps(env.repo);
+		const route = resolveRoute(parseRoute("a/x"), "openai-chat", env.repo);
+		const sink = createMemorySink();
+		await executeRequest(
+			{
+				requestId: "r1",
+				client: "test",
+				route,
+				body: chatRequestBody("x"),
+				stream: false,
+				signal: new AbortController().signal,
+				sink,
+			},
+			depsEnv.deps,
+		);
+		assert.equal(sink.status, 502);
+		assert.equal(mockB.requests.length, 0);
+	} finally {
+		env.cleanup();
+		await mockA.close();
+		await mockB.close();
+	}
+});
+
+test("rotates to next key on 429 and cools the first", async () => {
+	const f = await fixture({
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1, label: "key-1" },
+			{ id: "k2", secret: "sec-B", priority: 2, label: "key-2" },
+		],
+	});
+	try {
+		f.mock.setScript(
+			"sec-A",
+			jsonScript(429, { error: { message: "slow down" } }, { "retry-after": "30" }),
+		);
+		f.mock.setScript("sec-B", jsonScript(200, CHAT_OK));
+		const { sink, p } = run(f);
+		await p;
+		assert.equal(sink.status, 200);
+		assert.ok(sink.bodyText.includes("all good"));
+		const stateA = f.env.repo.getKeyState(credentialKey(f.connKey, "k1"));
+		assert.equal(stateA.cooldownUntil, f.depsEnv.clock.now + 30_000);
+		const log = lastLog(f);
+		assert.equal(log?.attempts, 2);
+		assert.deepEqual(log?.credentialLabels, ["key-1", "key-2"]);
+		assert.equal(log?.attemptDetails.length, 2);
+		assert.equal(log?.status, "success");
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("all keys cooling returns KEYS_UNAVAILABLE", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A" }] });
+	try {
+		const st = f.env.repo.getKeyState(credentialKey(f.connKey, "k1"));
+		f.env.repo.putKeyState({ ...st, cooldownUntil: f.depsEnv.clock.now + 5000 });
+		const { sink, p } = run(f);
+		await p;
+		assert.equal(sink.status, 503);
+		assert.ok(sink.bodyText.includes("KEYS_UNAVAILABLE"));
+		assert.equal(sink.headers["retry-after"], "5");
+		assert.equal(f.mock.requests.length, 0);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("all keys fail returns ALL_KEYS_FAILED with labels", async () => {
+	const f = await fixture({
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1, label: "key-1" },
+			{ id: "k2", secret: "sec-B", priority: 2, label: "key-2" },
+		],
+	});
+	try {
+		f.mock.setScript("sec-A", jsonScript(500, { error: { message: "e1" } }));
+		f.mock.setScript("sec-B", jsonScript(502, { error: { message: "e2" } }));
+		const { sink, p } = run(f);
+		await p;
+		assert.equal(sink.status, 502);
+		assert.ok(sink.bodyText.includes("ALL_KEYS_FAILED"));
+		assert.ok(sink.bodyText.includes("key-1"));
+		assert.ok(sink.bodyText.includes("key-2"));
+		const log = lastLog(f);
+		assert.equal(log?.status, "error");
+		assert.deepEqual(log?.credentialLabels, ["key-1", "key-2"]);
+		assert.equal(log?.attempts, 2);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("400 is not retried", async () => {
+	const f = await fixture({
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1 },
+			{ id: "k2", secret: "sec-B", priority: 2 },
+		],
+	});
+	try {
+		f.mock.setScript("sec-A", jsonScript(400, { error: { message: "bad request" } }));
+		f.mock.setScript("sec-B", jsonScript(200, CHAT_OK));
+		const { sink, p } = run(f);
+		await p;
+		assert.equal(sink.status, 400);
+		assert.equal(f.mock.hitCount("sec-B"), 0);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("retry delay waits between attempts", async () => {
+	const f = await fixture({
+		policy: { retryDelayMs: 2000 },
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1 },
+			{ id: "k2", secret: "sec-B", priority: 2 },
+		],
+	});
+	try {
+		f.mock.setScript("sec-A", jsonScript(500, { error: { message: "e" } }));
+		f.mock.setScript("sec-B", jsonScript(200, CHAT_OK));
+		const { sink, p } = run(f);
+		await waitFor(() => f.depsEnv.clock.sleepCalls.length === 1, "sleep call");
+		f.depsEnv.clock.releaseSleep();
+		await p;
+		assert.deepEqual(f.depsEnv.clock.sleepCalls, [2000]);
+		assert.equal(sink.status, 200);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("abort during retry delay stops attempts", async () => {
+	const f = await fixture({
+		policy: { retryDelayMs: 2000 },
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1 },
+			{ id: "k2", secret: "sec-B", priority: 2 },
+		],
+	});
+	try {
+		f.mock.setScript("sec-A", jsonScript(500, { error: { message: "e" } }));
+		f.mock.setScript("sec-B", jsonScript(200, CHAT_OK));
+		const sink = createMemorySink();
+		const controller = new AbortController();
+		const p = executeRequest(
+			{
+				requestId: "r1",
+				client: "test",
+				route: f.route,
+				body: chatRequestBody("m"),
+				stream: false,
+				signal: controller.signal,
+				sink,
+			},
+			f.depsEnv.deps,
+		);
+		await waitFor(() => f.depsEnv.clock.sleepCalls.length === 1, "sleep call");
+		controller.abort();
+		await p;
+		assert.equal(f.mock.hitCount("sec-B"), 0);
+		assert.equal(lastLog(f)?.status, "cancelled");
+		assert.equal(sink.committed, false);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("error before first byte retries next key", async () => {
+	const f = await fixture({
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1 },
+			{ id: "k2", secret: "sec-B", priority: 2 },
+		],
+	});
+	try {
+		f.mock.setScript(
+			"sec-A",
+			sseScript([JSON.stringify({ error: { message: "upstream boom", type: "server_error" } })]),
+		);
+		f.mock.setScript("sec-B", sseScript([chatChunk("B says hi"), chatDoneChunk()]));
+		const { sink, p } = run(f, { stream: true });
+		await p;
+		assert.equal(sink.status, 200);
+		assert.ok(sink.bodyText.includes("B says hi"));
+		assert.ok(!sink.bodyText.includes("upstream boom"));
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("no retry after first byte", async () => {
+	const f = await fixture({
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1 },
+			{ id: "k2", secret: "sec-B", priority: 2 },
+		],
+	});
+	try {
+		f.mock.setScript("sec-A", rawScript([`data: ${chatChunk("partial delta")}\n\n`], { destroyAfter: true }));
+		f.mock.setScript("sec-B", sseScript([chatChunk("B"), chatDoneChunk()]));
+		const { sink, p } = run(f, { stream: true });
+		await p;
+		assert.ok(sink.bodyText.includes("partial delta"));
+		assert.ok(sink.bodyText.includes("UPSTREAM_STREAM_ERROR") || sink.bodyText.includes("error"));
+		assert.equal(f.mock.hitCount("sec-B"), 0);
+		assert.equal(lastLog(f)?.status, "error");
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("stream that ends without a terminal marker retries before commit", async () => {
+	const f = await fixture({
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1 },
+			{ id: "k2", secret: "sec-B", priority: 2 },
+		],
+	});
+	try {
+		// 200 SSE stream that ends with zero events: no commit, retryable.
+		f.mock.setScript("sec-A", sseScript([], { end: true }));
+		f.mock.setScript("sec-B", sseScript([chatChunk("B full"), chatDoneChunk()]));
+		const { sink, p } = run(f, { stream: true });
+		await p;
+		assert.equal(sink.status, 200);
+		assert.ok(sink.bodyText.includes("B full"));
+		assert.equal(f.mock.hitCount("sec-A"), 1);
+		assert.equal(f.mock.hitCount("sec-B"), 1);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("concurrent selections see each other", async () => {
+	const f = await fixture({
+		policy: { strategy: "round-robin", stickyLimit: 1 },
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1 },
+			{ id: "k2", secret: "sec-B", priority: 2 },
+		],
+	});
+	try {
+		f.mock.setScript("sec-A", jsonScript(200, CHAT_OK));
+		f.mock.setScript("sec-B", jsonScript(200, CHAT_OK));
+		const r1 = run(f);
+		const r2 = run(f);
+		await Promise.all([r1.p, r2.p]);
+		assert.equal(r1.sink.status, 200);
+		assert.equal(r2.sink.status, 200);
+		const secrets = f.mock.requests.slice(0, 2).map((r) => r.secret);
+		assert.notEqual(secrets[0], secrets[1]);
+		assert.deepEqual(new Set(secrets), new Set(["sec-A", "sec-B"]));
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("client abort closes upstream", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A" }] });
+	try {
+		f.mock.setScript("sec-A", hangScript([`data: ${chatChunk("partial")}\n\n`]));
+		const sink = createMemorySink();
+		const controller = new AbortController();
+		const before = f.mock.closedSocketCount();
+		const p = executeRequest(
+			{
+				requestId: "r1",
+				client: "test",
+				route: f.route,
+				body: chatRequestBody("m", true),
+				stream: true,
+				signal: controller.signal,
+				sink,
+			},
+			f.depsEnv.deps,
+		);
+		await waitFor(() => sink.committed, "stream commit");
+		controller.abort();
+		await p;
+		await waitFor(
+			() => f.mock.closedSocketCount() > before,
+			"upstream socket close",
+			1000,
+		);
+		assert.equal(lastLog(f)?.status, "cancelled");
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("CONNECTION_REQUIRED before any upstream call", async () => {
+	const f = await fixture({
+		extraConnections: [{ id: "second" }],
+		creds: [{ id: "k1", secret: "sec-A" }],
+	});
+	try {
+		assert.throws(
+			() => resolveRoute(parseRoute("nvidia/m"), "openai-chat", f.env.repo),
+			(e) => e instanceof DirectError && e.status === 409 && e.code === "CONNECTION_REQUIRED",
+		);
+		assert.equal(f.mock.requests.length, 0);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("unknown model passes through with provider default protocol", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A" }] });
+	try {
+		f.mock.setScript("sec-A", jsonScript(200, CHAT_OK));
+		const sink = createMemorySink();
+		const route = resolveRoute(parseRoute("nvidia/never-heard-of-this"), "openai-chat", f.env.repo);
+		await executeRequest(
+			{
+				requestId: "r1",
+				client: "test",
+				route,
+				body: chatRequestBody("never-heard-of-this"),
+				stream: false,
+				signal: new AbortController().signal,
+				sink,
+			},
+			f.depsEnv.deps,
+		);
+		assert.equal(sink.status, 200);
+		assert.equal(f.mock.requests[0]?.url, "/chat/completions");
+		assert.ok(f.mock.requests[0]?.body.includes("never-heard-of-this"));
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("model record overrides protocol and base URL", async () => {
+	const mock2 = await startMockUpstream();
+	const env = makeRepoEnv();
+	try {
+		addProvider(env.repo, { id: "opencode", baseUrl: "http://127.0.0.1:1" });
+		const conn = addConnection(env.repo, { id: "main", providerId: "opencode" });
+		addCredential(env.repo, conn, "k1", "sec-G");
+		env.repo.upsertModel({
+			providerId: "opencode",
+			connectionId: connectionKey("opencode", "main"),
+			model: "gemini-4-argon",
+			upstreamProtocol: "gemini",
+			upstreamBaseUrl: mock2.url,
+			source: "manual",
+			enabled: true,
+		});
+		mock2.setScript("sec-G", jsonScript(200, GEMINI_OK));
+		const depsEnv = makeDeps(env.repo);
+		const route = resolveRoute(parseRoute("opencode/gemini-4-argon"), "openai-chat", env.repo);
+		assert.equal(route.upstreamProtocol, "gemini");
+		assert.equal(route.upstreamBaseUrl, mock2.url);
+		const sink = createMemorySink();
+		await executeRequest(
+			{
+				requestId: "r1",
+				client: "test",
+				route,
+				body: chatRequestBody("gemini-4-argon"),
+				stream: false,
+				signal: new AbortController().signal,
+				sink,
+			},
+			depsEnv.deps,
+		);
+		assert.equal(sink.status, 200);
+		assert.ok(sink.bodyText.includes("gemini says hi"));
+		assert.equal(mock2.requests.length, 1);
+		assert.ok(mock2.requests[0]?.url.includes("/models/gemini-4-argon:generateContent"));
+		assert.ok(mock2.requests[0]?.body.includes('"contents"'));
+	} finally {
+		env.cleanup();
+		await mock2.close();
+	}
+});
+
+test("error messages are sanitized", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A" }] });
+	try {
+		f.mock.setScript(
+			"sec-A",
+			jsonScript(400, { error: { message: "auth failed Bearer sk-live-xyz123456" } }),
+		);
+		const { sink, p } = run(f);
+		await p;
+		assert.equal(sink.status, 400);
+		assert.ok(!sink.bodyText.includes("sk-live-xyz123456"));
+		assert.ok(!sink.bodyText.includes("Bearer sk-live"));
+		const logText = JSON.stringify(lastLog(f));
+		assert.ok(!logText.includes("sk-live-xyz123456"));
+		assert.ok(sink.bodyText.includes("[redacted]"));
+	} finally {
+		await cleanup(f);
+	}
+});

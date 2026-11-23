@@ -1,0 +1,189 @@
+import type { ErrorCode } from "../domain/errors.ts";
+import type { KeyOutcome } from "../keys/outcome.ts";
+import {
+	encodeSse,
+	parseSse,
+	type ChatChunk,
+	type ProtocolCodec,
+	type Usage,
+} from "../protocols/index.ts";
+import { sanitizeMessage } from "./sanitize.ts";
+import type { ClientSink } from "./sink.ts";
+
+const SSE_HEADERS: Record<string, string> = {
+	"content-type": "text/event-stream; charset=utf-8",
+	"cache-control": "no-cache",
+};
+
+export interface StreamRunContext {
+	sink: ClientSink;
+	signal: AbortSignal;
+	upstreamCodec: Omit<ProtocolCodec, "errorBody">;
+	clientCodec: ProtocolCodec;
+	sameProtocol: boolean;
+	model: string;
+	now: () => number;
+}
+
+export type StreamRunResult =
+	| { kind: "success"; usage: Usage | null; firstTokenAt: number | null }
+	| { kind: "retryable"; outcome: KeyOutcome; message: string }
+	| {
+			kind: "committed-error";
+			outcome: KeyOutcome;
+			code: ErrorCode;
+			message: string;
+	  }
+	| { kind: "abort" };
+
+function errorMessageOf(chunk: ChatChunk): string | null {
+	const e = chunk.error;
+	if (e === undefined || e === null) return null;
+	if (typeof e === "object") {
+		const m = (e as Record<string, unknown>).message;
+		if (typeof m === "string" && m !== "") return m;
+	}
+	return "upstream stream error";
+}
+
+function observeChunk(
+	chunk: ChatChunk,
+	st: { firstTokenAt: number | null; sawTerminal: boolean; now: () => number },
+): void {
+	const choices = chunk.choices;
+	if (!Array.isArray(choices)) return;
+	const choice = choices[0];
+	if (typeof choice !== "object" || choice === null) return;
+	const c = choice as Record<string, unknown>;
+	const finish = c.finish_reason;
+	if (typeof finish === "string" && finish !== "") st.sawTerminal = true;
+	const delta = c.delta;
+	if (typeof delta !== "object" || delta === null) return;
+	const d = delta as Record<string, unknown>;
+	const hasContent =
+		(typeof d.content === "string" && d.content !== "") ||
+		(typeof d.reasoning_content === "string" && d.reasoning_content !== "") ||
+		(Array.isArray(d.tool_calls) && d.tool_calls.length > 0);
+	if (hasContent && st.firstTokenAt === null) st.firstTokenAt = st.now();
+}
+
+function mergeUsage(a: Usage | null, b: Usage): Usage {
+	if (a === null) return { ...b };
+	return {
+		inputTokens: b.inputTokens ?? a.inputTokens,
+		outputTokens: b.outputTokens ?? a.outputTokens,
+		cachedInputTokens: b.cachedInputTokens ?? a.cachedInputTokens,
+		reasoningTokens: b.reasoningTokens ?? a.reasoningTokens,
+	};
+}
+
+// Reads the upstream SSE stream for one attempt. Client output is buffered
+// until the first non-error translated event exists (the commit rule); before
+// that point every failure is retryable, after it failures become terminal
+// client-protocol error events.
+export async function runUpstreamStream(
+	body: ReadableStream<Uint8Array>,
+	ctx: StreamRunContext,
+): Promise<StreamRunResult> {
+	const toChat = ctx.upstreamCodec.streamToChat();
+	const fromChat = ctx.clientCodec.streamFromChat(ctx.model);
+	const pending: Uint8Array[] = [];
+	const st = { firstTokenAt: null as number | null, sawTerminal: false, now: ctx.now };
+	let usage: Usage | null = null;
+	let doneSeen = false;
+
+	const writeOut = (bytes: Uint8Array): void => {
+		if (ctx.sink.committed) {
+			ctx.sink.write(bytes);
+			return;
+		}
+		pending.push(bytes);
+		ctx.sink.start(200, SSE_HEADERS);
+		for (const b of pending) ctx.sink.write(b);
+		pending.length = 0;
+	};
+
+	const emitErrorTail = (message: string, code: ErrorCode): void => {
+		const chunk: ChatChunk = {
+			error: { message: sanitizeMessage(message), type: "server_error", code },
+		};
+		for (const e of fromChat.push(chunk)) writeOut(encodeSse(e));
+		for (const e of fromChat.end()) writeOut(encodeSse(e));
+		ctx.sink.end();
+	};
+
+	// Observes chunks, detects upstream error chunks, and (for cross-protocol
+	// requests) emits the translated client events. Returns a result when the
+	// attempt must end, null to continue.
+	const processChunks = (chunks: ChatChunk[]): StreamRunResult | null => {
+		for (const c of chunks) observeChunk(c, st);
+		const errChunk = chunks.find((c) => errorMessageOf(c) !== null);
+		if (errChunk !== undefined) {
+			const msg = errorMessageOf(errChunk) ?? "upstream stream error";
+			if (!ctx.sink.committed) {
+				return { kind: "retryable", outcome: { kind: "server-error" }, message: msg };
+			}
+			emitErrorTail(msg, "UPSTREAM_ERROR");
+			return {
+				kind: "committed-error",
+				outcome: { kind: "server-error" },
+				code: "UPSTREAM_ERROR",
+				message: sanitizeMessage(msg),
+			};
+		}
+		if (ctx.sameProtocol) return null;
+		for (const c of chunks) {
+			for (const e of fromChat.push(c)) writeOut(encodeSse(e));
+		}
+		return null;
+	};
+
+	try {
+		for await (const ev of parseSse(body, ctx.signal)) {
+			if (ctx.signal.aborted) return { kind: "abort" };
+			if (doneSeen) break;
+			if (ev.data === "[DONE]") doneSeen = true;
+			const u = ctx.upstreamCodec.extractUsage(ev);
+			if (u !== null) usage = mergeUsage(usage, u);
+			const r = processChunks(toChat.push(ev));
+			if (r !== null) return r;
+			if (ctx.sameProtocol) writeOut(encodeSse(ev));
+		}
+	} catch (e) {
+		if (ctx.signal.aborted) return { kind: "abort" };
+		const msg = sanitizeMessage(e instanceof Error ? e.message : "upstream stream failed");
+		if (ctx.sink.committed) {
+			emitErrorTail(msg, "UPSTREAM_STREAM_ERROR");
+			return {
+				kind: "committed-error",
+				outcome: { kind: "network-error" },
+				code: "UPSTREAM_STREAM_ERROR",
+				message: msg,
+			};
+		}
+		return { kind: "retryable", outcome: { kind: "network-error" }, message: msg };
+	}
+
+	const tail = processChunks(toChat.end());
+	if (tail !== null) return tail;
+
+	if (!st.sawTerminal) {
+		const msg = "upstream stream ended without a terminal marker";
+		if (!ctx.sink.committed) {
+			return { kind: "retryable", outcome: { kind: "network-error" }, message: msg };
+		}
+		emitErrorTail(msg, "UPSTREAM_STREAM_ERROR");
+		return {
+			kind: "committed-error",
+			outcome: { kind: "network-error" },
+			code: "UPSTREAM_STREAM_ERROR",
+			message: msg,
+		};
+	}
+
+	if (!ctx.sameProtocol) {
+		for (const e of fromChat.end()) writeOut(encodeSse(e));
+	}
+	ctx.sink.end();
+	return { kind: "success", usage, firstTokenAt: st.firstTokenAt };
+}

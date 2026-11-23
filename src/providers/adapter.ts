@@ -1,0 +1,89 @@
+import type {
+	Credential,
+	ProviderDefinition,
+	UpstreamProtocol,
+} from "../domain/types.ts";
+import { codecs, translateRequest, upstreamCodecs } from "../protocols/index.ts";
+import type { ProtocolCodec } from "../protocols/index.ts";
+import type { ResolvedRoute } from "../pipeline/resolve.ts";
+
+export type PreparedRequest = {
+	url: string;
+	headers: Record<string, string>;
+	body: string;
+};
+
+export interface ProviderAdapter {
+	// Builds the upstream request for ONE key attempt. It owns request
+	// translation (it calls translateRequest) and auth headers.
+	prepareRequest(a: {
+		route: ResolvedRoute;
+		credential: Credential;
+		secret: () => string;
+		clientBody: unknown;
+		stream: boolean;
+		attempt: number;
+	}): Promise<PreparedRequest>;
+}
+
+export type AdapterRegistry = { forProvider(p: ProviderDefinition): ProviderAdapter };
+
+// The codec that speaks the upstream wire protocol. Gemini and Antigravity
+// codecs have no client-facing errorBody; the pipeline only uses the shared
+// surface for upstream decoding.
+export function upstreamCodecFor(p: UpstreamProtocol): Omit<ProtocolCodec, "errorBody"> {
+	if (p === "gemini" || p === "antigravity") return upstreamCodecs[p];
+	return codecs[p];
+}
+
+export function clientCodecFor(p: ResolvedRoute["clientProtocol"]): ProtocolCodec {
+	return codecs[p];
+}
+
+function isJsonProtocol(p: UpstreamProtocol): p is "openai-chat" | "openai-responses" | "anthropic" {
+	return p === "openai-chat" || p === "openai-responses" || p === "anthropic";
+}
+
+// Production adapter for compatible providers, and the adapter tests use.
+// Path and auth are chosen by upstream protocol:
+//   openai-chat        POST {base}/chat/completions      Authorization: Bearer
+//   openai-responses   POST {base}/responses             Authorization: Bearer
+//   anthropic          POST {base}/messages              x-api-key + anthropic-version
+//   gemini             POST {base}/models/{m}:<method>   x-goog-api-key
+//   antigravity        same shape as gemini (OAuth lands in Task 10)
+export function createGenericAdapter(): ProviderAdapter {
+	return {
+		async prepareRequest(a) {
+			const up = a.route.upstreamProtocol;
+			const translated = translateRequest(
+				a.route.clientProtocol,
+				up,
+				a.clientBody,
+				a.route.model,
+			) as Record<string, unknown>;
+			const base = a.route.upstreamBaseUrl.replace(/\/+$/, "");
+			const headers: Record<string, string> = { "content-type": "application/json" };
+			let url: string;
+			let body: unknown = translated;
+
+			if (isJsonProtocol(up)) {
+				body = { ...translated, stream: a.stream };
+				if (up === "openai-chat") url = `${base}/chat/completions`;
+				else if (up === "openai-responses") url = `${base}/responses`;
+				else url = `${base}/messages`;
+				if (up === "anthropic") {
+					headers["x-api-key"] = a.secret();
+					headers["anthropic-version"] = "2023-06-01";
+				} else {
+					headers["authorization"] = `Bearer ${a.secret()}`;
+				}
+			} else {
+				const method = a.stream ? "streamGenerateContent?alt=sse" : "generateContent";
+				url = `${base}/models/${a.route.model}:${method}`;
+				if (up === "gemini") headers["x-goog-api-key"] = a.secret();
+				else headers["authorization"] = `Bearer ${a.secret()}`;
+			}
+			return { url, headers, body: JSON.stringify(body) };
+		},
+	};
+}
