@@ -111,3 +111,31 @@ test("translateRequest chat to antigravity carries ctx fields and strips safetyS
 	assert.ok(Array.isArray(geminiOut.safetySettings));
 	assert.equal(geminiOut.model, "gemini-3-flash");
 });
+
+test("antigravity stream unwraps the response envelope", () => {
+	const t = upstreamCodecs.antigravity.streamToChat();
+	const wrapped = (inner: unknown) => ({ event: null, data: JSON.stringify({ response: inner }) });
+	const chunks = [
+		...t.push(wrapped({ responseId: "r1", candidates: [{ content: { role: "model", parts: [{ text: "two, " }] } }] })),
+		...t.push(wrapped({ candidates: [{ content: { role: "model", parts: [{ thought: true, text: "hmm" }] } }] })),
+		...t.push(wrapped({
+			candidates: [{ content: { role: "model", parts: [{ text: "three" }] }, finishReason: "STOP" }],
+			usageMetadata: { promptTokenCount: 9, candidatesTokenCount: 7, thoughtsTokenCount: 2 },
+		})),
+		...t.end(),
+	];
+	const deltas = chunks.map((c) => asRec(asRec(asRec(c).choices as unknown[])?.[0] ?? {}).delta as Rec | undefined);
+	assert.equal(deltas.map((d) => d?.content ?? "").join(""), "two, three");
+	assert.equal(deltas.map((d) => d?.reasoning_content ?? "").join(""), "hmm");
+	const usage = upstreamCodecs.antigravity.extractUsage(
+		wrapped({ usageMetadata: { promptTokenCount: 9, candidatesTokenCount: 7, thoughtsTokenCount: 2 } }),
+	);
+	assert.equal(usage?.inputTokens, 9);
+	assert.equal(usage?.outputTokens, 7);
+	assert.equal(usage?.reasoningTokens, 2);
+});
+
+test("antigravity request without context fails loudly", () => {
+	const chat: ChatRequest = { model: "x", messages: [{ role: "user", content: "hi" }] };
+	assert.throws(() => upstreamCodecs.antigravity.requestFromChat(chat, "gemini-3-flash"), /context/);
+});

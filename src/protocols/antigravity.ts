@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import type { DirectError } from "../domain/errors.ts";
+import { DirectError } from "../domain/errors.ts";
 import type { SseEvent } from "./sse.ts";
 import type {
 	ChatChunk,
@@ -44,6 +43,17 @@ function unwrapEnvelope(body: unknown): unknown {
 	return typeof inner === "object" && inner !== null ? inner : body;
 }
 
+// Antigravity wraps each stream payload as {"response": <gemini payload>}.
+function unwrapStreamEvent(e: SseEvent): SseEvent {
+	if (e.data === "[DONE]") return e;
+	try {
+		const inner = rec(JSON.parse(e.data)).response;
+		return typeof inner === "object" && inner !== null ? { ...e, data: JSON.stringify(inner) } : e;
+	} catch {
+		return e;
+	}
+}
+
 export const antigravityCodec: ProtocolCodec & {
 	requestFromChat(
 		chat: ChatRequest,
@@ -61,15 +71,10 @@ export const antigravityCodec: ProtocolCodec & {
 		ctx?: AntigravityContext,
 	): unknown {
 		const geminiRequest = geminiCodec.requestFromChat(chat, model);
-		return antigravityEnvelope(
-			geminiRequest,
-			model,
-			ctx ?? {
-				projectId: "",
-				sessionId: stableSessionId(chat),
-				requestId: randomUUID(),
-			},
-		);
+		if (ctx === undefined || ctx.projectId === "") {
+			throw new DirectError(500, "UPSTREAM_ERROR", "Antigravity request needs a context with a project ID");
+		}
+		return antigravityEnvelope(geminiRequest, model, ctx);
 	},
 
 	responseToChat(json: unknown) {
@@ -85,7 +90,11 @@ export const antigravityCodec: ProtocolCodec & {
 	},
 
 	streamToChat(): StreamTransform<SseEvent, ChatChunk> {
-		return geminiCodec.streamToChat();
+		const inner = geminiCodec.streamToChat();
+		return {
+			push: (e) => inner.push(unwrapStreamEvent(e)),
+			end: () => inner.end(),
+		};
 	},
 
 	streamFromChat(model: string): StreamTransform<ChatChunk, SseEvent> {
@@ -97,6 +106,6 @@ export const antigravityCodec: ProtocolCodec & {
 	},
 
 	extractUsage(event: SseEvent): Usage | null {
-		return geminiCodec.extractUsage(event);
+		return geminiCodec.extractUsage(unwrapStreamEvent(event));
 	},
 };
