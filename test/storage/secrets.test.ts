@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadSecretBox } from "../../src/storage/secrets.ts";
@@ -38,6 +38,16 @@ test("key file is created mode 0600 and reused", () => {
 		const sealed = box.seal("persisted");
 		const box2 = loadSecretBox(dir);
 		assert.equal(box2.open(sealed), "persisted");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("key file of wrong length is rejected", () => {
+	const dir = tempDir("od-secrets-");
+	try {
+		writeFileSync(join(dir, "secret.key"), Buffer.alloc(16), { mode: 0o600 });
+		assert.throws(() => loadSecretBox(dir), /exactly 32 bytes/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

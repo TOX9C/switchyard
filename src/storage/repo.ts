@@ -78,11 +78,11 @@ export interface Repo {
 // `${providerId}/${connectionId}`; the public Connection.id stays the short slug.
 // Credential.connectionId and credential keys (`${connectionKey}/${id}`) use the
 // stored composite form.
-function connectionKey(providerId: string, connectionId: string): string {
+export function connectionKey(providerId: string, connectionId: string): string {
 	return `${providerId}/${connectionId}`;
 }
 
-function credentialKey(connectionId: string, credentialId: string): string {
+export function credentialKey(connectionId: string, credentialId: string): string {
 	return `${connectionId}/${credentialId}`;
 }
 

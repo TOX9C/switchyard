@@ -32,6 +32,9 @@ export function loadSecretBox(dataDir: string): SecretBox {
 	let key: Buffer;
 	if (existsSync(keyPath)) {
 		key = readFileSync(keyPath);
+		if (key.length !== KEY_BYTES) {
+			throw new Error(`${keyPath} must hold exactly ${KEY_BYTES} bytes`);
+		}
 	} else {
 		key = randomBytes(KEY_BYTES);
 		writeFileSync(keyPath, key, { mode: 0o600 });
