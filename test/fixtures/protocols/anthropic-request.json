@@ -1,0 +1,34 @@
+{
+	"model": "claude-old",
+	"max_tokens": 1024,
+	"temperature": 0.5,
+	"top_p": 0.9,
+	"stream": true,
+	"system": "You are helpful.",
+	"messages": [
+		{ "role": "user", "content": "Hello" },
+		{
+			"role": "assistant",
+			"content": [
+				{ "type": "text", "text": "Hi there" },
+				{ "type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": { "city": "Paris" } }
+			]
+		},
+		{
+			"role": "user",
+			"content": [
+				{ "type": "tool_result", "tool_use_id": "toolu_1", "content": "sunny" },
+				{ "type": "text", "text": "thanks" }
+			]
+		}
+	],
+	"tools": [
+		{
+			"name": "get_weather",
+			"description": "Get weather",
+			"input_schema": { "type": "object", "properties": { "city": { "type": "string" } }, "required": ["city"] }
+		}
+	],
+	"tool_choice": { "type": "tool", "name": "get_weather", "disable_parallel_tool_use": true },
+	"stop_sequences": ["END"]
+}
