@@ -77,7 +77,7 @@ test("retry-after clamps", () => {
 	assert.equal(parseRetryAfterMs(null, NOW), null);
 });
 
-test("success clears cooldown and failures", () => {
+test("success clears cooldown and consecutive failures, keeps lifetime failures", () => {
 	const s = {
 		...freshState(),
 		status: "warning" as const,
@@ -91,7 +91,7 @@ test("success clears cooldown and failures", () => {
 	const r = applyOutcome(s, { kind: "success", inputTokens: 10, outputTokens: null }, POLICY, NOW);
 	assert.equal(r.status, "active");
 	assert.equal(r.consecutiveFailures, 0);
-	assert.equal(r.failures, 0);
+	assert.equal(r.failures, 3);
 	assert.equal(r.cooldownUntil, null);
 	assert.equal(r.backoffLevel, 0);
 	assert.equal(r.inputTokens, 15);

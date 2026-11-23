@@ -203,7 +203,7 @@ The selection algorithm (not fully determined by the tests, so it is stated here
 - `unavailable.retryAfterMs` is the smallest `cooldownUntil-now` among cooling keys, or `null` if none are cooling.
 
 `applyOutcome` rules:
-- `success`: `failures→0`, `consecutiveFailures→0`, `status "active"`, `cooldownUntil null`, `backoffLevel 0`, and tokens added when known.
+- `success`: `consecutiveFailures→0` (lifetime `failures` is kept for the Providers screen), `status "active"`, `cooldownUntil null`, `backoffLevel 0`, and tokens added when known.
 - `rate-limited`: `cooldownUntil = now + (retryAfterMs ?? policy.cooldownMs)`, `backoffLevel+1`, status unchanged.
 - `auth-failed`: `consecutiveFailures+1`, `failures+1`, and status becomes `invalid` at ≥2, else `warning`.
 - `payment-required`: `invalid`, `failures+1`.

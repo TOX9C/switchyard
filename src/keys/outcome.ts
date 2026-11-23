@@ -60,7 +60,6 @@ export function applyOutcome(
 				...s,
 				status: "active",
 				consecutiveFailures: 0,
-				failures: 0,
 				cooldownUntil: null,
 				backoffLevel: 0,
 				inputTokens: s.inputTokens + (o.inputTokens ?? 0),
