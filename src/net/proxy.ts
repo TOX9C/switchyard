@@ -34,9 +34,14 @@ function proxyResolution(
 ): ProxyResolution {
 	const u = parseProxyUrl(rawUrl);
 	const hasUserinfo = u.username !== "" || u.password !== "";
-	const userinfo = hasUserinfo
-		? `${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`
-		: null;
+	let userinfo: string | null = null;
+	if (hasUserinfo) {
+		try {
+			userinfo = `${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`;
+		} catch {
+			throw new DirectError(400, "INVALID_REQUEST", "Proxy credentials are not valid percent-encoding");
+		}
+	}
 	u.username = "";
 	u.password = "";
 	let authorization: string | null = null;

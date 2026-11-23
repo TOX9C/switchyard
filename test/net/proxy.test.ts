@@ -160,3 +160,11 @@ test("dispatches through a real local proxy", async (t) => {
 	assert.equal(await res.text(), "upstream-ok");
 	assert.equal(proxyHits, 1);
 });
+
+test("malformed userinfo encoding is a 400, not a crash", () => {
+	const conn = { id: "c", providerId: "p", label: "c", keyPolicy: { strategy: "fill-first" as const, stickyLimit: 3, cooldownMs: 60_000, retryDelayMs: 0 }, proxy: "http://u:%E0%A4%A@h:8080" };
+	assert.throws(
+		() => resolveProxy(conn, null, () => ""),
+		(err: unknown) => err instanceof DirectError && err.status === 400 && !String(err.message).includes("%E0"),
+	);
+});

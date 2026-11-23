@@ -575,6 +575,7 @@ Source references:
   - `forwarded-for trusted only from loopback`: the `client` field shows the tailnet IP from `X-Forwarded-For` when the remote address is `127.0.0.1`, and `local` when the header is absent.
   - `bulk proxy edit sets every connection of a provider`
   - `rejects non-JSON content type on v1`: 415.
+  - `proxy credentials are sealed at rest`: `PUT /api/proxy` with `http://user:pass@h:8080`, and a per-connection override with userinfo. Raw table scans show neither `pass` nor `user:pass`. The stored URL has no userinfo, and the credential is sealed under `credentialRef` (global) or a sealed per-connection ref. `resolveProxy` gains an optional per-connection ref lookup so the proxied request still authenticates.
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement. Serve `dist/ui/` statically with `Cache-Control: no-cache` for `index.html` and immutable caching for hashed assets.
 - [ ] **Step 4:** Run. Expected: PASS. Then run `PORT=20129 DATA_DIR=$(mktemp -d) npm start` and `curl -s 127.0.0.1:20129/v1/models`, which returns `{"object":"list","data":[]}`.
