@@ -1,0 +1,241 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { openDb } from "../../src/storage/db.ts";
+import { loadSecretBox } from "../../src/storage/secrets.ts";
+import { createRepo, DEFAULT_KEY_POLICY, type Repo } from "../../src/storage/repo.ts";
+import type {
+	Connection,
+	Credential,
+	ProviderDefinition,
+	UsageDelta,
+} from "../../src/domain/types.ts";
+
+const provider: ProviderDefinition = {
+	id: "nvidia",
+	name: "NVIDIA NIM",
+	kind: "openai-compatible",
+	baseUrl: "https://integrate.api.nvidia.com/v1",
+	defaultUpstreamProtocol: "openai-chat",
+};
+
+const connection: Connection = {
+	id: "work",
+	providerId: "nvidia",
+	label: "Work",
+	keyPolicy: DEFAULT_KEY_POLICY,
+	proxy: "inherit",
+};
+
+// Stored connection key is `${providerId}/${connectionId}`; credential keys add `/credentialId`.
+const CONN_KEY = "nvidia/work";
+const CRED_KEY = "nvidia/work/k1";
+
+function makeEnv() {
+	const dir = mkdtempSync(join(tmpdir(), "od-repo-"));
+	const db = openDb(join(dir, "direct.sqlite"));
+	const repo = createRepo(db, loadSecretBox(dir));
+	return {
+		dir,
+		db,
+		repo,
+		cleanup() {
+			db.close();
+			rmSync(dir, { recursive: true, force: true });
+		},
+	};
+}
+
+function usageDelta(over: Partial<UsageDelta> = {}): UsageDelta {
+	return {
+		day: "2026-11-24",
+		providerId: "nvidia",
+		connectionId: "work",
+		providerLabel: "NVIDIA NIM",
+		connectionLabel: "Work",
+		model: "kimi-k3",
+		clientProtocol: "openai-chat",
+		inputTokens: 10,
+		outputTokens: 5,
+		cachedInputTokens: null,
+		reasoningTokens: null,
+		...over,
+	};
+}
+
+test("openDb is idempotent", () => {
+	const dir = mkdtempSync(join(tmpdir(), "od-db-"));
+	const path = join(dir, "direct.sqlite");
+	try {
+		const first = openDb(path);
+		first.close();
+		const second = openDb(path);
+		try {
+			const row = second.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
+			assert.ok(row !== undefined);
+			assert.equal(Number(row.value), 1);
+		} finally {
+			second.close();
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("credential secret is never stored in plaintext", () => {
+	const env = makeEnv();
+	try {
+		env.repo.upsertProvider(provider);
+		env.repo.upsertConnection(connection);
+		const cred: Credential = {
+			id: "k1",
+			connectionId: CONN_KEY,
+			label: "Key one",
+			credentialRef: "cred:k1",
+			priority: 1,
+			enabled: true,
+		};
+		env.repo.upsertCredential(cred, "sk-test-123");
+
+		const rows = env.db.prepare("SELECT * FROM credentials").all();
+		assert.equal(rows.length, 1);
+		for (const row of rows) {
+			assert.ok(!JSON.stringify(row).includes("sk-test-123"));
+		}
+		assert.equal(env.repo.readSecret(CRED_KEY), "sk-test-123");
+
+		const listed = env.repo.listCredentials(CONN_KEY);
+		assert.equal(listed.length, 1);
+		assert.equal(listed[0]?.id, "k1");
+		assert.equal(listed[0]?.connectionId, CONN_KEY);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("addUsage upserts one row per day/provider/connection/model/protocol", () => {
+	const env = makeEnv();
+	try {
+		env.repo.addUsage(usageDelta({ inputTokens: 10, outputTokens: 5 }), false);
+		env.repo.addUsage(usageDelta({ inputTokens: 3, outputTokens: null }), false);
+
+		const rows = env.db.prepare("SELECT * FROM daily_usage").all();
+		assert.equal(rows.length, 1);
+
+		const totals = env.repo.usageTotals("all");
+		assert.equal(totals.requests, 2);
+		assert.equal(totals.inputTokens, 13);
+		assert.equal(totals.outputTokens, 5);
+		assert.equal(totals.unknownTokenRequests, 1);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("null tokens never become zero in totals", () => {
+	const env = makeEnv();
+	try {
+		env.repo.addUsage(
+			usageDelta({
+				inputTokens: null,
+				outputTokens: null,
+				cachedInputTokens: null,
+				reasoningTokens: null,
+			}),
+			true,
+		);
+		const totals = env.repo.usageTotals("all");
+		assert.equal(totals.requests, 1);
+		assert.equal(totals.inputTokens, 0);
+		assert.equal(totals.outputTokens, 0);
+		assert.equal(totals.unknownTokenRequests, 1);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("breakdown sorts by total tokens", () => {
+	const env = makeEnv();
+	try {
+		env.repo.addUsage(usageDelta({ model: "small", inputTokens: 1, outputTokens: 1 }), false);
+		env.repo.addUsage(usageDelta({ model: "big", inputTokens: 100, outputTokens: 0 }), false);
+		env.repo.addUsage(usageDelta({ model: "mid", inputTokens: 0, outputTokens: 40 }), false);
+
+		const byModel = env.repo.usageBreakdown("model", "all");
+		assert.deepEqual(
+			byModel.map((r) => r.key),
+			["big", "mid", "small"],
+		);
+
+		const byConnection = env.repo.usageBreakdown("connection", "all");
+		assert.equal(byConnection.length, 1);
+		assert.equal(byConnection[0]?.key, "nvidia@work");
+		assert.equal(byConnection[0]?.label, "Work");
+		assert.equal(byConnection[0]?.requests, 3);
+
+		const ranged = env.repo.usageTotals({ fromDay: "2026-11-25", toDay: "2026-11-26" });
+		assert.equal(ranged.requests, 0);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("getKeyState returns defaults and round trips", () => {
+	const env = makeEnv();
+	try {
+		const fresh = env.repo.getKeyState(CRED_KEY);
+		assert.equal(fresh.status, "active");
+		assert.equal(fresh.consecutiveFailures, 0);
+		assert.equal(fresh.cooldownUntil, null);
+		assert.equal(fresh.lastUsedAt, null);
+		assert.equal(fresh.requests, 0);
+
+		env.repo.putKeyState({ ...fresh, status: "warning", requests: 7, lastUsedAt: 123 });
+		const stored = env.repo.getKeyState(CRED_KEY);
+		assert.equal(stored.status, "warning");
+		assert.equal(stored.requests, 7);
+		assert.equal(stored.lastUsedAt, 123);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("connections keep public id and default key policy", () => {
+	const env = makeEnv();
+	try {
+		env.repo.upsertProvider(provider);
+		env.repo.upsertConnection({ ...connection, keyPolicy: DEFAULT_KEY_POLICY });
+		const listed = env.repo.listConnections("nvidia");
+		assert.equal(listed.length, 1);
+		assert.equal(listed[0]?.id, "work");
+		assert.deepEqual(listed[0]?.keyPolicy, DEFAULT_KEY_POLICY);
+
+		const stored = env.db
+			.prepare("SELECT id FROM connections")
+			.all()
+			.map((r) => String(r.id));
+		assert.deepEqual(stored, ["nvidia/work"]);
+
+		env.repo.deleteConnection(CONN_KEY);
+		assert.equal(env.repo.listConnections().length, 0);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("settings round trip", () => {
+	const env = makeEnv();
+	try {
+		assert.equal(env.repo.getSetting("missing"), null);
+		env.repo.putSetting("proxy.global", { url: "http://127.0.0.1:8888", credentialRef: null });
+		assert.deepEqual(env.repo.getSetting("proxy.global"), {
+			url: "http://127.0.0.1:8888",
+			credentialRef: null,
+		});
+	} finally {
+		env.cleanup();
+	}
+});

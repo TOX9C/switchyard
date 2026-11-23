@@ -1,0 +1,310 @@
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import {
+	DEFAULT_KEY_POLICY,
+	type Connection,
+	type Credential,
+	type ProviderDefinition,
+	type ProviderModel,
+	type UsageDelta,
+} from "../domain/types.ts";
+import {
+	connectionFrom,
+	credentialFrom,
+	modelFrom,
+	num,
+	numOrNull,
+	providerFrom,
+	rangeClause,
+	str,
+	USAGE_COLUMNS,
+	USAGE_SUMS,
+	usageTotalsFrom,
+	type Row,
+} from "./mappers.ts";
+
+export { DEFAULT_KEY_POLICY };
+export type SecretBox = { seal(plain: string): string; open(sealed: string): string };
+
+export type KeyState = {
+	credentialId: string;
+	status: "active" | "warning" | "invalid";
+	consecutiveFailures: number;
+	cooldownUntil: number | null;
+	lastUsedAt: number | null;
+	consecutiveUses: number;
+	backoffLevel: number;
+	requests: number;
+	failures: number;
+	inputTokens: number;
+	outputTokens: number;
+};
+
+export type UsageTotals = {
+	requests: number;
+	inputTokens: number;
+	outputTokens: number;
+	cachedInputTokens: number;
+	reasoningTokens: number;
+	unknownTokenRequests: number;
+};
+
+export type UsageRow = UsageTotals & { key: string; label: string };
+
+export interface Repo {
+	listProviders(): ProviderDefinition[];
+	upsertProvider(p: ProviderDefinition): void;
+	deleteProvider(id: string): void;
+	listConnections(providerId?: string): Connection[];
+	upsertConnection(c: Connection): void;
+	deleteConnection(id: string): void;
+	listCredentials(connectionId: string): Credential[];
+	upsertCredential(c: Credential, secret?: string): void;
+	readSecret(credentialId: string): string;
+	listModels(providerId: string): ProviderModel[];
+	upsertModel(m: ProviderModel): void;
+	getKeyState(credentialId: string): KeyState;
+	putKeyState(s: KeyState): void;
+	getSetting<T>(key: string): T | null;
+	putSetting<T>(key: string, v: T): void;
+	addUsage(d: UsageDelta, requestFailed: boolean): void;
+	usageTotals(range: { fromDay: string; toDay: string } | "all"): UsageTotals;
+	usageBreakdown(
+		by: "provider" | "model" | "connection" | "clientProtocol",
+		range: { fromDay: string; toDay: string } | "all",
+	): UsageRow[];
+}
+
+// Connection IDs are unique per provider. The stored primary key is
+// `${providerId}/${connectionId}`; the public Connection.id stays the short slug.
+// Credential.connectionId and credential keys (`${connectionKey}/${id}`) use the
+// stored composite form.
+function connectionKey(providerId: string, connectionId: string): string {
+	return `${providerId}/${connectionId}`;
+}
+
+function credentialKey(connectionId: string, credentialId: string): string {
+	return `${connectionId}/${credentialId}`;
+}
+
+const FRESH_KEY_STATE = {
+	status: "active",
+	consecutiveFailures: 0,
+	cooldownUntil: null,
+	lastUsedAt: null,
+	consecutiveUses: 0,
+	backoffLevel: 0,
+	requests: 0,
+	failures: 0,
+	inputTokens: 0,
+	outputTokens: 0,
+} as const;
+
+export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
+	const all = (sql: string, ...params: SQLInputValue[]): Row[] => db.prepare(sql).all(...params);
+
+	return {
+		listProviders() {
+			return all("SELECT * FROM providers ORDER BY id").map(providerFrom);
+		},
+		upsertProvider(p) {
+			db.prepare(
+				`INSERT INTO providers(id, name, kind, base_url, default_upstream_protocol)
+				 VALUES(?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
+				 base_url=excluded.base_url, default_upstream_protocol=excluded.default_upstream_protocol`,
+			).run(p.id, p.name, p.kind, p.baseUrl, p.defaultUpstreamProtocol);
+		},
+		deleteProvider(id) {
+			db.prepare("DELETE FROM providers WHERE id = ?").run(id);
+		},
+		listConnections(providerId) {
+			const rows =
+				providerId === undefined
+					? all("SELECT * FROM connections ORDER BY provider_id, connection_id")
+					: all(
+							"SELECT * FROM connections WHERE provider_id = ? ORDER BY connection_id",
+							providerId,
+						);
+			return rows.map(connectionFrom);
+		},
+		upsertConnection(c) {
+			db.prepare(
+				`INSERT INTO connections(id, provider_id, connection_id, label, key_policy, proxy)
+				 VALUES(?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET label=excluded.label, key_policy=excluded.key_policy,
+				 proxy=excluded.proxy`,
+			).run(
+				connectionKey(c.providerId, c.id),
+				c.providerId,
+				c.id,
+				c.label,
+				JSON.stringify(c.keyPolicy ?? DEFAULT_KEY_POLICY),
+				c.proxy,
+			);
+		},
+		deleteConnection(id) {
+			db.prepare("DELETE FROM connections WHERE id = ?").run(id);
+		},
+		listCredentials(connectionId) {
+			return all(
+				"SELECT * FROM credentials WHERE connection_id = ? ORDER BY priority, id",
+				connectionId,
+			).map(credentialFrom);
+		},
+		upsertCredential(c, secret) {
+			const key = credentialKey(c.connectionId, c.id);
+			const setSecret = secret !== undefined ? ", secret=excluded.secret" : "";
+			const secretCol = secret !== undefined ? ", secret" : "";
+			const secretVal = secret !== undefined ? ", ?" : "";
+			db.prepare(
+				`INSERT INTO credentials(key, connection_id, id, label, credential_ref, priority, enabled${secretCol})
+				 VALUES(?, ?, ?, ?, ?, ?, ?${secretVal})
+				 ON CONFLICT(key) DO UPDATE SET label=excluded.label, credential_ref=excluded.credential_ref,
+				 priority=excluded.priority, enabled=excluded.enabled${setSecret}`,
+			).run(
+				...(secret !== undefined
+					? [key, c.connectionId, c.id, c.label, c.credentialRef, c.priority, c.enabled ? 1 : 0, box.seal(secret)]
+					: [key, c.connectionId, c.id, c.label, c.credentialRef, c.priority, c.enabled ? 1 : 0]),
+			);
+		},
+		readSecret(credentialId) {
+			const row = db.prepare("SELECT secret FROM credentials WHERE key = ?").get(credentialId);
+			if (row === undefined || row.secret === null || row.secret === undefined) {
+				throw new Error(`No secret stored for credential ${credentialId}`);
+			}
+			return box.open(String(row.secret));
+		},
+		listModels(providerId) {
+			return all("SELECT * FROM provider_models WHERE provider_id = ? ORDER BY model", providerId).map(
+				modelFrom,
+			);
+		},
+		upsertModel(m) {
+			db.prepare(
+				`INSERT INTO provider_models(provider_id, connection_key, model, upstream_protocol, upstream_base_url, source, enabled)
+				 VALUES(?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(provider_id, connection_key, model) DO UPDATE SET
+				 upstream_protocol=excluded.upstream_protocol, upstream_base_url=excluded.upstream_base_url,
+				 source=excluded.source, enabled=excluded.enabled`,
+			).run(
+				m.providerId,
+				m.connectionId ?? "",
+				m.model,
+				m.upstreamProtocol,
+				m.upstreamBaseUrl,
+				m.source,
+				m.enabled ? 1 : 0,
+			);
+		},
+		getKeyState(credentialId) {
+			const row = db.prepare("SELECT * FROM key_state WHERE credential_id = ?").get(credentialId);
+			if (row === undefined) return { credentialId, ...FRESH_KEY_STATE };
+			return {
+				credentialId,
+				status: str(row.status) as KeyState["status"],
+				consecutiveFailures: num(row.consecutive_failures),
+				cooldownUntil: numOrNull(row.cooldown_until),
+				lastUsedAt: numOrNull(row.last_used_at),
+				consecutiveUses: num(row.consecutive_uses),
+				backoffLevel: num(row.backoff_level),
+				requests: num(row.requests),
+				failures: num(row.failures),
+				inputTokens: num(row.input_tokens),
+				outputTokens: num(row.output_tokens),
+			};
+		},
+		putKeyState(s) {
+			db.prepare(
+				`INSERT INTO key_state(credential_id, status, consecutive_failures, cooldown_until,
+				 last_used_at, consecutive_uses, backoff_level, requests, failures, input_tokens, output_tokens)
+				 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(credential_id) DO UPDATE SET status=excluded.status,
+				 consecutive_failures=excluded.consecutive_failures, cooldown_until=excluded.cooldown_until,
+				 last_used_at=excluded.last_used_at, consecutive_uses=excluded.consecutive_uses,
+				 backoff_level=excluded.backoff_level, requests=excluded.requests, failures=excluded.failures,
+				 input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens`,
+			).run(
+				s.credentialId,
+				s.status,
+				s.consecutiveFailures,
+				s.cooldownUntil,
+				s.lastUsedAt,
+				s.consecutiveUses,
+				s.backoffLevel,
+				s.requests,
+				s.failures,
+				s.inputTokens,
+				s.outputTokens,
+			);
+		},
+		getSetting<T>(key: string) {
+			const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key);
+			if (row === undefined) return null;
+			return JSON.parse(String(row.value)) as T;
+		},
+		putSetting(key, v) {
+			db.prepare(
+				"INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+			).run(key, JSON.stringify(v));
+		},
+		addUsage(d, _requestFailed) {
+			void _requestFailed;
+			const unknown = d.inputTokens === null || d.outputTokens === null ? 1 : 0;
+			db.prepare(
+				`INSERT INTO daily_usage(day, provider_id, connection_id, provider_label, connection_label,
+				 model, client_protocol, requests, input_tokens, output_tokens, cached_input_tokens,
+				 reasoning_tokens, unknown_token_requests)
+				 VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+				 ON CONFLICT(day, provider_id, connection_id, model, client_protocol) DO UPDATE SET
+				 provider_label=excluded.provider_label, connection_label=excluded.connection_label,
+				 requests=requests+1,
+				 input_tokens=input_tokens+excluded.input_tokens,
+				 output_tokens=output_tokens+excluded.output_tokens,
+				 cached_input_tokens=cached_input_tokens+excluded.cached_input_tokens,
+				 reasoning_tokens=reasoning_tokens+excluded.reasoning_tokens,
+				 unknown_token_requests=unknown_token_requests+excluded.unknown_token_requests`,
+			).run(
+				d.day,
+				d.providerId,
+				d.connectionId,
+				d.providerLabel,
+				d.connectionLabel,
+				d.model,
+				d.clientProtocol,
+				d.inputTokens ?? 0,
+				d.outputTokens ?? 0,
+				d.cachedInputTokens ?? 0,
+				d.reasoningTokens ?? 0,
+				unknown,
+			);
+		},
+		usageTotals(range) {
+			const { where, params } = rangeClause(range);
+			return usageTotalsFrom(all(`SELECT ${USAGE_COLUMNS} FROM daily_usage ${where}`, ...params));
+		},
+		usageBreakdown(by, range) {
+			const dim =
+				by === "provider"
+					? { key: "provider_id", label: "MAX(provider_label)" }
+					: by === "model"
+						? { key: "model", label: "model" }
+						: by === "connection"
+							? { key: "provider_id || '@' || connection_id", label: "MAX(connection_label)" }
+							: { key: "client_protocol", label: "client_protocol" };
+			const { where, params } = rangeClause(range);
+			const rows = all(
+				`SELECT ${dim.key} AS bkey, ${dim.label} AS blabel, ${USAGE_SUMS}
+				 FROM daily_usage ${where}
+				 GROUP BY ${dim.key}
+				 ORDER BY (SUM(input_tokens) + SUM(output_tokens)) DESC`,
+				...params,
+			);
+			return rows.map((r) => ({
+				key: str(r.bkey),
+				label: str(r.blabel),
+				...usageTotalsFrom([r]),
+			}));
+		},
+	};
+}
+

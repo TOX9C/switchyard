@@ -18,6 +18,13 @@ export type KeyPolicy = {
 	retryDelayMs: number;
 };
 
+export const DEFAULT_KEY_POLICY: KeyPolicy = {
+	strategy: "fill-first",
+	stickyLimit: 3,
+	cooldownMs: 60_000,
+	retryDelayMs: 0,
+};
+
 export type Connection = {
 	id: string;
 	providerId: string;
