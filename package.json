@@ -10,13 +10,14 @@
 		"test": "node --test \"test/**/*.test.ts\"",
 		"typecheck": "tsc --noEmit",
 		"build:ui": "node -e \"console.error('not yet implemented'); process.exit(1)\"",
-		"start": "node -e \"console.error('not yet implemented'); process.exit(1)\""
+		"start": "node src/main.ts"
 	},
 	"devDependencies": {
 		"@types/node": "^26.6.6",
 		"typescript": "^7.0.2"
 	},
 	"dependencies": {
+		"fastify": "^5.12.8",
 		"undici": "^7.30.2"
 	}
 }

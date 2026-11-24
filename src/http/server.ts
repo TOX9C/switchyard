@@ -1,0 +1,134 @@
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { extname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import Fastify, { type FastifyInstance } from "fastify";
+import { localDay } from "../usage/day.ts";
+import { installGuards } from "./guards.ts";
+import { registerV1, type ServerDeps } from "./v1.ts";
+
+export type { ServerDeps } from "./v1.ts";
+
+const CONTENT_TYPES: Record<string, string> = {
+	".html": "text/html; charset=utf-8",
+	".js": "text/javascript; charset=utf-8",
+	".mjs": "text/javascript; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".json": "application/json",
+	".svg": "image/svg+xml",
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif": "image/gif",
+	".webp": "image/webp",
+	".ico": "image/x-icon",
+	".woff": "font/woff",
+	".woff2": "font/woff2",
+	".map": "application/json",
+	".txt": "text/plain; charset=utf-8",
+	".webmanifest": "application/manifest+json",
+};
+
+function insideDir(base: string, p: string): boolean {
+	return p === base || p.startsWith(base + sep);
+}
+
+function registerOverviewAndLogs(app: FastifyInstance, deps: ServerDeps): void {
+	app.get("/api/overview", async () => {
+		const day = localDay(deps.now(), deps.tz);
+		const snap = deps.logs.snapshot();
+		return {
+			today: deps.repo.usageTotals({ fromDay: day, toDay: day }),
+			providers: deps.repo.listProviders().length,
+			recent: snap.slice(-10).reverse(),
+		};
+	});
+
+	app.get("/api/logs/stream", (request, reply) => {
+		reply.hijack();
+		const raw = reply.raw;
+		raw.writeHead(200, {
+			"content-type": "text/event-stream",
+			"cache-control": "no-cache",
+			"x-accel-buffering": "no",
+			connection: "keep-alive",
+		});
+		const send = (s: string) => {
+			if (!raw.destroyed && !raw.writableEnded) raw.write(s);
+		};
+		send(`event: snapshot\ndata: ${JSON.stringify(deps.logs.snapshot())}\n\n`);
+		const unsubscribe = deps.logs.subscribe((e) => {
+			send(`event: upsert\ndata: ${JSON.stringify(e)}\n\n`);
+		});
+		const ping = setInterval(() => send(": ping\n\n"), 30_000);
+		ping.unref();
+		raw.on("close", () => {
+			unsubscribe();
+			clearInterval(ping);
+		});
+	});
+}
+
+function registerStatic(app: FastifyInstance, uiDir: string, hasUi: boolean): void {
+	const notFound = { error: { code: "NOT_FOUND", message: "not found" } };
+
+	app.get("/", async (_request, reply) => {
+		if (!hasUi) return reply.code(404).send(notFound);
+		const html = await readFile(join(uiDir, "index.html"));
+		return reply
+			.header("cache-control", "no-cache")
+			.type("text/html; charset=utf-8")
+			.send(html);
+	});
+
+	app.get("/assets/*", async (request, reply) => {
+		if (!hasUi) return reply.code(404).send(notFound);
+		const q = request.url.indexOf("?");
+		const pathOnly = q === -1 ? request.url : request.url.slice(0, q);
+		let rel: string;
+		try {
+			rel = decodeURIComponent(pathOnly);
+		} catch {
+			return reply.code(404).send(notFound);
+		}
+		const file = resolve(uiDir, rel.replace(/^\/+/, ""));
+		if (!insideDir(uiDir, file)) return reply.code(404).send(notFound);
+		let data: Buffer;
+		try {
+			data = await readFile(file);
+		} catch {
+			return reply.code(404).send(notFound);
+		}
+		return reply
+			.header(
+				"cache-control",
+				"public, max-age=31536000, immutable",
+			)
+			.type(CONTENT_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream")
+			.send(data);
+	});
+}
+
+export function buildServer(deps: ServerDeps): FastifyInstance {
+	const app = Fastify({
+		requestTimeout: 0,
+		connectionTimeout: 0,
+		bodyLimit: 64 * 1024 * 1024,
+		logger: false,
+		trustProxy: false,
+	});
+	// Only JSON bodies parse; anything else is a 415 before the handler runs.
+	app.removeContentTypeParser("text/plain");
+
+	installGuards(app, deps.allowedHosts);
+	registerV1(app, deps);
+	registerOverviewAndLogs(app, deps);
+
+	const uiDir = resolve(
+		deps.uiDir ?? fileURLToPath(new URL("../../dist/ui/", import.meta.url)),
+	);
+	const hasUi = existsSync(join(uiDir, "index.html"));
+	registerStatic(app, uiDir, hasUi);
+
+	return app;
+}
