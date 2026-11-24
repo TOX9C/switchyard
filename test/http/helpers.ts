@@ -46,6 +46,8 @@ export type HttpEnvOptions = {
 	adapters?: AdapterRegistry;
 	uiDir?: string;
 	seed?: (repo: Repo) => void;
+	now?: () => number;
+	tz?: string;
 };
 
 export async function makeHttpEnv(over: HttpEnvOptions = {}): Promise<HttpEnv> {
@@ -59,10 +61,10 @@ export async function makeHttpEnv(over: HttpEnvOptions = {}): Promise<HttpEnv> {
 		logs,
 		adapters: over.adapters ?? { forProvider: () => createGenericAdapter() },
 		dispatcher: () => undefined,
-		now: () => Date.now(),
+		now: over.now ?? (() => Date.now()),
 		random: () => Math.random(),
 		sleep: realSleep,
-		tz: "UTC",
+		tz: over.tz ?? "UTC",
 		allowedHosts: over.allowedHosts ?? [],
 		uiDir: over.uiDir,
 	};

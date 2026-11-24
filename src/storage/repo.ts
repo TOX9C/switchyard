@@ -59,6 +59,7 @@ export interface Repo {
 	deleteConnection(id: string): void;
 	listCredentials(connectionId: string): Credential[];
 	upsertCredential(c: Credential, secret?: string): void;
+	deleteCredential(connectionId: string, credentialId: string): void;
 	readSecret(credentialId: string): string;
 	listModels(providerId: string): ProviderModel[];
 	upsertModel(m: ProviderModel): void;
@@ -115,6 +116,9 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 			).run(p.id, p.name, p.kind, p.baseUrl, p.defaultUpstreamProtocol);
 		},
 		deleteProvider(id) {
+			// key_state rows are keyed by `${providerId}/${connectionId}/${credentialId}`;
+			// ids are slugs so the prefix LIKE cannot match a sibling provider.
+			db.prepare("DELETE FROM key_state WHERE credential_id LIKE ?").run(`${id}/%`);
 			db.prepare("DELETE FROM providers WHERE id = ?").run(id);
 		},
 		listConnections(providerId) {
@@ -143,6 +147,7 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 			);
 		},
 		deleteConnection(id) {
+			db.prepare("DELETE FROM key_state WHERE credential_id LIKE ?").run(`${id}/%`);
 			db.prepare("DELETE FROM connections WHERE id = ?").run(id);
 		},
 		listCredentials(connectionId) {
@@ -166,6 +171,11 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 					? [key, c.connectionId, c.id, c.label, c.credentialRef, c.priority, c.enabled ? 1 : 0, box.seal(secret)]
 					: [key, c.connectionId, c.id, c.label, c.credentialRef, c.priority, c.enabled ? 1 : 0]),
 			);
+		},
+		deleteCredential(connectionId, credentialId) {
+			const key = credentialKey(connectionId, credentialId);
+			db.prepare("DELETE FROM key_state WHERE credential_id = ?").run(key);
+			db.prepare("DELETE FROM credentials WHERE key = ?").run(key);
 		},
 		readSecret(credentialId) {
 			const row = db.prepare("SELECT secret FROM credentials WHERE key = ?").get(credentialId);

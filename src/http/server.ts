@@ -2,8 +2,10 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import { localDay } from "../usage/day.ts";
+import { registerProvidersApi } from "./api-providers.ts";
+import { registerUsageApi } from "./api-usage.ts";
 import { installGuards } from "./guards.ts";
 import { registerV1, type ServerDeps } from "./v1.ts";
 
@@ -120,8 +122,27 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 	// Only JSON bodies parse; anything else is a 415 before the handler runs.
 	app.removeContentTypeParser("text/plain");
 
+	// Uniform {error:{code,message}} shape for framework-level errors (bad JSON,
+	// 404s, 415s, unexpected throws).
+	app.setErrorHandler((error: FastifyError, _request, reply) => {
+		const status = error.statusCode ?? 500;
+		const code =
+			status === 400
+				? "INVALID_REQUEST"
+				: status === 404
+					? "NOT_FOUND"
+					: status === 415
+						? "UNSUPPORTED_MEDIA_TYPE"
+						: "INTERNAL_ERROR";
+		return reply.code(status).send({
+			error: { code, message: status >= 500 ? "internal error" : error.message },
+		});
+	});
+
 	installGuards(app, deps.allowedHosts);
 	registerV1(app, deps);
+	registerProvidersApi(app, deps);
+	registerUsageApi(app, deps);
 	registerOverviewAndLogs(app, deps);
 
 	const uiDir = resolve(

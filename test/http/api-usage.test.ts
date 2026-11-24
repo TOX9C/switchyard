@@ -1,0 +1,142 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { UsageDelta } from "../../src/domain/types.ts";
+import { makeHttpEnv } from "./helpers.ts";
+
+// Fixed clock: 2026-11-24T12:00:00Z is 15:00 in Asia/Baghdad (UTC+3), so the
+// local day is 2026-11-24 and the local month starts 2026-11-01.
+const NOW = Date.UTC(2026, 10, 24, 12, 0, 0);
+
+function delta(day: string, over: Partial<UsageDelta> = {}): UsageDelta {
+	return {
+		day,
+		providerId: "acme",
+		connectionId: "main",
+		providerLabel: "Acme",
+		connectionLabel: "Main",
+		model: "m",
+		clientProtocol: "openai-chat",
+		inputTokens: 10,
+		outputTokens: 5,
+		cachedInputTokens: 0,
+		reasoningTokens: 0,
+		...over,
+	};
+}
+
+function seedUsage(repo: import("../../src/storage/repo.ts").Repo) {
+	repo.addUsage(delta("2026-10-20", { inputTokens: 100, outputTokens: 50 }), false);
+	repo.addUsage(delta("2026-11-05", { inputTokens: 10, outputTokens: 5 }), false);
+	repo.addUsage(delta("2026-11-24", { inputTokens: 20, outputTokens: 10 }), false);
+	repo.addUsage(
+		delta("2026-11-24", {
+			model: "m2",
+			clientProtocol: "anthropic",
+			inputTokens: 1,
+			outputTokens: 2,
+		}),
+		false,
+	);
+}
+
+test("usage ranges today, month, all", async (t) => {
+	const env = await makeHttpEnv({
+		now: () => NOW,
+		tz: "Asia/Baghdad",
+		seed: seedUsage,
+	});
+	t.after(() => env.cleanup());
+
+	const today = await fetch(`${env.base}/api/usage?range=today`);
+	assert.equal(today.status, 200);
+	const todayBody = (await today.json()) as {
+		range: { fromDay: string; toDay: string };
+		totals: { requests: number; inputTokens: number; outputTokens: number };
+	};
+	assert.deepEqual(todayBody.range, { fromDay: "2026-11-24", toDay: "2026-11-24" });
+	assert.equal(todayBody.totals.requests, 2);
+	assert.equal(todayBody.totals.inputTokens, 21);
+	assert.equal(todayBody.totals.outputTokens, 12);
+
+	const month = await fetch(`${env.base}/api/usage?range=month`);
+	assert.equal(month.status, 200);
+	const monthBody = (await month.json()) as {
+		range: { fromDay: string; toDay: string };
+		totals: { requests: number; inputTokens: number };
+	};
+	assert.deepEqual(monthBody.range, { fromDay: "2026-11-01", toDay: "2026-11-24" });
+	assert.equal(monthBody.totals.requests, 3);
+	assert.equal(monthBody.totals.inputTokens, 31);
+
+	const all = await fetch(`${env.base}/api/usage?range=all`);
+	assert.equal(all.status, 200);
+	const allBody = (await all.json()) as {
+		range: string;
+		totals: { requests: number; inputTokens: number };
+	};
+	assert.equal(allBody.range, "all");
+	assert.equal(allBody.totals.requests, 4);
+	assert.equal(allBody.totals.inputTokens, 131);
+});
+
+test("usage breakdown by provider and model", async (t) => {
+	const env = await makeHttpEnv({
+		now: () => NOW,
+		tz: "Asia/Baghdad",
+		seed: (repo) => {
+			seedUsage(repo);
+			repo.addUsage(
+				delta("2026-11-24", {
+					providerId: "other",
+					providerLabel: "Other",
+					connectionId: "alt",
+					connectionLabel: "Alt",
+					model: "mx",
+					inputTokens: 7,
+					outputTokens: 3,
+				}),
+				false,
+			);
+		},
+	});
+	t.after(() => env.cleanup());
+
+	const byProvider = await fetch(`${env.base}/api/usage?range=month&by=provider`);
+	assert.equal(byProvider.status, 200);
+	const provBody = (await byProvider.json()) as {
+		totals: { requests: number };
+		rows: { key: string; label: string; requests: number; inputTokens: number }[];
+	};
+	assert.equal(provBody.totals.requests, 4);
+	assert.equal(provBody.rows.length, 2);
+	// sorted by total tokens desc: acme has 31+12 tokens vs other 10
+	assert.equal(provBody.rows[0]!.key, "acme");
+	assert.equal(provBody.rows[0]!.label, "Acme");
+	assert.equal(provBody.rows[1]!.key, "other");
+
+	const byModel = await fetch(`${env.base}/api/usage?range=today&by=model`);
+	const modelBody = (await byModel.json()) as {
+		rows: { key: string; requests: number }[];
+	};
+	assert.deepEqual(
+		modelBody.rows.map((r) => r.key).sort(),
+		["m", "m2", "mx"],
+	);
+});
+
+test("usage rejects invalid params", async (t) => {
+	const env = await makeHttpEnv({ now: () => NOW, tz: "Asia/Baghdad" });
+	t.after(() => env.cleanup());
+
+	for (const path of [
+		"/api/usage",
+		"/api/usage?range=bogus",
+		"/api/usage?range=today&by=bogus",
+		"/api/usage?range=today&by=provider&by=model",
+	]) {
+		const res = await fetch(`${env.base}${path}`);
+		assert.equal(res.status, 400, path);
+		const body = (await res.json()) as { error: { code: string } };
+		assert.equal(typeof body.error.code, "string");
+	}
+});

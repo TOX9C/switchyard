@@ -1,0 +1,50 @@
+import type { FastifyInstance } from "fastify";
+import { localDay } from "../usage/day.ts";
+import type { ServerDeps } from "./v1.ts";
+import { isRecord, sendError, USAGE_BREAKDOWNS, type UsageBreakdown } from "./validate.ts";
+
+export function registerUsageApi(app: FastifyInstance, deps: ServerDeps): void {
+	app.get("/api/usage", async (request, reply) => {
+		const q = request.query;
+		if (!isRecord(q)) {
+			return sendError(reply, 400, "INVALID_REQUEST", "invalid query string");
+		}
+		const rangeRaw = q.range;
+		if (rangeRaw !== "today" && rangeRaw !== "month" && rangeRaw !== "all") {
+			return sendError(
+				reply,
+				400,
+				"INVALID_REQUEST",
+				'range must be "today", "month", or "all"',
+			);
+		}
+		let by: UsageBreakdown | undefined;
+		if (q.by !== undefined) {
+			if (
+				typeof q.by !== "string" ||
+				!(USAGE_BREAKDOWNS as readonly string[]).includes(q.by)
+			) {
+				return sendError(
+					reply,
+					400,
+					"INVALID_REQUEST",
+					`by must be one of ${USAGE_BREAKDOWNS.join(", ")}`,
+				);
+			}
+			by = q.by as UsageBreakdown;
+		}
+		const today = localDay(deps.now(), deps.tz);
+		const range =
+			rangeRaw === "all"
+				? ("all" as const)
+				: rangeRaw === "today"
+					? { fromDay: today, toDay: today }
+					: { fromDay: `${today.slice(0, 7)}-01`, toDay: today };
+		const out: Record<string, unknown> = {
+			range,
+			totals: deps.repo.usageTotals(range),
+		};
+		if (by !== undefined) out.rows = deps.repo.usageBreakdown(by, range);
+		return out;
+	});
+}

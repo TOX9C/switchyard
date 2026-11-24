@@ -239,3 +239,32 @@ test("settings round trip", () => {
 		env.cleanup();
 	}
 });
+
+test("deleteCredential removes the credential and its key state", () => {
+	const env = makeEnv();
+	try {
+		env.repo.upsertProvider(provider);
+		env.repo.upsertConnection(connection);
+		env.repo.upsertCredential(
+			{
+				id: "k1",
+				connectionId: CONN_KEY,
+				label: "Key one",
+				credentialRef: "cred:k1",
+				priority: 1,
+				enabled: true,
+			},
+			"sk-test-123",
+		);
+		env.repo.putKeyState({ ...env.repo.getKeyState(CRED_KEY), requests: 7 });
+
+		env.repo.deleteCredential(CONN_KEY, "k1");
+		assert.equal(env.repo.listCredentials(CONN_KEY).length, 0);
+		assert.equal(
+			env.db.prepare("SELECT credential_id FROM key_state WHERE credential_id = ?").get(CRED_KEY),
+			undefined,
+		);
+	} finally {
+		env.cleanup();
+	}
+});
