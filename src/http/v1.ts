@@ -110,8 +110,9 @@ async function handleClientRequest(
 	const raw = reply.raw;
 	const ac = new AbortController();
 	let finished = false;
+	// Only a close before the response was fully written means the client left.
 	raw.on("close", () => {
-		if (!finished) ac.abort();
+		if (!finished && !raw.writableEnded) ac.abort();
 	});
 	try {
 		await executeRequest(

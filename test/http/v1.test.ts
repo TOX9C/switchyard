@@ -8,6 +8,7 @@ import {
 	addProvider,
 	chatChunk,
 	chatDoneChunk,
+	jsonScript,
 	sseScript,
 	startMockUpstream,
 	type MockUpstream,
@@ -137,4 +138,40 @@ test("v1 chat streams through the pipeline end to end", async (t) => {
 	assert.ok(done !== undefined, JSON.stringify(entries));
 	assert.equal(done.model, "stream-m");
 	assert.equal(done.clientProtocol, "openai-chat");
+});
+
+test("completed requests are never logged as cancelled", async (t) => {
+	const upstream: MockUpstream = await startMockUpstream();
+	t.after(() => upstream.close());
+	const env = await makeHttpEnv({
+		seed: (repo) => seedStreamable(repo, upstream.url),
+	});
+	t.after(() => env.cleanup());
+
+	for (let i = 0; i < 25; i++) {
+		const stream = i % 2 === 0;
+		upstream.setScript(
+			"cred-secret-1",
+			stream
+				? sseScript([chatChunk("ok"), chatDoneChunk(), "[DONE]"])
+				: jsonScript(200, {
+						id: "c",
+						object: "chat.completion",
+						model: "stream-m",
+						choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+						usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+					}),
+		);
+		const res = await postJson(env.base, "/v1/chat/completions", {
+			model: "nvidia@main/stream-m",
+			stream,
+			messages: [{ role: "user", content: "hi" }],
+		});
+		assert.equal(res.status, 200);
+		await res.text();
+	}
+	await new Promise((r) => setTimeout(r, 50));
+	const statuses = env.logs.snapshot().map((e) => e.status);
+	assert.equal(statuses.length, 25);
+	assert.deepEqual([...new Set(statuses)], ["success"], JSON.stringify(statuses));
 });
