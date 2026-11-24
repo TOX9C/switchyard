@@ -1,8 +1,8 @@
 import type { ProviderAdapter } from "./adapter.ts";
-import { createGenericAdapter } from "./adapter.ts";
+import { createCompatibleAdapter } from "./compatible.ts";
 
 // NVIDIA NIM is plain OpenAI chat completions: bearer auth, model IDs keep
-// their vendor prefix (and slashes) verbatim. No provider-specific headers.
+// their vendor prefix (and slashes) verbatim, and GET /models lists them.
 export function createNvidiaAdapter(): ProviderAdapter {
-	return createGenericAdapter();
+	return createCompatibleAdapter();
 }

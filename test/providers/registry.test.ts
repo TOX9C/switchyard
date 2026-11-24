@@ -94,9 +94,6 @@ test("unknown compatible kinds use the compatible adapter", () => {
 		const adapter = reg.forProvider(p);
 		assert.equal(typeof adapter.listModels, "function", `${kind} should list models`);
 	}
-	// Builtin adapters do not implement listModels.
-	assert.equal(reg.forProvider(builtin("nvidia")).listModels, undefined);
-	assert.equal(reg.forProvider(builtin("opencode-go")).listModels, undefined);
 });
 
 test("oauth builtins use the task-10 adapters", async () => {
@@ -204,4 +201,11 @@ test("nvidia keeps slash model id verbatim", async () => {
 	assert.equal(prepared.url, "http://127.0.0.1:9/v1/chat/completions");
 	const body = JSON.parse(prepared.body) as { model?: string };
 	assert.equal(body.model, "moonshotai/kimi-k3.1-pro");
+});
+
+test("api-key builtins can list models from their upstream", () => {
+	const reg = createAdapterRegistry(REGISTRY_DEPS);
+	for (const id of ["nvidia", "opencode-go", "opencode-zen"]) {
+		assert.equal(typeof reg.forProvider(builtin(id)).listModels, "function", id);
+	}
 });

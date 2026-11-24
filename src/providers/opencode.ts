@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { ProviderAdapter } from "./adapter.ts";
 import { createGenericAdapter } from "./adapter.ts";
+import { createCompatibleAdapter } from "./compatible.ts";
 
 // OpenCode fingerprint ids: `<prefix>` + 12 hex + 14 base62, matching the
 // reference shapes (ses_/msg_). One session id per Direct process, one request
@@ -35,6 +36,7 @@ export type OpencodeAdapterDeps = {
 export function createOpencodeAdapter(deps: OpencodeAdapterDeps): ProviderAdapter {
 	const inner = createGenericAdapter();
 	return {
+		listModels: createCompatibleAdapter().listModels,
 		async prepareRequest(a) {
 			const prepared = await inner.prepareRequest(a);
 			prepared.headers["x-opencode-session"] = deps.sessionId;
