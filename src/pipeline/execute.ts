@@ -263,6 +263,20 @@ export async function executeRequest(
 			});
 		} catch (e) {
 			if (signal.aborted) return { kind: "abort", outcome: { kind: "network-error" }, httpStatus: null };
+			// UPSTREAM_ERROR from request preparation is a credential problem
+			// (sign-in renewal failed, unreadable or incomplete OAuth state), so
+			// it moves on to the next key or account instead of failing the
+			// request. Renewal server errors do not count against the key.
+			if (e instanceof DirectError && e.code === "UPSTREAM_ERROR") {
+				const st = e.detail.upstreamStatus;
+				const outcome: KeyOutcome =
+					st !== undefined && (st >= 500 || st === 408)
+						? { kind: "server-error" }
+						: st === 429
+							? { kind: "rate-limited", retryAfterMs: null }
+							: { kind: "auth-failed" };
+				return { kind: "retry", outcome, httpStatus: null, message: e.message };
+			}
 			if (e instanceof DirectError) {
 				return { kind: "fatal", outcome: { kind: "client-error" }, httpStatus: null, error: e };
 			}

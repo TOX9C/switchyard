@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseRoute } from "../../src/domain/route.ts";
+import { DirectError } from "../../src/domain/errors.ts";
 import type { ChatRequest } from "../../src/protocols/index.ts";
 import { connectionKey, credentialKey } from "../../src/storage/repo.ts";
 import { resolveRoute, type ResolvedRoute } from "../../src/pipeline/resolve.ts";
@@ -273,6 +274,72 @@ test("pool: explicit @connection never touches other accounts", async () => {
 		assert.ok(sink.bodyText.includes("ALL_KEYS_FAILED"), sink.bodyText);
 		assert.equal(f.mock.hitCount("sec-A"), 1);
 		assert.equal(f.mock.hitCount("sec-B"), 0);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("pool: an account whose sign-in renewal fails hands over to the next account", async () => {
+	const f = await poolFixture();
+	try {
+		f.mock.setScript("sec-B", jsonScript(200, CHAT_OK));
+		const orig = f.depsEnv.deps.adapters;
+		f.depsEnv.deps.adapters = {
+			...orig,
+			forProvider: (p) => {
+				const base = orig.forProvider(p);
+				return {
+					...base,
+					prepareRequest: async (a) => {
+						if (a.credential.connectionId === connectionKey("nvidia", "a")) {
+							throw new DirectError(502, "UPSTREAM_ERROR", "a: token refresh failed (HTTP 401)", {
+								upstreamStatus: 401,
+							});
+						}
+						return base.prepareRequest(a);
+					},
+				};
+			},
+		};
+		const r = runRoute(f, resolveFor(f, convBody("hi"), { "x-session-id": "s" }));
+		await r.p;
+		assert.equal(r.sink.status, 200);
+		assert.equal(f.mock.hitCount("sec-B"), 1);
+		const stateA = f.env.repo.getKeyState(credentialKey(connectionKey("nvidia", "a"), "ka"));
+		assert.equal(stateA.consecutiveFailures, 1);
+		assert.equal(stateA.status === "invalid", false);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("pool: a sign-in renewal server error does not count against the account", async () => {
+	const f = await poolFixture();
+	try {
+		f.mock.setScript("sec-B", jsonScript(200, CHAT_OK));
+		const orig = f.depsEnv.deps.adapters;
+		f.depsEnv.deps.adapters = {
+			...orig,
+			forProvider: (p) => {
+				const base = orig.forProvider(p);
+				return {
+					...base,
+					prepareRequest: async (a) => {
+						if (a.credential.connectionId === connectionKey("nvidia", "a")) {
+							throw new DirectError(502, "UPSTREAM_ERROR", "a: token refresh failed (HTTP 503)", {
+								upstreamStatus: 503,
+							});
+						}
+						return base.prepareRequest(a);
+					},
+				};
+			},
+		};
+		const r = runRoute(f, resolveFor(f, convBody("hi"), { "x-session-id": "s" }));
+		await r.p;
+		assert.equal(r.sink.status, 200);
+		const lastLog = f.depsEnv.deps.logs.snapshot().at(-1)!;
+		assert.equal(lastLog.attemptDetails[0]?.outcome, "server-error");
 	} finally {
 		await cleanup(f);
 	}

@@ -61,6 +61,7 @@ async function postToken(
 			502,
 			"UPSTREAM_ERROR",
 			`${label}: token ${what} failed (HTTP ${res.status})`,
+			{ upstreamStatus: res.status },
 		);
 	}
 	const data = (await res.json()) as {

@@ -60,6 +60,7 @@ async function postTokenForm(
 			502,
 			"UPSTREAM_ERROR",
 			`${label}: token ${what} failed (HTTP ${res.status})`,
+			{ upstreamStatus: res.status },
 		);
 	}
 	const data = (await res.json()) as {
@@ -228,6 +229,7 @@ async function postJsonRaw(
 			502,
 			"UPSTREAM_ERROR",
 			`${label}: control-plane request failed (HTTP ${res.status})`,
+			{ upstreamStatus: res.status },
 		);
 	}
 	return rec(await res.json());

@@ -21,7 +21,7 @@ export function sessionKey(
 	}
 
 	const pck = chat.prompt_cache_key;
-	if (typeof pck === "string" && pck !== "") return `p:${pck}`;
+	if (typeof pck === "string" && pck.trim() !== "") return `p:${pck.trim().slice(0, 128)}`;
 
 	const messages = chat.messages;
 	if (!Array.isArray(messages)) return null;

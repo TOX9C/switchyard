@@ -81,3 +81,8 @@ test("sessionKey: no user message returns null", () => {
 	assert.equal(sessionKey({}, { messages: "not-an-array" }), null);
 	assert.equal(sessionKey({}, {}), null);
 });
+
+test("sessionKey: prompt_cache_key is capped at 128 characters", () => {
+	const c = chat([{ role: "user", content: "hi" }], { prompt_cache_key: "y".repeat(10_000) });
+	assert.equal(sessionKey({}, c), `p:${"y".repeat(128)}`);
+});
