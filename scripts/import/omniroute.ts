@@ -204,7 +204,11 @@ const METRICS: [keyof Totals, string][] = [
 
 function reconcile(
 	work: DatabaseSync,
-	result: { source: Totals; counts: ImportCounts },
+	result: {
+		source: Totals;
+		counts: ImportCounts;
+		notes: string[];
+	},
 	tz: string,
 	dryRun: boolean,
 ): { text: string; mismatches: string[] } {
@@ -239,11 +243,20 @@ function reconcile(
 	lines.push("provider mappings:");
 	for (const [old, next] of [...olds.entries()].sort()) {
 		const conns = result.counts.connections.get(next) ?? 0;
+		const srcConns = result.counts.sourceConnections.get(old) ?? 0;
+		const creds = result.counts.credentials.get(next) ?? 0;
 		const reqs = result.counts.requests.get(next) ?? 0;
-		lines.push(
-			`  ${old} -> ${next} (${conns} connection${conns === 1 ? "" : "s"}, ${reqs} requests)`,
-		);
+		if (result.counts.merged.has(next)) {
+			lines.push(
+				`  ${old} -> ${next} (${srcConns} source connection${srcConns === 1 ? "" : "s"} merged into ${next}/main, ${creds} key${creds === 1 ? "" : "s"}, ${reqs} requests)`,
+			);
+		} else {
+			lines.push(
+				`  ${old} -> ${next} (${conns} connection${conns === 1 ? "" : "s"}, ${reqs} requests)`,
+			);
+		}
 	}
+	for (const note of result.notes) lines.push(note);
 	if (mismatches.length > 0) {
 		lines.push("MISMATCHES:");
 		for (const m of mismatches) lines.push(`  ${m}`);

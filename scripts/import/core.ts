@@ -9,18 +9,22 @@ import type { SourceDecrypt } from "./decrypt.ts";
 import { decryptProviderSpecificData } from "./decrypt.ts";
 import {
 	OAUTH_PROVIDER_IDS,
-	SOURCE_PROVIDER_MAP,
 	clientProtocolFor,
 	connectionSlug,
 	keyPolicyFor,
 	normalizeBaseUrl,
-	parseExpiresAt,
+	resolveSourceProvider,
 } from "./map.ts";
+import { importMergedApiKeyGroup } from "./merge.ts";
+import { importOauthCredential } from "./oauth.ts";
 
 type Row = Record<string, SQLOutputValue>;
 
 export type ImportCounts = {
 	connections: Map<string, number>;
+	sourceConnections: Map<string, number>;
+	credentials: Map<string, number>;
+	merged: Set<string>;
 	requests: Map<string, number>;
 };
 
@@ -28,6 +32,7 @@ export type ImportResult = {
 	error: string | null;
 	source: { requests: number; input: number; output: number; cached: number; reasoning: number };
 	counts: ImportCounts;
+	notes: string[];
 };
 
 function tableExists(db: DatabaseSync, name: string): boolean {
@@ -69,7 +74,14 @@ export function importAll(
 ): ImportResult {
 	const empty = { requests: 0, input: 0, output: 0, cached: 0, reasoning: 0 };
 	const source = { ...empty };
-	const counts: ImportCounts = { connections: new Map(), requests: new Map() };
+	const counts: ImportCounts = {
+		connections: new Map(),
+		sourceConnections: new Map(),
+		credentials: new Map(),
+		merged: new Set(),
+		requests: new Map(),
+	};
+	const notes: string[] = [];
 
 	const nodes: Row[] = tableExists(src, "provider_nodes")
 		? (src.prepare("SELECT id, name, base_url FROM provider_nodes").all() as Row[])
@@ -98,9 +110,9 @@ export function importAll(
 	};
 	let amdProvider: ProviderDefinition | null = null;
 	const resolveProvider = (provider: string): { def: ProviderDefinition | null; id: string } => {
-		const builtin = SOURCE_PROVIDER_MAP[provider];
-		if (builtin !== undefined) {
-			return { def: BUILTIN_PROVIDERS.find((p) => p.id === builtin) ?? null, id: builtin };
+		const direct = resolveSourceProvider(provider);
+		if (direct !== null) {
+			return { def: BUILTIN_PROVIDERS.find((p) => p.id === direct) ?? null, id: direct };
 		}
 		const node = amdNodeFor(provider);
 		if (node !== undefined) {
@@ -134,6 +146,10 @@ export function importAll(
 		seedBuiltinModels(repo);
 
 		const conns = src.prepare("SELECT * FROM provider_connections").all() as Row[];
+		const mergedGroups = new Map<
+			string,
+			{ def: ProviderDefinition; rows: Row[]; providers: Set<string> }
+		>();
 		for (const c of conns) {
 			const provider = str(c.provider);
 			providerValues.add(provider);
@@ -143,36 +159,69 @@ export function importAll(
 			const { def, id: providerId } = resolveProvider(provider);
 			if (def === null) continue; // unsupported provider: usage only, no connection
 			repo.upsertProvider(def);
-			const used = usedSlugs.get(providerId) ?? new Set<string>();
-			usedSlugs.set(providerId, used);
-			const slug = connectionSlug(strOrNull(c.name), used);
-			used.add(slug);
-			const keyPolicy = keyPolicyFor(providerStrategies, quotaOverrides, [
+			counts.sourceConnections.set(
 				provider,
+				(counts.sourceConnections.get(provider) ?? 0) + 1,
+			);
+			if (OAUTH_PROVIDER_IDS.has(providerId)) {
+				const used = usedSlugs.get(providerId) ?? new Set<string>();
+				usedSlugs.set(providerId, used);
+				const slug = connectionSlug(strOrNull(c.name), used);
+				used.add(slug);
+				const keyPolicy = keyPolicyFor(providerStrategies, quotaOverrides, [
+					provider,
+					providerId,
+				]);
+				const connKey = connectionKey(providerId, slug);
+				repo.upsertConnection({
+					id: slug,
+					providerId,
+					label: str(c.name) || slug,
+					keyPolicy,
+					proxy: "inherit",
+				});
+				connMap.set(cid, {
+					providerId,
+					connectionId: slug,
+					providerLabel: def.name,
+					connectionLabel: str(c.name) || cid,
+				});
+				counts.connections.set(providerId, (counts.connections.get(providerId) ?? 0) + 1);
+				counts.credentials.set(providerId, (counts.credentials.get(providerId) ?? 0) + 1);
+				const label = str(c.name) || cid;
+				const psd = decryptProviderSpecificData(
+					strOrNull(c.provider_specific_data),
+					dec,
+					`connection "${label}" (${cid})`,
+				);
+				importOauthCredential(repo, c, providerId, slug, connKey, label, psd, dec, notes);
+			} else {
+				let group = mergedGroups.get(providerId);
+				if (group === undefined) {
+					group = { def, rows: [], providers: new Set() };
+					mergedGroups.set(providerId, group);
+				}
+				group.rows.push(c);
+				group.providers.add(provider);
+			}
+		}
+		for (const [providerId, group] of mergedGroups) {
+			const keyPolicy = keyPolicyFor(providerStrategies, quotaOverrides, [
+				...group.providers,
 				providerId,
 			]);
-			const connKey = connectionKey(providerId, slug);
-			repo.upsertConnection({
-				id: slug,
+			const { mappings, credentials } = importMergedApiKeyGroup(
+				repo,
+				group.rows,
 				providerId,
-				label: str(c.name) || slug,
+				group.def,
 				keyPolicy,
-				proxy: "inherit",
-			});
-			connMap.set(cid, {
-				providerId,
-				connectionId: slug,
-				providerLabel: def.name,
-				connectionLabel: str(c.name) || cid,
-			});
-			counts.connections.set(providerId, (counts.connections.get(providerId) ?? 0) + 1);
-			const label = str(c.name) || cid;
-			const psd = decryptProviderSpecificData(
-				strOrNull(c.provider_specific_data),
 				dec,
-				`connection "${label}" (${cid})`,
 			);
-			importCredentials(repo, c, providerId, slug, connKey, label, psd, dec);
+			for (const m of mappings) connMap.set(m.sourceConnectionId, m);
+			counts.connections.set(providerId, 1);
+			counts.credentials.set(providerId, credentials);
+			counts.merged.add(providerId);
 		}
 
 		const uhCols = new Set(
@@ -217,9 +266,17 @@ export function importAll(
 			} else {
 				const resolved = resolveProvider(provider);
 				providerId = resolved.id;
-				connectionId = `legacy-connection/${oldConn ?? ""}`;
-				providerLabel = resolved.def?.name ?? provider;
-				connectionLabel = oldConn ?? "";
+				if (resolved.def !== null && counts.merged.has(providerId)) {
+					// The provider's source rows merged into one `main`
+					// connection, so unknown connection ids stay routable.
+					connectionId = "main";
+					providerLabel = resolved.def.name;
+					connectionLabel = resolved.def.name;
+				} else {
+					connectionId = `legacy-connection/${oldConn ?? ""}`;
+					providerLabel = resolved.def?.name ?? provider;
+					connectionLabel = oldConn ?? "";
+				}
 			}
 			const delta: UsageDelta = {
 				day: localDay(ts, tz),
@@ -253,71 +310,13 @@ export function importAll(
 		}
 
 		work.exec("COMMIT");
-		return { error: null, source, counts };
+		return { error: null, source, counts, notes };
 	} catch (e) {
 		try {
 			work.exec("ROLLBACK");
 		} catch {
 			// transaction already gone
 		}
-		return { error: e instanceof Error ? e.message : String(e), source, counts };
+		return { error: e instanceof Error ? e.message : String(e), source, counts, notes };
 	}
-}
-
-function importCredentials(
-	repo: Repo,
-	c: Row,
-	providerId: string,
-	slug: string,
-	connKey: string,
-	label: string,
-	psd: Record<string, unknown>,
-	dec: SourceDecrypt,
-): void {
-	const where = `connection "${label}"`;
-	if (OAUTH_PROVIDER_IDS.has(providerId)) {
-		const accessToken = String(dec(strOrNull(c.access_token), `${where} access_token`) ?? "");
-		const refreshToken = String(dec(strOrNull(c.refresh_token), `${where} refresh_token`) ?? "");
-		const psdProject = typeof psd.projectId === "string" ? psd.projectId : null;
-		const projectId = strOrNull(c.project_id) ?? (providerId === "antigravity" ? psdProject : null);
-		repo.upsertCredential(
-			{
-				id: "oauth",
-				connectionId: connKey,
-				label: slug,
-				credentialRef: "oauth",
-				priority: 1,
-				enabled: true,
-			},
-			JSON.stringify({
-				accessToken,
-				refreshToken,
-				expiresAt: parseExpiresAt(c.token_expires_at, c.expires_at),
-				projectId,
-			}),
-		);
-		return;
-	}
-	const keys: string[] = [];
-	const primary = dec(strOrNull(c.api_key), `${where} api_key`);
-	if (typeof primary === "string" && primary !== "") keys.push(primary);
-	const extra = psd.extraApiKeys;
-	if (Array.isArray(extra)) {
-		for (const entry of extra) {
-			if (typeof entry === "string" && entry !== "") keys.push(entry);
-		}
-	}
-	keys.forEach((secret, i) => {
-		repo.upsertCredential(
-			{
-				id: `key-${i + 1}`,
-				connectionId: connKey,
-				label: `key-${i + 1}`,
-				credentialRef: "api-key",
-				priority: i + 1,
-				enabled: true,
-			},
-			secret,
-		);
-	});
 }

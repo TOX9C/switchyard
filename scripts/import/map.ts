@@ -6,6 +6,12 @@ import {
 	type ProviderDefinition,
 } from "../../src/domain/types.ts";
 
+// OmniRoute provider ids that differ from the canonical source id used
+// in provider_nodes and usage_history.
+const SOURCE_PROVIDER_ALIASES: Record<string, string> = {
+	agy: "antigravity",
+};
+
 // OmniRoute provider id -> Direct provider id. `claude` becomes the
 // `claude-code` builtin. Anything not listed here and not an `amd` custom
 // node is legacy: usage maps to `legacy/<old>` and no credentials move.
@@ -16,6 +22,14 @@ export const SOURCE_PROVIDER_MAP: Record<string, string> = {
 	"opencode-go": "opencode-go",
 	"opencode-zen": "opencode-zen",
 };
+
+// Raw OmniRoute provider id (provider_connections.provider or
+// usage_history.provider) -> Direct provider id, or null when the
+// provider is an amd custom node or has no Direct builtin. Callers with
+// the provider_nodes table resolve amd nodes separately.
+export function resolveSourceProvider(id: string): string | null {
+	return SOURCE_PROVIDER_MAP[SOURCE_PROVIDER_ALIASES[id] ?? id] ?? null;
+}
 
 // Direct providers whose connections carry sealed OAuth JSON instead of
 // api-key credentials.
@@ -112,6 +126,26 @@ export function uniqueSlug(base: string, used: ReadonlySet<string>): string {
 export function connectionSlug(name: string | null | undefined, used: ReadonlySet<string>): string {
 	const base = slugify(name ?? "") || "main";
 	return uniqueSlug(base, used);
+}
+
+// Base id/label for the credentials one merged API-key source row
+// contributes: the slugified connection name when it is usable (non-empty,
+// no "@", unique within the connection), otherwise `key-<slot>` where slot
+// is the credential's 1-based position in the merged connection.
+export function credentialBase(
+	name: string | null | undefined,
+	slot: number,
+	used: ReadonlySet<string>,
+): string {
+	const raw = name ?? "";
+	if (raw.trim() !== "" && !raw.includes("@")) {
+		const slug = slugify(raw);
+		if (slug !== "" && !used.has(slug)) return slug;
+	}
+	for (let n = slot; ; n++) {
+		const candidate = `key-${n}`;
+		if (!used.has(candidate)) return candidate;
+	}
 }
 
 export function clientProtocolFor(endpoint: string | null | undefined): ClientProtocol {

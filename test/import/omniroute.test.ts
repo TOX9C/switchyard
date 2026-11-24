@@ -138,15 +138,16 @@ function addConnection(
 	over: Partial<Record<string, string | number | null>> & { id: string; provider: string },
 ): void {
 	db.prepare(
-		`INSERT INTO provider_connections(id, provider, name, is_active, api_key,
+		`INSERT INTO provider_connections(id, provider, name, is_active, priority, api_key,
 		 access_token, refresh_token, expires_at, token_expires_at, project_id,
 		 provider_specific_data, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01', '2026-01-01')`,
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01')`,
 	).run(
 		over.id,
 		over.provider,
 		over.name ?? null,
 		over.is_active ?? 1,
+		over.priority ?? 0,
 		over.api_key ?? null,
 		over.access_token ?? null,
 		over.refresh_token ?? null,
@@ -154,6 +155,7 @@ function addConnection(
 		over.token_expires_at ?? null,
 		over.project_id ?? null,
 		over.provider_specific_data ?? null,
+		over.created_at ?? "2026-01-01",
 	);
 }
 
@@ -359,10 +361,10 @@ test("extra api keys become credentials in one connection", async () => {
 
 		const { db, repo } = openTarget(env);
 		try {
-			const creds = repo.listCredentials("nvidia/pool");
+			const creds = repo.listCredentials("nvidia/main");
 			assert.deepEqual(
 				creds.map((c) => c.id),
-				["key-1", "key-2", "key-3"],
+				["pool", "pool-x1", "pool-x2"],
 			);
 			assert.deepEqual(
 				creds.map((c) => c.priority),
@@ -370,7 +372,7 @@ test("extra api keys become credentials in one connection", async () => {
 			);
 			assert.ok(creds.every((c) => c.credentialRef === "api-key" && c.enabled));
 			const secrets = creds.map((c) =>
-				repo.readSecret(connectionKey("nvidia", "pool") + "/" + c.id),
+				repo.readSecret(connectionKey("nvidia", "main") + "/" + c.id),
 			);
 			assert.deepEqual(secrets, ["nv-primary", "nv-extra-1", "nv-extra-2"]);
 		} finally {
@@ -519,7 +521,7 @@ test("amd custom node becomes a compatible provider", async () => {
 			assert.equal(p.defaultUpstreamProtocol, "openai-chat");
 			const conn = repo.listConnections("amd");
 			assert.equal(conn.length, 1);
-			assert.equal(conn[0]!.id, "amd-main");
+			assert.equal(conn[0]!.id, "main");
 			const usage = db.prepare("SELECT provider_id FROM daily_usage").all();
 			assert.ok(usage.every((r) => String(r.provider_id) === "amd"));
 		} finally {
@@ -657,6 +659,364 @@ test("dry run writes nothing", async () => {
 		assert.match(res.stdout, /dry/i);
 		assert.ok(!existsSync(env.target), "dry run created the target file");
 		assert.ok(!existsSync(env.dataDir), "dry run created the data dir");
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("api key rows of one provider merge into one connection with ordered credentials", async () => {
+	const env = makeEnv();
+	try {
+		addConnection(env.src, {
+			id: "nv-c",
+			provider: "nvidia",
+			name: "Gamma Key",
+			api_key: enc("k-gamma"),
+			priority: 3,
+			created_at: "2026-01-03",
+		});
+		addConnection(env.src, {
+			id: "nv-a",
+			provider: "nvidia",
+			name: "Alpha Key",
+			api_key: enc("k-alpha"),
+			priority: 1,
+			created_at: "2026-01-01",
+		});
+		addConnection(env.src, {
+			id: "nv-b",
+			provider: "nvidia",
+			name: "Beta Key",
+			api_key: enc("k-beta"),
+			priority: 2,
+			created_at: "2026-01-02",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		assert.match(
+			res.stdout,
+			/nvidia -> nvidia \(3 source connections merged into nvidia\/main, 3 keys, 0 requests\)/,
+		);
+
+		const { db, repo } = openTarget(env);
+		try {
+			const conns = repo.listConnections("nvidia");
+			assert.equal(conns.length, 1);
+			assert.equal(conns[0]!.id, "main");
+			assert.equal(conns[0]!.label, "NVIDIA NIM");
+			const creds = repo.listCredentials("nvidia/main");
+			assert.deepEqual(
+				creds.map((c) => c.id),
+				["alpha-key", "beta-key", "gamma-key"],
+			);
+			assert.deepEqual(
+				creds.map((c) => c.priority),
+				[1, 2, 3],
+			);
+			const secrets = creds.map((c) =>
+				repo.readSecret(connectionKey("nvidia", "main") + "/" + c.id),
+			);
+			assert.deepEqual(secrets, ["k-alpha", "k-beta", "k-gamma"]);
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("email-like or duplicate names fall back to key-n labels", async () => {
+	const env = makeEnv();
+	try {
+		addConnection(env.src, {
+			id: "nv-1",
+			provider: "nvidia",
+			name: "ops@example.com",
+			api_key: "k1",
+			priority: 1,
+		});
+		addConnection(env.src, {
+			id: "nv-2",
+			provider: "nvidia",
+			name: "Same Name",
+			api_key: "k2",
+			priority: 2,
+		});
+		addConnection(env.src, {
+			id: "nv-3",
+			provider: "nvidia",
+			name: "Same Name",
+			api_key: "k3",
+			priority: 3,
+		});
+		addConnection(env.src, {
+			id: "nv-4",
+			provider: "nvidia",
+			name: null,
+			api_key: "k4",
+			priority: 4,
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+
+		const { db, repo } = openTarget(env);
+		try {
+			const creds = repo.listCredentials("nvidia/main");
+			assert.deepEqual(
+				creds.map((c) => c.id),
+				["key-1", "same-name", "key-3", "key-4"],
+			);
+			assert.deepEqual(
+				creds.map((c) => c.label),
+				["key-1", "same-name", "key-3", "key-4"],
+			);
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("usage across merged rows lands on provider/main and stays routable", async () => {
+	const env = makeEnv();
+	try {
+		for (const id of ["nv-a", "nv-b", "nv-c"]) {
+			addConnection(env.src, {
+				id,
+				provider: "nvidia",
+				name: `Key ${id}`,
+				api_key: `k-${id}`,
+			});
+		}
+		addUsage(env.src, {
+			provider: "nvidia",
+			connection_id: "nv-a",
+			tokens_input: 10,
+			tokens_output: 5,
+			timestamp: "2026-11-20T10:00:00.000Z",
+		});
+		addUsage(env.src, {
+			provider: "nvidia",
+			connection_id: "nv-b",
+			tokens_input: 1,
+			tokens_output: 1,
+			timestamp: "2026-11-20T11:00:00.000Z",
+		});
+		addUsage(env.src, {
+			provider: "nvidia",
+			connection_id: "nv-c",
+			tokens_input: 2,
+			tokens_output: 2,
+			timestamp: "2026-11-20T12:00:00.000Z",
+		});
+		addUsage(env.src, {
+			provider: "nvidia",
+			connection_id: "ghost",
+			tokens_input: 4,
+			tokens_output: 4,
+			timestamp: "2026-11-20T13:00:00.000Z",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+
+		const { db, repo } = openTarget(env);
+		try {
+			const rows = db
+				.prepare("SELECT DISTINCT provider_id, connection_id FROM daily_usage")
+				.all();
+			assert.ok(rows.length > 0);
+			assert.ok(
+				rows.every(
+					(r) => String(r.provider_id) === "nvidia" && String(r.connection_id) === "main",
+				),
+			);
+			const breakdown = repo.usageBreakdown("connection", "all");
+			const hit = breakdown.find((b) => b.key === "nvidia@main");
+			assert.ok(hit, "no nvidia@main usage bucket");
+			assert.equal(hit.requests, 4);
+			repo.upsertModel({
+				providerId: "nvidia",
+				connectionId: null,
+				model: "nv-x",
+				upstreamProtocol: "openai-chat",
+				upstreamBaseUrl: null,
+				source: "manual",
+				enabled: true,
+			});
+		} finally {
+			db.close();
+		}
+		const ids = await modelsIds(env);
+		assert.ok(ids.includes("nvidia/nv-x"));
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("agy connections import as antigravity oauth connections", async () => {
+	const env = makeEnv();
+	try {
+		addConnection(env.src, {
+			id: "agy-1",
+			provider: "agy",
+			name: "AGY One",
+			access_token: enc("agy-at-1"),
+			refresh_token: enc("agy-rt-1"),
+			project_id: "proj-agy-1",
+		});
+		addConnection(env.src, {
+			id: "agy-2",
+			provider: "agy",
+			name: "AGY Two",
+			access_token: enc("agy-at-2"),
+			refresh_token: enc("agy-rt-2"),
+			project_id: "proj-agy-2",
+		});
+		addUsage(env.src, {
+			provider: "agy",
+			connection_id: "agy-1",
+			tokens_input: 3,
+			tokens_output: 2,
+			timestamp: "2026-11-20T10:00:00.000Z",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		assert.match(res.stdout, /agy -> antigravity/);
+		assert.ok(!res.stdout.includes("note:"), "unexpected re-login note");
+
+		const { db, repo } = openTarget(env);
+		try {
+			const conns = repo.listConnections("antigravity");
+			assert.equal(conns.length, 2);
+			assert.deepEqual(
+				conns.map((c) => c.id).sort(),
+				["agy-one", "agy-two"],
+			);
+			const creds = repo.listCredentials("antigravity/agy-one");
+			assert.equal(creds.length, 1);
+			assert.equal(creds[0]!.id, "oauth");
+			assert.equal(creds[0]!.credentialRef, "oauth");
+			const sealed = JSON.parse(
+				repo.readSecret(connectionKey("antigravity", "agy-one") + "/oauth"),
+			) as Record<string, unknown>;
+			assert.equal(sealed.projectId, "proj-agy-1");
+			assert.equal(sealed.accessToken, "agy-at-1");
+			const usage = db.prepare("SELECT provider_id FROM daily_usage").all();
+			assert.ok(usage.every((r) => String(r.provider_id) === "antigravity"));
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("antigravity row without project id imports with a re-login note and no secret in output", async () => {
+	const env = makeEnv();
+	try {
+		addConnection(env.src, {
+			id: "agy-np",
+			provider: "agy",
+			name: "AGY NoProj",
+			access_token: enc("agy-secret-at"),
+			refresh_token: enc("agy-secret-rt"),
+			provider_specific_data: JSON.stringify({ unrelated: "x" }),
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		assert.match(
+			res.stdout,
+			/note: antigravity@agy-noproj has no project id; sign in again after import/,
+		);
+		for (const s of ["agy-secret-at", "agy-secret-rt"]) {
+			assert.ok(!res.stdout.includes(s), `stdout leaked ${s}`);
+			assert.ok(!res.stderr.includes(s), `stderr leaked ${s}`);
+		}
+
+		const { db, repo } = openTarget(env);
+		try {
+			const sealed = JSON.parse(
+				repo.readSecret(connectionKey("antigravity", "agy-noproj") + "/oauth"),
+			) as Record<string, unknown>;
+			assert.equal(sealed.projectId, null);
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("amd node resolved by provider id or name", async () => {
+	const env = makeEnv();
+	try {
+		env.src
+			.prepare(
+				"INSERT INTO provider_nodes(id, type, name, base_url, created_at, updated_at) VALUES('node-x', 'openai', 'AMD', 'https://amd2.example.com/v1', '2026-01-01', '2026-01-01')",
+			)
+			.run();
+		addConnection(env.src, {
+			id: "amd-by-name",
+			provider: "amd",
+			name: "By Name",
+			api_key: "k-name",
+		});
+		addConnection(env.src, {
+			id: "amd-by-id",
+			provider: "node-x",
+			name: "By Id",
+			api_key: "k-id",
+		});
+		addUsage(env.src, {
+			provider: "amd",
+			connection_id: "amd-by-name",
+			tokens_input: 1,
+			tokens_output: 1,
+			timestamp: "2026-11-20T10:00:00.000Z",
+		});
+		addUsage(env.src, {
+			provider: "node-x",
+			connection_id: "amd-by-id",
+			tokens_input: 2,
+			tokens_output: 2,
+			timestamp: "2026-11-20T11:00:00.000Z",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+
+		const { db, repo } = openTarget(env);
+		try {
+			const p = repo.listProviders().find((x) => x.id === "amd");
+			assert.ok(p);
+			assert.equal(p.baseUrl, "https://amd2.example.com/v1");
+			const conns = repo.listConnections("amd");
+			assert.equal(conns.length, 1);
+			assert.equal(conns[0]!.id, "main");
+			assert.equal(repo.listCredentials("amd/main").length, 2);
+			const usage = db
+				.prepare("SELECT DISTINCT provider_id, connection_id FROM daily_usage")
+				.all();
+			assert.ok(
+				usage.every(
+					(r) => String(r.provider_id) === "amd" && String(r.connection_id) === "main",
+				),
+			);
+		} finally {
+			db.close();
+		}
 	} finally {
 		env.cleanup();
 	}
