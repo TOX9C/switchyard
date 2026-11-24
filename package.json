@@ -8,16 +8,18 @@
 	},
 	"scripts": {
 		"test": "node --test \"test/**/*.test.ts\"",
-		"typecheck": "tsc --noEmit",
-		"build:ui": "node -e \"console.error('not yet implemented'); process.exit(1)\"",
+		"typecheck": "tsc --noEmit && tsc --noEmit -p ui/tsconfig.json",
+		"build:ui": "node scripts/build-ui.ts",
 		"start": "node src/main.ts"
 	},
 	"devDependencies": {
 		"@types/node": "^26.6.6",
+		"esbuild": "^0.28.2",
 		"typescript": "^7.0.2"
 	},
 	"dependencies": {
 		"fastify": "^5.12.8",
+		"preact": "^10.29.8",
 		"undici": "^7.30.2"
 	}
 }

@@ -1,0 +1,134 @@
+export type KeyStrategy =
+	| "least-used"
+	| "priority"
+	| "fill-first"
+	| "round-robin"
+	| "random";
+
+export type KeyPolicy = {
+	strategy: KeyStrategy;
+	stickyLimit: number;
+	cooldownMs: number;
+	retryDelayMs: number;
+};
+
+export type ProviderDefinition = {
+	id: string;
+	name: string;
+	kind:
+		| "builtin"
+		| "openai-compatible"
+		| "openai-responses-compatible"
+		| "anthropic-compatible";
+	baseUrl: string;
+	defaultUpstreamProtocol: string;
+	builtin?: boolean;
+};
+
+export type ConnectionView = {
+	id: string;
+	label: string;
+	keyPolicy: KeyPolicy;
+	proxy: string;
+	credentialCount: number;
+	enabledCredentialCount: number;
+};
+
+export type ProviderView = ProviderDefinition & { connections: ConnectionView[] };
+
+export type CredentialView = {
+	id: string;
+	label: string;
+	priority: number;
+	enabled: boolean;
+	state: {
+		status: "active" | "warning" | "invalid";
+		cooldownUntil: number | null;
+		consecutiveFailures: number;
+		requests: number;
+		failures: number;
+		inputTokens: number;
+		outputTokens: number;
+		lastUsedAt: number | null;
+	};
+};
+
+export type ProviderModel = {
+	providerId: string;
+	connectionId: string | null;
+	model: string;
+	upstreamProtocol: string | null;
+	upstreamBaseUrl: string | null;
+	source: "upstream" | "manual";
+	enabled: boolean;
+};
+
+export type UsageTotals = {
+	requests: number;
+	inputTokens: number;
+	outputTokens: number;
+	cachedInputTokens: number;
+	reasoningTokens: number;
+	unknownTokenRequests: number;
+};
+
+export type UsageRow = UsageTotals & { key: string; label: string };
+
+export type LogAttempt = {
+	credentialLabel: string;
+	outcome: string;
+	httpStatus: number | null;
+	cooldownUntil: number | null;
+	waitedMs: number;
+};
+
+export type LogEntry = {
+	sequence: number;
+	requestId: string;
+	startedAt: string;
+	finishedAt: string | null;
+	client: string;
+	clientProtocol: string;
+	upstreamProtocol: string;
+	providerId: string;
+	connectionId: string;
+	credentialLabels: string[];
+	attempts: number;
+	model: string;
+	status: "running" | "success" | "error" | "cancelled";
+	httpStatus: number | null;
+	latencyMs: number | null;
+	tps: number | null;
+	error: { code: string; message: string; retryAfterMs?: number } | null;
+	attemptDetails: LogAttempt[];
+};
+
+export type Overview = {
+	today: UsageTotals;
+	providers: number;
+	recent: LogEntry[];
+};
+
+export type ProxyGlobal = { url: string; hasCredentials: boolean } | null;
+
+export type ProxyConnection = {
+	providerId: string;
+	connectionId: string;
+	label: string;
+	proxy: string;
+	hasCredentials: boolean;
+};
+
+export type ProxyView = {
+	global: ProxyGlobal;
+	connections: ProxyConnection[];
+};
+
+export type ProxyTestResult = {
+	ok: boolean;
+	route: string;
+	status: number | null;
+	error: string | null;
+};
+
+export type OAuthBegin = { authorizeUrl: string; state: string };
