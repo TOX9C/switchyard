@@ -10,6 +10,7 @@ import { loadSecretBox } from "../../src/storage/secrets.ts";
 import { createRepo, type Repo } from "../../src/storage/repo.ts";
 import { createLogStore, type LogStore } from "../../src/logs/store.ts";
 import { createGenericAdapter, type AdapterRegistry } from "../../src/providers/adapter.ts";
+import type { OAuthService } from "../../src/oauth/service.ts";
 
 export function realSleep(ms: number, signal: AbortSignal): Promise<void> {
 	return new Promise<void>((resolve, reject) => {
@@ -48,6 +49,7 @@ export type HttpEnvOptions = {
 	seed?: (repo: Repo) => void;
 	now?: () => number;
 	tz?: string;
+	oauth?: OAuthService;
 };
 
 export async function makeHttpEnv(over: HttpEnvOptions = {}): Promise<HttpEnv> {
@@ -67,6 +69,7 @@ export async function makeHttpEnv(over: HttpEnvOptions = {}): Promise<HttpEnv> {
 		tz: over.tz ?? "UTC",
 		allowedHosts: over.allowedHosts ?? [],
 		uiDir: over.uiDir,
+		oauth: over.oauth,
 	};
 	const app = buildServer(deps);
 	await app.listen({ port: 0, host: "127.0.0.1" });
@@ -95,6 +98,19 @@ export function postJson(
 ): Promise<Response> {
 	return fetch(`${base}${path}`, {
 		method: "POST",
+		headers: { "content-type": "application/json", ...headers },
+		body: JSON.stringify(body),
+	});
+}
+
+export function putJson(
+	base: string,
+	path: string,
+	body: unknown,
+	headers: Record<string, string> = {},
+): Promise<Response> {
+	return fetch(`${base}${path}`, {
+		method: "PUT",
 		headers: { "content-type": "application/json", ...headers },
 		body: JSON.stringify(body),
 	});

@@ -67,6 +67,9 @@ export interface Repo {
 	putKeyState(s: KeyState): void;
 	getSetting<T>(key: string): T | null;
 	putSetting<T>(key: string, v: T): void;
+	putSealedSetting(key: string, plain: string): void;
+	readSealedSetting(key: string): string | null;
+	deleteSetting(key: string): void;
 	addUsage(d: UsageDelta, requestFailed: boolean): void;
 	usageTotals(range: { fromDay: string; toDay: string } | "all"): UsageTotals;
 	usageBreakdown(
@@ -256,6 +259,19 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 			db.prepare(
 				"INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
 			).run(key, JSON.stringify(v));
+		},
+		putSealedSetting(key, plain) {
+			db.prepare(
+				"INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+			).run(key, box.seal(plain));
+		},
+		readSealedSetting(key) {
+			const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key);
+			if (row === undefined) return null;
+			return box.open(String(row.value));
+		},
+		deleteSetting(key) {
+			db.prepare("DELETE FROM settings WHERE key = ?").run(key);
 		},
 		addUsage(d, _requestFailed) {
 			void _requestFailed;

@@ -268,3 +268,22 @@ test("deleteCredential removes the credential and its key state", () => {
 		env.cleanup();
 	}
 });
+
+test("sealed settings never store plaintext", () => {
+	const env = makeEnv();
+	try {
+		assert.equal(env.repo.readSealedSetting("proxy.cred.global"), null);
+		env.repo.putSealedSetting("proxy.cred.global", "user:s3cr3t-pw");
+		assert.equal(env.repo.readSealedSetting("proxy.cred.global"), "user:s3cr3t-pw");
+
+		const rows = env.db.prepare("SELECT * FROM settings").all();
+		const blob = JSON.stringify(rows);
+		assert.ok(!blob.includes("s3cr3t-pw"));
+		assert.ok(!blob.includes("user:s3cr3t-pw"));
+
+		env.repo.deleteSetting("proxy.cred.global");
+		assert.equal(env.repo.readSealedSetting("proxy.cred.global"), null);
+	} finally {
+		env.cleanup();
+	}
+});

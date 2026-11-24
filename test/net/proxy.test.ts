@@ -9,11 +9,13 @@ import {
 	dispatcherFor,
 	closeDispatchers,
 	resolveProxy,
+	resolveRepoProxy,
 	validateProxyUrl,
 	type ProxyResolution,
 } from "../../src/net/proxy.ts";
 import { DirectError } from "../../src/domain/errors.ts";
 import { DEFAULT_KEY_POLICY, type Connection, type ProxyConfig } from "../../src/domain/types.ts";
+import { makeRepoEnv, startForwardProxy } from "../pipeline/helpers.ts";
 
 function conn(proxy: Connection["proxy"]): Connection {
 	return {
@@ -159,6 +161,58 @@ test("dispatches through a real local proxy", async (t) => {
 	assert.equal(res.status, 200);
 	assert.equal(await res.text(), "upstream-ok");
 	assert.equal(proxyHits, 1);
+});
+
+test("proxied request authenticates with sealed per-connection credentials", async (t) => {
+	const env = makeRepoEnv();
+	t.after(() => {
+		env.cleanup();
+	});
+
+	const expectedAuth = `Basic ${Buffer.from("user:s3cr3t-pw", "utf8").toString("base64")}`;
+	const proxy = await startForwardProxy({ expectAuth: expectedAuth });
+	const upstream = http.createServer((_req, res) => {
+		res.writeHead(200, { "content-type": "text/plain" });
+		res.end("upstream-ok");
+	});
+	await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+	const upstreamPort = (upstream.address() as AddressInfo).port;
+
+	t.after(async () => {
+		await closeDispatchers();
+		await proxy.close();
+		upstream.closeAllConnections();
+		await new Promise((resolve) => upstream.close(resolve));
+	});
+
+	env.repo.putSealedSetting("proxy.cred.conn.nvidia/work", "user:s3cr3t-pw");
+	const c = conn(`http://127.0.0.1:${proxy.port}`);
+
+	const resolution = resolveRepoProxy(env.repo, c);
+	assert.equal(resolution.kind, "proxy");
+	const res = await fetch(`http://127.0.0.1:${upstreamPort}/hello`, {
+		dispatcher: dispatcherFor(resolution),
+	});
+	assert.equal(res.status, 200);
+	assert.equal(await res.text(), "upstream-ok");
+	assert.ok(proxy.seenAuth.includes(expectedAuth));
+
+	env.repo.putSealedSetting("proxy.cred.conn.nvidia/work", "user:wrong-pw");
+	const bad = resolveRepoProxy(env.repo, c);
+	// undici tunnels through CONNECT, so a proxy 407 rejects the fetch.
+	await assert.rejects(
+		fetch(`http://127.0.0.1:${upstreamPort}/hello`, {
+			dispatcher: dispatcherFor(bad),
+		}),
+		(err: unknown) => {
+			let cur: unknown = err;
+			while (cur instanceof Error) {
+				if (cur.message.includes("407")) return true;
+				cur = cur.cause;
+			}
+			return false;
+		},
+	);
 });
 
 test("malformed userinfo encoding is a 400, not a crash", () => {

@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { Connection } from "./domain/types.ts";
 import { buildServer } from "./http/server.ts";
 import { createLogStore } from "./logs/store.ts";
-import { closeDispatchers, dispatcherFor, resolveProxy } from "./net/proxy.ts";
+import { closeDispatchers, dispatcherFor, resolveRepoProxy } from "./net/proxy.ts";
 import { createOAuthService } from "./oauth/service.ts";
 import { createProductionAdapters, seedBuiltinModels } from "./providers/registry.ts";
 import { openDb } from "./storage/db.ts";
@@ -44,12 +44,7 @@ export async function main(): Promise<void> {
 	seedBuiltinModels(repo);
 	const logs = createLogStore(200);
 
-	const dispatcher = (c: Connection) =>
-		dispatcherFor(
-			resolveProxy(c, repo.getSetting("proxy.global"), (ref) =>
-				repo.readSecret(ref),
-			),
-		);
+	const dispatcher = (c: Connection) => dispatcherFor(resolveRepoProxy(repo, c));
 	const oauth = createOAuthService({ repo, now: Date.now, dispatcher });
 	const adapters = createProductionAdapters(oauth);
 
@@ -63,6 +58,7 @@ export async function main(): Promise<void> {
 		sleep,
 		tz,
 		allowedHosts,
+		oauth,
 	});
 
 	await app.listen({ port, host });

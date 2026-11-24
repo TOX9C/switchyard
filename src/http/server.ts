@@ -6,6 +6,8 @@ import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import { localDay } from "../usage/day.ts";
 import { registerProvidersApi } from "./api-providers.ts";
 import { registerUsageApi } from "./api-usage.ts";
+import { registerProxyApi } from "./api-proxy.ts";
+import { registerOAuthApi } from "./api-oauth.ts";
 import { installGuards } from "./guards.ts";
 import { registerV1, type ServerDeps } from "./v1.ts";
 
@@ -143,6 +145,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 	registerV1(app, deps);
 	registerProvidersApi(app, deps);
 	registerUsageApi(app, deps);
+	registerProxyApi(app, deps);
+	registerOAuthApi(app, deps);
 	registerOverviewAndLogs(app, deps);
 
 	const uiDir = resolve(
