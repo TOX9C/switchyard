@@ -12,6 +12,7 @@ import { resolveRoute } from "../pipeline/resolve.ts";
 import { executeRequest, type PipelineDeps } from "../pipeline/execute.ts";
 import { createNodeSink } from "../pipeline/sink.ts";
 import type { LogStore } from "../logs/store.ts";
+import type { OAuthService } from "../oauth/service.ts";
 import type { UsageDelta } from "../domain/types.ts";
 
 export type ServerDeps = {
@@ -25,6 +26,7 @@ export type ServerDeps = {
 	tz: string;
 	allowedHosts: string[];
 	uiDir?: string;
+	oauth?: OAuthService;
 };
 
 const CLIENT_ROUTES: Record<string, ClientProtocol> = {

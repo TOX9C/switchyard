@@ -4,6 +4,8 @@ import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import { localDay } from "../usage/day.ts";
+import { registerProxyApi } from "./api-proxy.ts";
+import { registerOAuthApi } from "./api-oauth.ts";
 import { installGuards } from "./guards.ts";
 import { registerV1, type ServerDeps } from "./v1.ts";
 
@@ -122,6 +124,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
 	installGuards(app, deps.allowedHosts);
 	registerV1(app, deps);
+	registerProxyApi(app, deps);
+	registerOAuthApi(app, deps);
 	registerOverviewAndLogs(app, deps);
 
 	const uiDir = resolve(

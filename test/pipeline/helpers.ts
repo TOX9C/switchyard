@@ -1,5 +1,11 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import {
+	createServer,
+	request as httpRequest,
+	type IncomingMessage,
+	type Server,
+	type ServerResponse,
+} from "node:http";
+import { connect as tcpConnect, type AddressInfo } from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -350,3 +356,92 @@ export function sseOkStream(model = "m"): string[] {
 }
 
 export { encoder as textEncoder };
+
+// ---------------------------------------------------------------------------
+// Forward proxy fixture: plain-HTTP forwarding plus CONNECT tunneling. When
+// `expectAuth` is set, requests without that exact Proxy-Authorization value
+// get a 407.
+// ---------------------------------------------------------------------------
+
+export type ForwardProxy = {
+	url: string;
+	port: number;
+	seenAuth: (string | undefined)[];
+	close(): Promise<void>;
+};
+
+export async function startForwardProxy(
+	opts: { expectAuth?: string } = {},
+): Promise<ForwardProxy> {
+	const seenAuth: (string | undefined)[] = [];
+	const check = (auth: string | undefined): boolean =>
+		opts.expectAuth === undefined || auth === opts.expectAuth;
+
+	const server = createServer((req, res) => {
+		seenAuth.push(req.headers["proxy-authorization"]);
+		if (!check(req.headers["proxy-authorization"])) {
+			res.writeHead(407, { "proxy-authenticate": 'Basic realm="proxy"' });
+			res.end();
+			return;
+		}
+		let target: URL;
+		try {
+			target = new URL(req.url ?? "");
+		} catch {
+			res.writeHead(400);
+			res.end();
+			return;
+		}
+		const headers = { ...req.headers };
+		delete headers["proxy-authorization"];
+		delete headers["proxy-connection"];
+		headers.host = target.host;
+		const forward = httpRequest(
+			{
+				hostname: target.hostname,
+				port: target.port,
+				path: `${target.pathname}${target.search}`,
+				method: req.method,
+				headers,
+			},
+			(proxyRes) => {
+				res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+				proxyRes.pipe(res);
+			},
+		);
+		forward.on("error", () => {
+			res.writeHead(502);
+			res.end();
+		});
+		req.pipe(forward);
+	});
+	server.on("connect", (req, socket, head) => {
+		seenAuth.push(req.headers["proxy-authorization"]);
+		if (!check(req.headers["proxy-authorization"])) {
+			socket.end(
+				'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="proxy"\r\n\r\n',
+			);
+			return;
+		}
+		const [host, port] = (req.url ?? "").split(":");
+		const upstream = tcpConnect(Number(port), host ?? "", () => {
+			socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+			if (head.length > 0) upstream.write(head);
+			upstream.pipe(socket);
+			socket.pipe(upstream);
+		});
+		upstream.on("error", () => socket.destroy());
+		socket.on("error", () => upstream.destroy());
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const port = (server.address() as AddressInfo).port;
+	return {
+		url: `http://127.0.0.1:${port}`,
+		port,
+		seenAuth,
+		async close() {
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		},
+	};
+}
