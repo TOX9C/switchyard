@@ -1,3 +1,4 @@
+import type { Dispatcher } from "undici";
 import type {
 	Credential,
 	ProviderDefinition,
@@ -24,6 +25,15 @@ export interface ProviderAdapter {
 		stream: boolean;
 		attempt: number;
 	}): Promise<PreparedRequest>;
+	// Optional live model listing for compatible providers. Returns upstream
+	// model ids verbatim; the API layer turns them into route strings.
+	listModels?(a: {
+		provider: ProviderDefinition;
+		baseUrl: string;
+		secret: () => string;
+		dispatcher: Dispatcher | undefined;
+		signal: AbortSignal;
+	}): Promise<string[]>;
 }
 
 export type AdapterRegistry = { forProvider(p: ProviderDefinition): ProviderAdapter };
