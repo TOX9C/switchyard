@@ -1,6 +1,6 @@
 import type { ProviderAdapter, PreparedRequest } from "./adapter.ts";
+import { translateUpstreamRequest } from "./adapter.ts";
 import type { OAuthService } from "../oauth/service.ts";
-import { translateRequest } from "../protocols/index.ts";
 import { rec, type Rec } from "../protocols/util.ts";
 
 // Claude Code wire identity, pinned to the captured CLI values used by
@@ -120,12 +120,13 @@ export function createClaudeCodeAdapter(oauth: OAuthService): ProviderAdapter {
 	return {
 		async prepareRequest(a): Promise<PreparedRequest> {
 			const token = await oauth.accessToken(a.route.connection, a.credential);
-			const translated = translateRequest(
-				a.route.clientProtocol,
-				"anthropic",
-				a.clientBody,
-				a.route.model,
-			) as Rec;
+			const translated = translateUpstreamRequest({
+				from: a.route.clientProtocol,
+				to: "anthropic",
+				body: a.clientBody,
+				model: a.route.model,
+				reasoning: a.reasoning,
+			}) as Rec;
 			translated.stream = a.stream;
 			applyClaudeSystemPreamble(translated);
 			const base = a.route.upstreamBaseUrl.replace(/\/+$/, "");

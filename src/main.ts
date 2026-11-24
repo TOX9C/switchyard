@@ -6,6 +6,7 @@ import { createLogStore } from "./logs/store.ts";
 import { closeDispatchers, dispatcherFor, resolveRepoProxy } from "./net/proxy.ts";
 import { createOAuthService } from "./oauth/service.ts";
 import { createProductionAdapters, seedBuiltinModels } from "./providers/registry.ts";
+import { createReasoningCache } from "./reasoning/cache.ts";
 import { openDb } from "./storage/db.ts";
 import { loadSecretBox } from "./storage/secrets.ts";
 import { createRepo } from "./storage/repo.ts";
@@ -59,6 +60,7 @@ export async function main(): Promise<void> {
 		tz,
 		allowedHosts,
 		oauth,
+		reasoning: createReasoningCache({ maxEntries: 500, ttlMs: 3_600_000, now: Date.now }),
 	});
 
 	await app.listen({ port, host });

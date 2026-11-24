@@ -4,9 +4,11 @@ import {
 	encodeSse,
 	parseSse,
 	type ChatChunk,
+	type ChatRequest,
 	type ProtocolCodec,
 	type Usage,
 } from "../protocols/index.ts";
+import { rec, str, type Rec } from "../protocols/util.ts";
 import { sanitizeMessage } from "./sanitize.ts";
 import type { ClientSink } from "./sink.ts";
 
@@ -28,7 +30,12 @@ export interface StreamRunContext {
 }
 
 export type StreamRunResult =
-	| { kind: "success"; usage: Usage | null; firstTokenAt: number | null }
+	| {
+			kind: "success";
+			usage: Usage | null;
+			firstTokenAt: number | null;
+			assistant: ChatRequest;
+	  }
 	| { kind: "retryable"; outcome: KeyOutcome; message: string }
 	| {
 			kind: "committed-error";
@@ -69,6 +76,86 @@ function observeChunk(
 	if (hasContent && st.firstTokenAt === null) st.firstTokenAt = st.now();
 }
 
+// Accumulates the chat-pivot view of the assistant turn so the pipeline can
+// capture provider-required reasoning fields after a successful attempt.
+type ToolCallAcc = { id: string; name: string; args: string; signature: string };
+type AssistantAcc = {
+	content: string;
+	reasoning: string;
+	signature: string;
+	tools: Map<number, ToolCallAcc>;
+};
+
+function newAssistantAcc(): AssistantAcc {
+	return { content: "", reasoning: "", signature: "", tools: new Map() };
+}
+
+function deltaSignature(tc: Rec): string {
+	for (const path of [
+		"extra_content.google.thought_signature",
+		"thoughtSignature",
+		"thought_signature",
+	]) {
+		let value: unknown = tc;
+		for (const key of path.split(".")) value = rec(value)[key];
+		if (typeof value === "string" && value !== "") return value;
+	}
+	return "";
+}
+
+function observeAssistant(chunk: ChatChunk, acc: AssistantAcc): void {
+	const choices = chunk.choices;
+	if (!Array.isArray(choices)) return;
+	const choice = rec(choices[0]);
+	const delta = rec(choice.delta);
+	const content = delta.content;
+	if (typeof content === "string") acc.content += content;
+	const reasoning = delta.reasoning_content;
+	if (typeof reasoning === "string") acc.reasoning += reasoning;
+	const signature = delta.reasoning_signature;
+	if (typeof signature === "string" && signature !== "") acc.signature = signature;
+	for (const [ti, tcRaw] of (Array.isArray(delta.tool_calls) ? delta.tool_calls : []).entries()) {
+		const tc = rec(tcRaw);
+		const index = typeof tc.index === "number" ? tc.index : ti;
+		let entry = acc.tools.get(index);
+		if (entry === undefined) {
+			entry = { id: "", name: "", args: "", signature: "" };
+			acc.tools.set(index, entry);
+		}
+		const id = str(tc.id);
+		if (id !== "" && entry.id === "") entry.id = id;
+		const fn = rec(tc.function);
+		const name = str(fn.name);
+		if (name !== "") entry.name = name;
+		const args = fn.arguments;
+		if (typeof args === "string") entry.args += args;
+		const sig = deltaSignature(tc);
+		if (sig !== "") entry.signature = sig;
+	}
+}
+
+function buildAssistant(acc: AssistantAcc): ChatRequest {
+	const out: Rec = { role: "assistant", content: acc.content };
+	if (acc.reasoning !== "") out.reasoning_content = acc.reasoning;
+	if (acc.signature !== "") out.reasoning_signature = acc.signature;
+	const toolCalls = [...acc.tools.entries()]
+		.sort((a, b) => a[0] - b[0])
+		.map(([, t]) => {
+			const call: Rec = {
+				id: t.id,
+				type: "function",
+				function: { name: t.name, arguments: t.args },
+			};
+			if (t.signature !== "") {
+				call.extra_content = { google: { thought_signature: t.signature } };
+			}
+			return call;
+		})
+		.filter((t) => str(t.id) !== "" || str(rec(t.function).name) !== "");
+	if (toolCalls.length > 0) out.tool_calls = toolCalls;
+	return out;
+}
+
 function mergeUsage(a: Usage | null, b: Usage): Usage {
 	if (a === null) return { ...b };
 	return {
@@ -91,6 +178,7 @@ export async function runUpstreamStream(
 	const fromChat = ctx.clientCodec.streamFromChat(ctx.model);
 	const pending: Uint8Array[] = [];
 	const st = { firstTokenAt: null as number | null, sawTerminal: false, now: ctx.now };
+	const acc = newAssistantAcc();
 	let usage: Usage | null = null;
 
 	const writeOut = (bytes: Uint8Array): void => {
@@ -117,7 +205,10 @@ export async function runUpstreamStream(
 	// requests) emits the translated client events. Returns a result when the
 	// attempt must end, null to continue.
 	const processChunks = (chunks: ChatChunk[]): StreamRunResult | null => {
-		for (const c of chunks) observeChunk(c, st);
+		for (const c of chunks) {
+			observeChunk(c, st);
+			observeAssistant(c, acc);
+		}
 		const errChunk = chunks.find((c) => errorMessageOf(c) !== null);
 		if (errChunk !== undefined) {
 			const msg = errorMessageOf(errChunk) ?? "upstream stream error";
@@ -195,5 +286,5 @@ export async function runUpstreamStream(
 		for (const e of fromChat.end()) writeOut(encodeSse(e));
 	}
 	ctx.sink.end();
-	return { kind: "success", usage, firstTokenAt: st.firstTokenAt };
+	return { kind: "success", usage, firstTokenAt: st.firstTokenAt, assistant: buildAssistant(acc) };
 }

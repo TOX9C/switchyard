@@ -3,8 +3,9 @@ import { fetch } from "undici";
 import { DirectError } from "../domain/errors.ts";
 import type { OAuthService } from "../oauth/service.ts";
 import type { ProviderAdapter, PreparedRequest } from "./adapter.ts";
-import { translateRequest, codecs } from "../protocols/index.ts";
-import { stableSessionId } from "../protocols/antigravity.ts";
+import { codecs } from "../protocols/index.ts";
+import { antigravityCodec, stableSessionId } from "../protocols/antigravity.ts";
+import { replayIntoChat } from "../reasoning/replay.ts";
 import { ANTIGRAVITY_USER_AGENT } from "../oauth/public-clients.ts";
 import { rec } from "../protocols/util.ts";
 
@@ -23,17 +24,20 @@ export function createAntigravityAdapter(oauth: OAuthService): ProviderAdapter {
 				);
 			}
 			const chat = codecs[a.route.clientProtocol].requestToChat(a.clientBody);
-			const body = translateRequest(
-				a.route.clientProtocol,
-				"antigravity",
-				a.clientBody,
-				a.route.model,
-				{
-					projectId,
-					sessionId: stableSessionId(chat),
-					requestId: randomUUID(),
-				},
-			);
+			const replayed =
+				a.reasoning === undefined
+					? chat
+					: replayIntoChat(
+							a.reasoning.cache,
+							a.reasoning.scope,
+							chat,
+							a.reasoning.modes,
+						);
+			const body = antigravityCodec.requestFromChat(replayed, a.route.model, {
+				projectId,
+				sessionId: stableSessionId(chat),
+				requestId: randomUUID(),
+			});
 			const base = a.route.upstreamBaseUrl.replace(/\/+$/, "");
 			const path = a.stream
 				? "v1internal:streamGenerateContent?alt=sse"

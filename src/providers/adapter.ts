@@ -1,12 +1,20 @@
 import type { Dispatcher } from "undici";
 import type {
+	ClientProtocol,
 	Credential,
 	ProviderDefinition,
 	UpstreamProtocol,
 } from "../domain/types.ts";
-import { codecs, translateRequest, upstreamCodecs } from "../protocols/index.ts";
+import {
+	codecs,
+	translateChat,
+	translateRequest,
+	upstreamCodecs,
+} from "../protocols/index.ts";
 import type { ProtocolCodec } from "../protocols/index.ts";
+import type { AntigravityContext } from "../protocols/antigravity.ts";
 import type { ResolvedRoute } from "../pipeline/resolve.ts";
+import { replayIntoChat, type ReasoningReplayContext } from "../reasoning/replay.ts";
 
 export type PreparedRequest = {
 	url: string;
@@ -24,6 +32,7 @@ export interface ProviderAdapter {
 		clientBody: unknown;
 		stream: boolean;
 		attempt: number;
+		reasoning?: ReasoningReplayContext;
 	}): Promise<PreparedRequest>;
 	// Optional live model listing for compatible providers. Returns upstream
 	// model ids verbatim; the API layer turns them into route strings.
@@ -50,6 +59,34 @@ export function clientCodecFor(p: ResolvedRoute["clientProtocol"]): ProtocolCode
 	return codecs[p];
 }
 
+// Translates the client body for the upstream protocol, applying reasoning
+// replay on the chat pivot when the route requires it. Falls back to plain
+// translation if the pivot cannot be built or replay fails.
+export function translateUpstreamRequest(a: {
+	from: ClientProtocol;
+	to: UpstreamProtocol;
+	body: unknown;
+	model: string;
+	reasoning?: ReasoningReplayContext;
+	ctx?: AntigravityContext;
+}): unknown {
+	if (a.reasoning === undefined) {
+		return translateRequest(a.from, a.to, a.body, a.model, a.ctx);
+	}
+	try {
+		const chat = codecs[a.from].requestToChat(a.body);
+		const replayed = replayIntoChat(
+			a.reasoning.cache,
+			a.reasoning.scope,
+			chat,
+			a.reasoning.modes,
+		);
+		return translateChat(replayed, a.to, a.model, a.ctx);
+	} catch {
+		return translateRequest(a.from, a.to, a.body, a.model, a.ctx);
+	}
+}
+
 function isJsonProtocol(p: UpstreamProtocol): p is "openai-chat" | "openai-responses" | "anthropic" {
 	return p === "openai-chat" || p === "openai-responses" || p === "anthropic";
 }
@@ -65,12 +102,13 @@ export function createGenericAdapter(): ProviderAdapter {
 	return {
 		async prepareRequest(a) {
 			const up = a.route.upstreamProtocol;
-			const translated = translateRequest(
-				a.route.clientProtocol,
-				up,
-				a.clientBody,
-				a.route.model,
-			) as Record<string, unknown>;
+			const translated = translateUpstreamRequest({
+				from: a.route.clientProtocol,
+				to: up,
+				body: a.clientBody,
+				model: a.route.model,
+				reasoning: a.reasoning,
+			}) as Record<string, unknown>;
 			const base = a.route.upstreamBaseUrl.replace(/\/+$/, "");
 			const headers: Record<string, string> = { "content-type": "application/json" };
 			let url: string;

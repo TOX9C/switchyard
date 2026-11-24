@@ -44,6 +44,21 @@ export const upstreamCodecs = {
 	antigravity: antigravityCodec,
 } satisfies Record<"gemini" | "antigravity", Omit<ProtocolCodec, "errorBody">>;
 
+export function translateChat(
+	chat: ChatRequest,
+	to: UpstreamProtocol,
+	model: string,
+	ctx?: AntigravityContext,
+): unknown {
+	if (to === "gemini") {
+		return upstreamCodecs.gemini.requestFromChat(chat, model);
+	}
+	if (to === "antigravity") {
+		return antigravityCodec.requestFromChat(chat, model, ctx);
+	}
+	return codecs[to].requestFromChat(chat, model);
+}
+
 export function translateRequest(
 	from: ClientProtocol,
 	to: UpstreamProtocol,
@@ -56,12 +71,5 @@ export function translateRequest(
 			? { ...(body as Record<string, unknown>), model }
 			: body;
 	}
-	const chat = codecs[from].requestToChat(body);
-	if (to === "gemini") {
-		return upstreamCodecs.gemini.requestFromChat(chat, model);
-	}
-	if (to === "antigravity") {
-		return antigravityCodec.requestFromChat(chat, model, ctx);
-	}
-	return codecs[to].requestFromChat(chat, model);
+	return translateChat(codecs[from].requestToChat(body), to, model, ctx);
 }

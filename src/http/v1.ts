@@ -13,6 +13,7 @@ import { executeRequest, type PipelineDeps } from "../pipeline/execute.ts";
 import { createNodeSink } from "../pipeline/sink.ts";
 import type { LogStore } from "../logs/store.ts";
 import type { OAuthService } from "../oauth/service.ts";
+import type { ReasoningCache } from "../reasoning/cache.ts";
 import type { UsageDelta } from "../domain/types.ts";
 
 export type ServerDeps = {
@@ -27,6 +28,7 @@ export type ServerDeps = {
 	allowedHosts: string[];
 	uiDir?: string;
 	oauth?: OAuthService;
+	reasoning?: ReasoningCache;
 };
 
 const CLIENT_ROUTES: Record<string, ClientProtocol> = {
@@ -61,6 +63,7 @@ function pipelineDeps(deps: ServerDeps): PipelineDeps {
 		logs: deps.logs,
 		tz: deps.tz,
 		usage: (d: UsageDelta, failed: boolean) => deps.repo.addUsage(d, failed),
+		reasoning: deps.reasoning,
 	};
 }
 

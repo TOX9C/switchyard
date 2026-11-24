@@ -75,11 +75,16 @@ export function responseToChat(json: unknown) {
 	const j = rec(json);
 	const texts: string[] = [];
 	const reasoning: string[] = [];
+	const signatures: string[] = [];
 	const toolCalls: Rec[] = [];
 	for (const block of arr(j.content)) {
 		const b = rec(block);
 		if (b.type === "text") texts.push(str(b.text));
-		else if (b.type === "thinking") reasoning.push(str(b.thinking));
+		else if (b.type === "thinking") {
+			reasoning.push(str(b.thinking));
+			const signature = str(b.signature);
+			if (signature !== "") signatures.push(signature);
+		}
 		else if (b.type === "tool_use") {
 			toolCalls.push({
 				id: str(b.id),
@@ -94,6 +99,8 @@ export function responseToChat(json: unknown) {
 	}
 	const message: Rec = { role: "assistant", content: texts.join("") };
 	if (reasoning.length > 0) message.reasoning_content = reasoning.join("\n\n");
+	// The chat pivot carries one signature per message; keep the last block's.
+	if (signatures.length > 0) message.reasoning_signature = signatures[signatures.length - 1];
 	if (toolCalls.length > 0) message.tool_calls = toolCalls;
 	const usage = usageFromAnthropic(j.usage);
 	const chat: Rec = {

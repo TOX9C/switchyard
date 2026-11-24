@@ -6,9 +6,19 @@ import { selectKey, type KeyCandidate } from "../keys/select.ts";
 import type { AttemptRecord, LogStore } from "../logs/store.ts";
 import {
 	codecs,
+	type ChatRequest,
 	type ProtocolCodec,
 	type Usage,
 } from "../protocols/index.ts";
+import { arr, rec } from "../protocols/util.ts";
+import type { ReasoningCache } from "../reasoning/cache.ts";
+import {
+	captureFromChat,
+	modesActive,
+	planForRoute,
+	reasoningScope,
+	type ReasoningReplayContext,
+} from "../reasoning/replay.ts";
 import { localDay } from "../usage/day.ts";
 import { computeTps } from "../usage/tps.ts";
 import { connectionKey, credentialKey, type Repo } from "../storage/repo.ts";
@@ -31,6 +41,7 @@ export type PipelineDeps = {
 	logs: LogStore;
 	tz: string;
 	usage: (d: UsageDelta, failed: boolean) => void;
+	reasoning?: ReasoningCache;
 };
 
 export type PipelineRequest = {
@@ -52,6 +63,7 @@ type AttemptResult = {
 	message?: string;
 	usage?: Usage | null;
 	firstTokenAt?: number | null;
+	assistant?: unknown;
 };
 
 const encoder = new TextEncoder();
@@ -69,6 +81,28 @@ export async function executeRequest(
 	const sameProtocol = route.clientProtocol === route.upstreamProtocol;
 	const adapter = deps.adapters.forProvider(route.provider);
 	const label = routeLabel(route);
+
+	// Reasoning replay: scope binds cache entries to this connection + stable
+	// session; transcript is the chat-pivot request messages used for turn keys.
+	let replay: { ctx: ReasoningReplayContext; transcript: unknown[] } | null = null;
+	if (deps.reasoning !== undefined) {
+		const modes = planForRoute(route);
+		if (modesActive(modes)) {
+			try {
+				const chat: ChatRequest = codecs[route.clientProtocol].requestToChat(req.body);
+				replay = {
+					ctx: {
+						cache: deps.reasoning,
+						scope: reasoningScope(route.connectionKey, chat),
+						modes,
+					},
+					transcript: arr(chat.messages),
+				};
+			} catch {
+				replay = null;
+			}
+		}
+	}
 
 	const seq = deps.logs.begin({
 		requestId: req.requestId,
@@ -174,6 +208,7 @@ export async function executeRequest(
 				clientBody: req.body,
 				stream: req.stream,
 				attempt: attemptNo,
+				reasoning: replay?.ctx,
 			});
 		} catch (e) {
 			if (signal.aborted) return { kind: "abort", outcome: { kind: "network-error" }, httpStatus: null };
@@ -286,6 +321,7 @@ export async function executeRequest(
 						httpStatus: status,
 						usage: sr.usage,
 						firstTokenAt: sr.firstTokenAt,
+						assistant: sr.assistant,
 					};
 				case "retryable":
 					return { kind: "retry", outcome: sr.outcome, httpStatus: status };
@@ -353,6 +389,7 @@ export async function executeRequest(
 			httpStatus: status,
 			usage,
 			firstTokenAt: null,
+			assistant: rec(arr(chat.choices)[0]).message,
 		};
 	};
 
@@ -460,6 +497,19 @@ export async function executeRequest(
 			return;
 		}
 		if (res.kind === "ok") {
+			if (replay !== null && res.assistant !== undefined) {
+				try {
+					captureFromChat(
+						replay.ctx.cache,
+						replay.ctx.scope,
+						res.assistant,
+						replay.transcript,
+						replay.ctx.modes,
+					);
+				} catch {
+					// Cache writes must never fail a completed request.
+				}
+			}
 			usageAcc = res.usage ?? null;
 			firstTokenAt = res.firstTokenAt ?? null;
 			finish("success", null);
