@@ -131,6 +131,7 @@ export async function executeRequest(
 	let waitedForNext = 0;
 	let lastOutcome: KeyOutcome | null = null;
 	let lastHttpStatus: number | null = null;
+	let lastReason: string | null = null;
 	let usageAcc: Usage | null = null;
 	let firstTokenAt: number | null = null;
 	let lastHttp: number | null = null;
@@ -288,7 +289,7 @@ export async function executeRequest(
 				);
 				return { kind: "fatal", outcome, httpStatus: status, error: err };
 			}
-			return { kind: "retry", outcome, httpStatus: status };
+			return { kind: "retry", outcome, httpStatus: status, message: text ?? undefined };
 		}
 
 		if (req.stream) {
@@ -440,7 +441,7 @@ export async function executeRequest(
 				err = new DirectError(
 					status,
 					"ALL_KEYS_FAILED",
-					`${label}: all ${attempts} keys failed (${pairs})`,
+					`${label}: all ${attempts} keys failed${lastReason ? `; last ${lastHttpStatus ?? "error"}: ${lastReason.slice(0, 160)}` : ""} (${pairs})`,
 					{
 						providerId: route.providerId,
 						connectionId: route.connection.id,
@@ -490,6 +491,7 @@ export async function executeRequest(
 		});
 		lastOutcome = res.outcome;
 		lastHttpStatus = res.httpStatus;
+		if (res.kind === "retry") lastReason = res.message ?? null;
 		publishAttempts();
 
 		if (res.kind === "abort") {

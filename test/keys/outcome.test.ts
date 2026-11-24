@@ -116,7 +116,7 @@ test("classifyStatus table", () => {
 		[400, "client-error"],
 		[401, "auth-failed"],
 		[402, "payment-required"],
-		[403, "auth-failed"],
+		[403, "forbidden"],
 		[404, "client-error"],
 		[408, "server-error"],
 		[429, "rate-limited"],
@@ -135,4 +135,14 @@ test("classifyStatus table", () => {
 	assert.equal(isRetryable({ kind: "payment-required" }), true);
 	assert.equal(isRetryable({ kind: "server-error" }), true);
 	assert.equal(isRetryable({ kind: "network-error" }), true);
+});
+
+test("403 is forbidden: retry another key without counting toward invalid", () => {
+	const s0 = Object.freeze(freshState());
+	const s = applyOutcome(applyOutcome(s0, { kind: "forbidden" }, POLICY, NOW), { kind: "forbidden" }, POLICY, NOW);
+	assert.equal(s.status, "active");
+	assert.equal(s.consecutiveFailures, 0);
+	assert.equal(s.failures, 2);
+	assert.equal(s.cooldownUntil, null);
+	assert.equal(isRetryable({ kind: "forbidden" }), true);
 });

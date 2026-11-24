@@ -7,6 +7,7 @@ export type KeyOutcome =
 	| { kind: "success"; inputTokens: number | null; outputTokens: number | null }
 	| { kind: "rate-limited"; retryAfterMs: number | null }
 	| { kind: "auth-failed" }
+	| { kind: "forbidden" }
 	| { kind: "payment-required" }
 	| { kind: "server-error" }
 	| { kind: "network-error" }
@@ -34,7 +35,9 @@ export function classifyStatus(
 	retryAfterHeader: string | null,
 	now: number,
 ): KeyOutcome {
-	if (status === 401 || status === 403) return { kind: "auth-failed" };
+	if (status === 401) return { kind: "auth-failed" };
+	// 403 can mean "this key may not use this model"; never let it disable a key.
+	if (status === 403) return { kind: "forbidden" };
 	if (status === 402) return { kind: "payment-required" };
 	if (status === 429) {
 		return { kind: "rate-limited", retryAfterMs: parseRetryAfterMs(retryAfterHeader, now) };
@@ -83,6 +86,7 @@ export function applyOutcome(
 		}
 		case "payment-required":
 			return { ...s, status: "invalid", failures: s.failures + 1 };
+		case "forbidden":
 		case "server-error":
 		case "network-error":
 			return { ...s, failures: s.failures + 1 };

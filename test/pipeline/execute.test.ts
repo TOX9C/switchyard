@@ -797,3 +797,23 @@ test("usage is reported through the deps.usage callback", async () => {
 		await cleanup(f);
 	}
 });
+
+test("403 on the only key keeps it usable and reports the provider reason", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A", priority: 1, label: "only" }] });
+	try {
+		f.mock.setScript("sec-A", jsonScript(403, { error: { message: "model beam-free needs a paid plan" } }));
+		for (let i = 0; i < 3; i++) {
+			const { sink, p } = run(f);
+			await p;
+			assert.equal(sink.status, 502);
+			assert.ok(sink.bodyText.includes("needs a paid plan"), sink.bodyText);
+		}
+		assert.equal(f.mock.hitCount("sec-A"), 3);
+		const logs = f.depsEnv.logs.snapshot();
+		assert.equal(logs.length, 3);
+		assert.ok(logs.every((l) => l.attemptDetails[0]?.outcome === "forbidden"));
+		assert.equal(f.env.repo.getKeyState(credentialKey(f.connKey, "k1")).status, "active");
+	} finally {
+		await cleanup(f);
+	}
+});
