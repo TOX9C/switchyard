@@ -470,3 +470,7 @@ code,
 .iw-140 { width: 140px; }
 .iw-220 { width: 220px; }
 .iw-full { width: 100%; min-width: 180px; }
+
+input[type="checkbox"] {
+	accent-color: #ffffff;
+}
