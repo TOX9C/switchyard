@@ -10,6 +10,7 @@ import {
 	newOpencodeRequestId,
 	newOpencodeSessionId,
 } from "../../src/providers/opencode.ts";
+import type { OAuthService } from "../../src/oauth/service.ts";
 import {
 	addConnection,
 	addCredential,
@@ -73,10 +74,17 @@ test("opencode adds fingerprint headers without logging them", async () => {
 		mock.setScript("sec-OC", capture);
 		mock.setScript("sec-OC2", capture);
 
+		const OAUTH_STUB: OAuthService = {
+			accessToken: () => Promise.resolve("unused"),
+			projectId: () => null,
+			beginLogin: () => ({ authorizeUrl: "", state: "" }),
+			completeLogin: () => Promise.resolve({ providerId: "", connectionId: "" }),
+		};
 		const depsEnv = makeDeps(env.repo, {
 			adapters: createAdapterRegistry({
 				sessionId: SESSION,
 				newId: () => `msg_attempt_${++n}`,
+				oauth: OAUTH_STUB,
 			}),
 		});
 		const route = resolveRoute(

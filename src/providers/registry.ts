@@ -1,7 +1,6 @@
-import { DirectError } from "../domain/errors.ts";
 import type { ProviderDefinition } from "../domain/types.ts";
 import type { Repo } from "../storage/repo.ts";
-import type { AdapterRegistry, ProviderAdapter } from "./adapter.ts";
+import type { AdapterRegistry } from "./adapter.ts";
 import { OPENCODE_MODEL_OVERRIDES } from "./builtin-models.ts";
 import { createCompatibleAdapter } from "./compatible.ts";
 import { createNvidiaAdapter } from "./nvidia.ts";
@@ -11,6 +10,9 @@ import {
 	newOpencodeSessionId,
 	type OpencodeAdapterDeps,
 } from "./opencode.ts";
+import type { OAuthService } from "../oauth/service.ts";
+import { createClaudeCodeAdapter } from "./claude-code.ts";
+import { createAntigravityAdapter } from "./antigravity.ts";
 
 export const BUILTIN_PROVIDERS: readonly ProviderDefinition[] = [
 	{
@@ -50,20 +52,14 @@ export const BUILTIN_PROVIDERS: readonly ProviderDefinition[] = [
 	},
 ];
 
-// claude-code and antigravity are OAuth providers; Task 10 registers real
-// adapters. Until then any request through them fails explicitly.
-const oauthPendingAdapter: ProviderAdapter = {
-	prepareRequest() {
-		return Promise.reject(
-			new DirectError(501, "UPSTREAM_ERROR", "OAuth adapter not built yet"),
-		);
-	},
-};
+export type AdapterRegistryDeps = OpencodeAdapterDeps & { oauth: OAuthService };
 
-export function createAdapterRegistry(deps: OpencodeAdapterDeps): AdapterRegistry {
+export function createAdapterRegistry(deps: AdapterRegistryDeps): AdapterRegistry {
 	const nvidia = createNvidiaAdapter();
 	const compatible = createCompatibleAdapter();
 	const opencode = createOpencodeAdapter(deps);
+	const claudeCode = createClaudeCodeAdapter(deps.oauth);
+	const antigravity = createAntigravityAdapter(deps.oauth);
 	return {
 		forProvider(p) {
 			if (p.kind !== "builtin") return compatible;
@@ -74,8 +70,9 @@ export function createAdapterRegistry(deps: OpencodeAdapterDeps): AdapterRegistr
 				case "opencode-zen":
 					return opencode;
 				case "claude-code":
+					return claudeCode;
 				case "antigravity":
-					return oauthPendingAdapter;
+					return antigravity;
 				default:
 					return compatible;
 			}
@@ -84,11 +81,12 @@ export function createAdapterRegistry(deps: OpencodeAdapterDeps): AdapterRegistr
 }
 
 // Production wiring: one OpenCode session id per Direct process, one request
-// id per upstream attempt.
-export function createProductionAdapters(): AdapterRegistry {
+// id per upstream attempt, OAuth service for the subscription providers.
+export function createProductionAdapters(oauth: OAuthService): AdapterRegistry {
 	return createAdapterRegistry({
 		sessionId: newOpencodeSessionId(),
 		newId: newOpencodeRequestId,
+		oauth,
 	});
 }
 

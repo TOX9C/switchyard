@@ -5,7 +5,6 @@ import {
 	createAdapterRegistry,
 	seedBuiltinModels,
 } from "../../src/providers/registry.ts";
-import { DirectError } from "../../src/domain/errors.ts";
 import { DEFAULT_KEY_POLICY } from "../../src/domain/types.ts";
 import type {
 	Credential,
@@ -14,8 +13,20 @@ import type {
 } from "../../src/domain/types.ts";
 import type { ResolvedRoute } from "../../src/pipeline/resolve.ts";
 import { makeRepoEnv } from "../pipeline/helpers.ts";
+import type { OAuthService } from "../../src/oauth/service.ts";
 
-const REGISTRY_DEPS = { sessionId: "ses_testsession000000", newId: () => "msg_testrequest00000" };
+const OAUTH_STUB: OAuthService = {
+	accessToken: () => Promise.resolve("oauth-token"),
+	projectId: () => "proj-1",
+	beginLogin: () => ({ authorizeUrl: "", state: "" }),
+	completeLogin: () => Promise.resolve({ providerId: "", connectionId: "" }),
+};
+
+const REGISTRY_DEPS = {
+	sessionId: "ses_testsession000000",
+	newId: () => "msg_testrequest00000",
+	oauth: OAUTH_STUB,
+};
 
 const CREDENTIAL: Credential = {
 	id: "k1",
@@ -88,25 +99,32 @@ test("unknown compatible kinds use the compatible adapter", () => {
 	assert.equal(reg.forProvider(builtin("opencode-go")).listModels, undefined);
 });
 
-test("oauth builtins return 501 until task 10", async () => {
+test("oauth builtins use the task-10 adapters", async () => {
 	const reg = createAdapterRegistry(REGISTRY_DEPS);
-	for (const id of ["claude-code", "antigravity"]) {
-		const p = builtin(id);
-		const adapter = reg.forProvider(p);
-		await assert.rejects(
-			adapter.prepareRequest({
-				route: routeFor(p, p.defaultUpstreamProtocol),
-				credential: CREDENTIAL,
-				secret: () => "secret",
-				clientBody: { model: "m", messages: [{ role: "user", content: "hi" }] },
-				stream: false,
-				attempt: 1,
-			}),
-			(e: unknown) =>
-				e instanceof DirectError && e.status === 501 && e.code === "UPSTREAM_ERROR",
-			`${id} should throw 501`,
-		);
-	}
+	const cc = reg.forProvider(builtin("claude-code"));
+	const ccPrep = await cc.prepareRequest({
+		route: routeFor(builtin("claude-code"), "anthropic"),
+		credential: CREDENTIAL,
+		secret: () => "unused",
+		clientBody: { model: "m", max_tokens: 8, messages: [{ role: "user", content: "hi" }] },
+		stream: false,
+		attempt: 1,
+	});
+	assert.ok(ccPrep.url.endsWith("/messages?beta=true"));
+	assert.equal(ccPrep.headers["authorization"], "Bearer oauth-token");
+
+	const ag = reg.forProvider(builtin("antigravity"));
+	const agPrep = await ag.prepareRequest({
+		route: routeFor(builtin("antigravity"), "antigravity"),
+		credential: CREDENTIAL,
+		secret: () => "unused",
+		clientBody: { model: "m", messages: [{ role: "user", content: "hi" }] },
+		stream: false,
+		attempt: 1,
+	});
+	assert.ok(agPrep.url.endsWith("/v1internal:generateContent"));
+	const agBody = JSON.parse(agPrep.body) as { project?: string };
+	assert.equal(agBody.project, "proj-1");
 });
 
 test("seedBuiltinModels is idempotent", () => {
