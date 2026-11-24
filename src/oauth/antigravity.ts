@@ -23,7 +23,11 @@ const ONBOARD_MAX_ATTEMPTS = 5;
 const ONBOARD_POLL_MS = 2_000;
 const ANTIGRAVITY_VERSION = "2.34.0";
 
-export function antigravityAuthorizeUrl(ep: AntigravityEndpoints, state: string): string {
+export function antigravityAuthorizeUrl(
+	ep: AntigravityEndpoints,
+	state: string,
+	codeChallenge: string,
+): string {
 	const params = new URLSearchParams({
 		access_type: "offline",
 		client_id: ANTIGRAVITY_CLIENT.clientId,
@@ -32,6 +36,8 @@ export function antigravityAuthorizeUrl(ep: AntigravityEndpoints, state: string)
 		response_type: "code",
 		scope: ANTIGRAVITY_CLIENT.scopes.join(" "),
 		state,
+		code_challenge: codeChallenge,
+		code_challenge_method: "S256",
 	});
 	return `${ep.authorizeUrl}?${params.toString()}`;
 }
@@ -74,7 +80,7 @@ async function postTokenForm(
 export function exchangeAntigravityCode(
 	http: OAuthHttp,
 	ep: AntigravityEndpoints,
-	args: { code: string; label: string },
+	args: { code: string; codeVerifier: string; label: string },
 ): Promise<TokenResponse> {
 	return postTokenForm(
 		http,
@@ -85,6 +91,7 @@ export function exchangeAntigravityCode(
 			client_secret: ANTIGRAVITY_CLIENT.clientSecret,
 			redirect_uri: ep.redirectUri,
 			grant_type: "authorization_code",
+			code_verifier: args.codeVerifier,
 		},
 		"exchange",
 		args.label,

@@ -139,6 +139,7 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
 		}
 		const tokens = await exchangeAntigravityCode(http, endpoints.antigravity, {
 			code: args.code,
+			codeVerifier: args.codeVerifier,
 			label: who,
 		});
 		const projectId = await discoverAntigravityProject(http, endpoints.antigravity, {
@@ -217,15 +218,17 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
 							state,
 							pkceChallenge(login.codeVerifier),
 						)
-					: antigravityAuthorizeUrl(endpoints.antigravity, state);
+					: antigravityAuthorizeUrl(
+						endpoints.antigravity,
+						state,
+						pkceChallenge(login.codeVerifier),
+					);
 			return { authorizeUrl, state };
 		},
 
 		async completeLogin(state, codeOrCallbackUrl) {
-			const { code, fragmentState } = parseCallback(codeOrCallbackUrl);
-			// The `code#state` paste form carries the state in the fragment; an
-			// explicit state argument wins when both are present.
-			const lookupState = state !== "" ? state : (fragmentState ?? "");
+			const { code, callbackState, fromUrl } = parseCallback(codeOrCallbackUrl);
+			const lookupState = state !== "" ? state : (callbackState ?? "");
 			const login = pending.get(lookupState);
 			pending.delete(lookupState);
 			if (login === undefined || login.expiresAt <= deps.now()) {
@@ -234,6 +237,11 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
 					"INVALID_REQUEST",
 					"OAuth login state is unknown or expired",
 				);
+			}
+			// A pasted callback must belong to this login: a full callback URL always
+			// carries state, and any state it carries must match the pending one.
+			if ((fromUrl && callbackState === null) || (callbackState !== null && callbackState !== lookupState)) {
+				throw new DirectError(400, "INVALID_REQUEST", "OAuth callback state does not match this login");
 			}
 			// Ensure provider + connection rows exist; never clobber an existing
 			// connection's label, key policy, or proxy.
@@ -248,10 +256,9 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
 				keyPolicy: { ...DEFAULT_KEY_POLICY },
 				proxy: "inherit",
 			};
-			// Claude's exchange echoes the state fragment when present.
 			const { tokens, projectId } = await exchange(login.providerId, fullConnection, {
 				code,
-				state: fragmentState ?? lookupState,
+				state: lookupState,
 				codeVerifier: login.codeVerifier,
 			});
 			if (

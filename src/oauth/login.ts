@@ -37,9 +37,12 @@ export function pkceChallenge(verifier: string): string {
 
 // Accepts a full callback URL, a bare code, or the `code#state` paste form.
 // Returns the code plus an optional state fragment (Claude's paste form).
+// callbackState is the state carried by the pasted value itself (URL query or
+// Claude `code#state` fragment); fromUrl marks a full callback URL.
 export function parseCallback(input: string): {
 	code: string;
-	fragmentState: string | null;
+	callbackState: string | null;
+	fromUrl: boolean;
 } {
 	const trimmed = input.trim();
 	if (/^https?:\/\//i.test(trimmed)) {
@@ -57,18 +60,20 @@ export function parseCallback(input: string): {
 		if (code === null || code === "") {
 			throw new DirectError(400, "INVALID_REQUEST", "OAuth callback URL has no code");
 		}
-		return { code, fragmentState: null };
+		const urlState = u.searchParams.get("state");
+		return { code, callbackState: urlState === "" ? null : urlState, fromUrl: true };
 	}
 	const hash = trimmed.indexOf("#");
 	if (hash >= 0) {
 		const frag = trimmed.slice(hash + 1);
 		return {
 			code: trimmed.slice(0, hash),
-			fragmentState: frag === "" ? null : frag,
+			callbackState: frag === "" ? null : frag,
+			fromUrl: false,
 		};
 	}
 	if (trimmed === "") {
 		throw new DirectError(400, "INVALID_REQUEST", "OAuth callback is empty");
 	}
-	return { code: trimmed, fragmentState: null };
+	return { code: trimmed, callbackState: null, fromUrl: false };
 }

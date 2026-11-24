@@ -485,3 +485,68 @@ test("missing expires_in assumes one hour instead of forcing refresh every call"
 		await up.close();
 	}
 });
+
+test("callback state that does not match the pending login is rejected", async () => {
+	const state = makeState();
+	const up = await startOAuthMock(state);
+	const env = makeRepoEnv();
+	try {
+		const svc = makeService(env, up);
+		const { state: s1 } = svc.beginLogin("claude-code", "main");
+		await assert.rejects(
+			svc.completeLogin(s1, `${up.url}/callback?code=attacker-code&state=someone-else`),
+			(e: unknown) => e instanceof DirectError && e.status === 400,
+		);
+		const { state: s2 } = svc.beginLogin("claude-code", "main");
+		await assert.rejects(
+			svc.completeLogin(s2, "attacker-code#someone-else"),
+			(e: unknown) => e instanceof DirectError && e.status === 400,
+		);
+		const { state: s3 } = svc.beginLogin("antigravity", "ag-main");
+		await assert.rejects(
+			svc.completeLogin(s3, `${up.url}/oauth-callback?code=attacker-code`),
+			(e: unknown) => e instanceof DirectError && e.status === 400,
+		);
+		assert.equal(state.exchangeCalls, 0);
+	} finally {
+		env.cleanup();
+		await up.close();
+	}
+});
+
+test("callback url state alone identifies the pending login", async () => {
+	const state = makeState();
+	const up = await startOAuthMock(state);
+	const env = makeRepoEnv();
+	try {
+		const svc = makeService(env, up);
+		const { state: s } = svc.beginLogin("claude-code", "main");
+		await svc.completeLogin("", `${up.url}/callback?code=c&state=${s}`);
+		assert.equal(state.exchangeCalls, 1);
+	} finally {
+		env.cleanup();
+		await up.close();
+	}
+});
+
+test("antigravity login uses PKCE", async () => {
+	const state = makeState();
+	state.loadCodeAssistBody = { cloudaicompanionProject: "proj-pkce" };
+	const up = await startOAuthMock(state);
+	const env = makeRepoEnv();
+	try {
+		const svc = makeService(env, up);
+		const { authorizeUrl, state: s } = svc.beginLogin("antigravity", "ag-main");
+		const q = new URL(authorizeUrl).searchParams;
+		assert.equal(q.get("code_challenge_method"), "S256");
+		assert.ok((q.get("code_challenge") ?? "").length >= 43);
+		await svc.completeLogin(s, `${up.url}/oauth-callback?code=ag-code&state=${s}`);
+		const exchange = up.requests.find((r) => r.url === "/token");
+		assert.ok(exchange !== undefined);
+		const form = new URLSearchParams(exchange.body);
+		assert.ok((form.get("code_verifier") ?? "").length >= 43);
+	} finally {
+		env.cleanup();
+		await up.close();
+	}
+});
