@@ -100,6 +100,8 @@ export function Providers() {
 								<span class="prov-status">
 									{att > 0 ? (
 										<span class="status-err">{att} need attention</span>
+									) : p.connections.length === 0 ? (
+										<span class="muted">Not set up</span>
 									) : (
 										<span class="muted">Ready</span>
 									)}

@@ -62,7 +62,7 @@ export function Usage() {
 		<div>
 			<h1>Usage</h1>
 			<ErrorNote error={error} />
-			<table class="tbl">
+			<table class="tbl tbl-fixed">
 				<thead>
 					<tr>
 						<th />
@@ -156,7 +156,7 @@ function BreakdownTable(props: {
 	const find = (range: Range, key: string) => rows[range].find((r) => r.key === key);
 	if (keys.length === 0) return <div class="empty">No usage recorded.</div>;
 	return (
-		<table class="tbl">
+		<table class="tbl tbl-fixed">
 			<thead>
 				<tr>
 					<th>Name</th>

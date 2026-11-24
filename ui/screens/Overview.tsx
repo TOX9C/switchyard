@@ -7,7 +7,7 @@ import type { CredentialView, LogEntry, Overview, ProviderView } from "../types.
 
 const REFRESH_MIN_MS = 2000;
 
-type Attention = { total: number; attention: number };
+type Attention = { total: number; attention: number; configured: number };
 
 async function countAttention(): Promise<Attention> {
 	const providers = await apiGet<ProviderView[]>("/api/providers");
@@ -35,7 +35,8 @@ async function countAttention(): Promise<Attention> {
 			}
 		}
 	}
-	return { total: connections, attention };
+	const configured = providers.filter((p) => p.connections.length > 0).length;
+	return { total: connections, attention, configured };
 }
 
 export function Overview() {
@@ -83,7 +84,7 @@ export function Overview() {
 				<div class="stat">
 					<div class="label">Today</div>
 					<div class="value num">
-						{today === undefined ? "…" : formatTokens(totalTokens)}
+						{today === undefined ? "…" : `${formatTokens(totalTokens)} tokens`}
 					</div>
 					<div class="muted num fs-12">
 						{today === undefined ? "" : `${today.requests} requests`}
@@ -96,7 +97,7 @@ export function Overview() {
 				<div class="stat">
 					<div class="label">Providers</div>
 					<div class="value num">
-						{data === null ? "…" : `${data.providers} configured`}
+						{attention === null ? "…" : `${attention.configured} configured`}
 					</div>
 					<div class="muted fs-12">
 						{attention === null
