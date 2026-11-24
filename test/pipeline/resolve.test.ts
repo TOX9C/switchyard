@@ -132,21 +132,26 @@ test("resolveRoute: pool drops connections that cannot serve the model", () => {
 		addProvider(env.repo);
 		const a = addConnection(env.repo, { id: "a" });
 		addConnection(env.repo, { id: "b" });
+		addConnection(env.repo, { id: "c" });
 		addCredential(env.repo, a, "ka", "sec-a");
-		// Model record exists only for connection a.
-		env.repo.upsertModel({
-			providerId: "nvidia",
-			connectionId: connectionKey("nvidia", "a"),
-			model: "m1",
-			upstreamProtocol: null,
-			upstreamBaseUrl: null,
-			source: "manual",
-			enabled: true,
-		});
+		const own = (conn: string, model: string) =>
+			env.repo.upsertModel({
+				providerId: "nvidia",
+				connectionId: connectionKey("nvidia", conn),
+				model,
+				upstreamProtocol: null,
+				upstreamBaseUrl: null,
+				source: "upstream",
+				enabled: true,
+			});
+		// a's refreshed list has m1; b's refreshed list lacks it; c was never
+		// refreshed, so its models are unknown and it stays eligible.
+		own("a", "m1");
+		own("b", "other");
 		const r = resolveRoute(parseRoute("nvidia/m1"), "openai-chat", env.repo);
 		assert.deepEqual(
 			r.pool.map((c) => c.id),
-			["a"],
+			["a", "c"],
 		);
 		// A provider-wide record makes every connection eligible again.
 		env.repo.upsertModel({
@@ -161,7 +166,7 @@ test("resolveRoute: pool drops connections that cannot serve the model", () => {
 		const r2 = resolveRoute(parseRoute("nvidia/m2"), "openai-chat", env.repo);
 		assert.deepEqual(
 			r2.pool.map((c) => c.id),
-			["a", "b"],
+			["a", "b", "c"],
 		);
 	} finally {
 		env.cleanup();
@@ -192,7 +197,19 @@ test("resolveRoute: no eligible connection is 404 CONNECTION_NOT_FOUND", () => {
 		addProvider(env.repo);
 		addConnection(env.repo, { id: "a" });
 		addConnection(env.repo, { id: "b" });
-		// The only record for m1 belongs to a connection that does not exist.
+		// Both accounts have refreshed lists without m1; the only m1 record
+		// belongs to a connection that does not exist.
+		for (const id of ["a", "b"]) {
+			env.repo.upsertModel({
+				providerId: "nvidia",
+				connectionId: connectionKey("nvidia", id),
+				model: "other",
+				upstreamProtocol: null,
+				upstreamBaseUrl: null,
+				source: "upstream",
+				enabled: true,
+			});
+		}
 		env.repo.upsertModel({
 			providerId: "nvidia",
 			connectionId: connectionKey("nvidia", "ghost"),
@@ -299,6 +316,22 @@ test("resolveRoute: provider-wide record applies when no connection-specific one
 		const r = resolveRoute(parseRoute("nvidia/m2"), "openai-chat", env.repo);
 		assert.equal(r.upstreamProtocol, "anthropic");
 		assert.equal(r.upstreamBaseUrl, "http://127.0.0.1:9");
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("resolveRoute: a single-connection provider records no affinity", () => {
+	const env = makeRepoEnv();
+	try {
+		addProvider(env.repo);
+		addConnection(env.repo, { id: "main" });
+		const affinity = createAffinityStore({ ttlMs: 60_000, maxEntries: 100, now: () => 0 });
+		const r = resolveRoute(parseRoute("nvidia/m"), "openai-chat", env.repo, {
+			sessionKey: "h:s",
+			affinity,
+		});
+		assert.equal(r.affinityKey, null);
 	} finally {
 		env.cleanup();
 	}

@@ -44,18 +44,21 @@ export function upstreamForConnection(
 	};
 }
 
-// A pooled connection can serve the model when an enabled model record names
-// it, a provider-wide enabled record exists, or the model has no records at
-// all. Connections whose credentials are all disabled cannot serve anything.
+// A pooled connection can serve the model unless its own refreshed model list
+// leaves the model out (or disables it). A provider-wide enabled record makes
+// every connection eligible; a connection with no list of its own is unknown
+// and stays eligible. Connections whose credentials are all disabled cannot
+// serve anything.
 function canServe(repo: Repo, provider: ProviderDefinition, conn: Connection, model: string): boolean {
 	const connKey = connectionKey(provider.id, conn.id);
 	const creds = repo.listCredentials(connKey);
 	if (creds.length > 0 && creds.every((c) => !c.enabled)) return false;
-	const records = repo
-		.listModels(provider.id)
-		.filter((m) => m.model === model && m.enabled);
-	if (records.length === 0) return true;
-	return records.some((m) => m.connectionId === connKey || m.connectionId === null);
+	const all = repo.listModels(provider.id);
+	const own = all.filter((m) => m.connectionId === connKey);
+	const ownRecord = own.find((m) => m.model === model);
+	if (ownRecord !== undefined) return ownRecord.enabled;
+	if (all.some((m) => m.connectionId === null && m.model === model && m.enabled)) return true;
+	return own.length === 0;
 }
 
 function lastUsedAt(repo: Repo, providerId: string, conn: Connection): number | null {
@@ -119,7 +122,8 @@ export function resolveRoute(
 	}
 
 	const sessionKey = opts?.sessionKey ?? null;
-	const affinityKey = sessionKey === null ? null : `${provider.id}:${sessionKey}`;
+	const affinityKey =
+		sessionKey === null || candidates.length < 2 ? null : `${provider.id}:${sessionKey}`;
 	const boundId = affinityKey === null ? null : (opts?.affinity.get(affinityKey) ?? null);
 	const pool = orderPool(candidates, {
 		boundId,
