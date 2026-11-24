@@ -18,7 +18,7 @@ export const CLAUDE_CODE_CLIENT = {
 
 export const ANTIGRAVITY_CLIENT = {
 	clientId: "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
-	clientSecret: "GOCSPX-K58FWR486LdJ1mLB8sXC4z6qDAf",
+	clientSecret: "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",
 	authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
 	tokenUrl: "https://oauth2.googleapis.com/token",
 	redirectUri: "http://localhost:51121/oauth-callback",

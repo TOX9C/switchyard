@@ -45,8 +45,8 @@ reasoning         45190402        45190402        43521269         1669133
 | NVIDIA rotation, 6 streams `minimaxai/minimax-m3.1-flash` | 6× 200, keys main-115…main-120 (least-used), TPS 27–95 |
 | NVIDIA model not enabled for the account (`google/gemma-3-4b-it`) | explicit 404 naming the route, no retry |
 | Unknown model | explicit 404 naming the route |
-| `antigravity/...` without `@connection` (8 accounts) | 409 CONNECTION_REQUIRED in 7 ms, no upstream call |
-| `antigravity@<account>/gemini-2.5-flash` stream | 200, 1.9 s. The imported token was expired, so this also exercised a live OAuth refresh. |
+| `antigravity/...` without `@connection` (8 accounts) | Superseded: accounts now pool with 5-minute conversation affinity (see below) |
+| `antigravity@<account>/gemini-2.5-flash` stream | 200, 1.9 s. Correction: the access token was still valid; OAuth refresh did not work until the client-secret fix below. |
 | amd `DeepSeek-V4-Flash` | 200 |
 | OpenCode Go | 403 "An active OpenCode Go subscription is required" (account state). The key stays active. |
 | OpenCode Zen | 402 "Insufficient balance… Top up" (account state). The key is invalidated, and **Reset key** is needed after topping up. |
@@ -57,3 +57,10 @@ reasoning         45190402        45190402        43521269         1669133
 - Claude Code: no source connection exists, so its sign-in waits for the user. Unit tests cover OAuth and request headers. Whether Anthropic accepts the request without `metadata.user_id` is still open.
 - A real 429 cooldown (covered by mock tests).
 - Cross-device Tailscale access. The production Serve rule is untouched until cutover.
+
+## Account pool follow-up (2026-11-25)
+
+- Antigravity cache is per account and lasts about 5 minutes (source usage history: 98% cache hits on the same account within 5 minutes, 38% after switching, at most 8% after 5 minutes). NVIDIA cache does not depend on the key (93% hits while nearly every request switched key).
+- `antigravity/<model>` and `agy/<model>` now pick an account: a conversation (session header, `prompt_cache_key`, or a fingerprint of the system prompt plus first user message) stays on one account for 5 minutes; new conversations go to the least recently used account; a failing account hands over before the first byte.
+- The Antigravity public client secret had a one-character typo, so every OAuth refresh returned 401 `invalid_client`. Fixed; refresh now succeeds for all 8 accounts.
+- Live, after the fix: two turns of one conversation were served by the same account; a new conversation went to a different account.
