@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { Agent, Client, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { parseRoute } from "../../src/domain/route.ts";
 import { DirectError } from "../../src/domain/errors.ts";
 import {
@@ -7,7 +8,11 @@ import {
 	credentialKey,
 	type KeyState,
 } from "../../src/storage/repo.ts";
-import { DEFAULT_KEY_POLICY, type KeyPolicy } from "../../src/domain/types.ts";
+import {
+	DEFAULT_KEY_POLICY,
+	type KeyPolicy,
+	type UsageDelta,
+} from "../../src/domain/types.ts";
 import { resolveRoute, type ResolvedRoute } from "../../src/pipeline/resolve.ts";
 import { executeRequest, type PipelineDeps } from "../../src/pipeline/execute.ts";
 import { createMemorySink } from "../../src/pipeline/sink.ts";
@@ -26,6 +31,7 @@ import {
 	hangScript,
 	startMockUpstream,
 	type DepsEnv,
+	type MockScript,
 	type MockUpstream,
 	type RepoEnv,
 } from "./helpers.ts";
@@ -548,6 +554,245 @@ test("error messages are sanitized", async () => {
 		const logText = JSON.stringify(lastLog(f));
 		assert.ok(!logText.includes("sk-live-xyz123456"));
 		assert.ok(sink.bodyText.includes("[redacted]"));
+	} finally {
+		await cleanup(f);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 1 regressions (review findings 1-5).
+// ---------------------------------------------------------------------------
+
+// A credential shape that matches none of the prefix regexes in sanitize.ts.
+const ODD_SECRET = "custom-secret-9f8e7d6c5b4a";
+
+test("unrecognized credential shape is redacted from upstream error bodies", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: ODD_SECRET }] });
+	try {
+		f.mock.setScript(
+			ODD_SECRET,
+			jsonScript(400, { error: { message: `key ${ODD_SECRET} was rejected` } }),
+		);
+		const { sink, p } = run(f);
+		await p;
+		assert.equal(sink.status, 400);
+		assert.ok(!sink.bodyText.includes(ODD_SECRET), "client body must not echo the credential");
+		const logText = JSON.stringify(lastLog(f));
+		assert.ok(!logText.includes(ODD_SECRET), "log must not echo the credential");
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("unrecognized credential shape is redacted from stream error events", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: ODD_SECRET }] });
+	try {
+		f.mock.setScript(
+			ODD_SECRET,
+			sseScript([
+				chatChunk("partial"),
+				JSON.stringify({ error: { message: `denied: ${ODD_SECRET}` } }),
+			]),
+		);
+		const { sink, p } = run(f, { stream: true });
+		await p;
+		assert.ok(sink.bodyText.includes("partial"));
+		assert.ok(!sink.bodyText.includes(ODD_SECRET), "client stream must not echo the credential");
+		const logText = JSON.stringify(lastLog(f));
+		assert.ok(!logText.includes(ODD_SECRET), "log must not echo the credential");
+		assert.equal(lastLog(f)?.status, "error");
+	} finally {
+		await cleanup(f);
+	}
+});
+
+// Sends `partial` then closes the connection before the declared
+// content-length is satisfied, so the client-side body read fails.
+function truncatedBodyScript(status: number, partial: string): MockScript {
+	return (_req, res) => {
+		res.writeHead(status, {
+			"content-type": "application/json",
+			"content-length": String(Buffer.byteLength(partial) + 512),
+		});
+		res.write(partial, () => {
+			res.socket?.end();
+		});
+	};
+}
+
+test("truncated retryable error body still retries the next key", async () => {
+	const f = await fixture({
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1 },
+			{ id: "k2", secret: "sec-B", priority: 2 },
+		],
+	});
+	try {
+		f.mock.setScript("sec-A", truncatedBodyScript(500, '{"error":{"message":"cut-off'));
+		f.mock.setScript("sec-B", jsonScript(200, CHAT_OK));
+		const { sink, p } = run(f);
+		await p;
+		assert.equal(sink.status, 200);
+		assert.ok(sink.bodyText.includes("all good"));
+		assert.equal(f.mock.hitCount("sec-A"), 1);
+		assert.equal(f.mock.hitCount("sec-B"), 1);
+		assert.equal(lastLog(f)?.status, "success");
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("truncated non-retryable error body returns a generic client error", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A" }] });
+	try {
+		f.mock.setScript("sec-A", truncatedBodyScript(400, '{"error":{"message":"partial-marker-123'));
+		const { sink, p } = run(f);
+		await p;
+		assert.equal(sink.status, 400);
+		assert.ok(!sink.bodyText.includes("partial-marker-123"));
+		assert.equal(lastLog(f)?.status, "error");
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("abort during a stalled error-body read stays a cancellation", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A" }] });
+	try {
+		// 500 headers + partial body, then the socket is held open so the
+		// error-body read never completes on its own.
+		f.mock.setScript("sec-A", (_req, res) => {
+			res.writeHead(500, { "content-type": "application/json" });
+			res.write('{"error":');
+		});
+		const sink = createMemorySink();
+		const controller = new AbortController();
+		const p = executeRequest(
+			{
+				requestId: "r1",
+				client: "test",
+				route: f.route,
+				body: chatRequestBody("m"),
+				stream: false,
+				signal: controller.signal,
+				sink,
+			},
+			f.depsEnv.deps,
+		);
+		await waitFor(() => f.mock.requests.length === 1, "upstream hit");
+		controller.abort();
+		await p;
+		assert.equal(lastLog(f)?.status, "cancelled");
+		assert.equal(sink.committed, false);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("direct upstream requests do not use the global dispatcher", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A" }] });
+	const original = getGlobalDispatcher();
+	// A global dispatcher that cannot reach the upstream: any request that
+	// falls back to it fails, so a 200 proves the direct dispatcher is used.
+	const poisoned = new Agent({
+		factory: () => new Client("http://127.0.0.1:9"),
+	});
+	setGlobalDispatcher(poisoned);
+	try {
+		f.mock.setScript("sec-A", jsonScript(200, CHAT_OK));
+		const { sink, p } = run(f);
+		await p;
+		assert.equal(sink.status, 200);
+		assert.ok(sink.bodyText.includes("all good"));
+	} finally {
+		setGlobalDispatcher(original);
+		await poisoned.close();
+		await cleanup(f);
+	}
+});
+
+test("stream stops reading upstream after [DONE] even if the socket stays open", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A" }] });
+	try {
+		f.mock.setScript(
+			"sec-A",
+			hangScript([
+				`data: ${chatChunk("hi there")}\n\n`,
+				`data: ${chatDoneChunk()}\n\n`,
+				"data: [DONE]\n\n",
+			]),
+		);
+		const before = f.mock.closedSocketCount();
+		const { sink, p } = run(f, { stream: true });
+		await Promise.race([
+			p,
+			new Promise((_, reject) =>
+				setTimeout(() => reject(new Error("pipeline hung after [DONE]")), 2000),
+			),
+		]);
+		assert.equal(sink.status, 200);
+		assert.ok(sink.bodyText.includes("hi there"));
+		assert.ok(sink.bodyText.includes("[DONE]"));
+		assert.equal(lastLog(f)?.status, "success");
+		await waitFor(
+			() => f.mock.closedSocketCount() > before,
+			"upstream socket close",
+			1000,
+		);
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("usage is reported through the deps.usage callback", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A" }] });
+	try {
+		f.mock.setScript("sec-A", jsonScript(200, CHAT_OK));
+		const calls: { d: UsageDelta; failed: boolean }[] = [];
+		const deps = Object.assign({}, f.depsEnv.deps, {
+			usage: (d: UsageDelta, failed: boolean) => {
+				calls.push({ d, failed });
+			},
+		});
+		const sink = createMemorySink();
+		await executeRequest(
+			{
+				requestId: "r1",
+				client: "test",
+				route: f.route,
+				body: chatRequestBody("m"),
+				stream: false,
+				signal: new AbortController().signal,
+				sink,
+			},
+			deps,
+		);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]?.failed, false);
+		assert.equal(calls[0]?.d.model, "m");
+		assert.equal(calls[0]?.d.inputTokens, 3);
+		assert.equal(calls[0]?.d.outputTokens, 2);
+
+		// A failed request reports failed=true with null token counts.
+		const st = f.env.repo.getKeyState(credentialKey(f.connKey, "k1"));
+		f.env.repo.putKeyState({ ...st, cooldownUntil: f.depsEnv.clock.now + 60_000 });
+		const sink2 = createMemorySink();
+		await executeRequest(
+			{
+				requestId: "r2",
+				client: "test",
+				route: f.route,
+				body: chatRequestBody("m"),
+				stream: false,
+				signal: new AbortController().signal,
+				sink: sink2,
+			},
+			deps,
+		);
+		assert.equal(sink2.status, 503);
+		assert.equal(calls.length, 2);
+		assert.equal(calls[1]?.failed, true);
+		assert.equal(calls[1]?.d.inputTokens, null);
 	} finally {
 		await cleanup(f);
 	}

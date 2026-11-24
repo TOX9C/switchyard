@@ -14,6 +14,7 @@ import { computeTps } from "../usage/tps.ts";
 import { connectionKey, credentialKey, type Repo } from "../storage/repo.ts";
 import type { AdapterRegistry, PreparedRequest } from "../providers/adapter.ts";
 import { upstreamCodecFor } from "../providers/adapter.ts";
+import { directDispatcher } from "../net/proxy.ts";
 import type { ResolvedRoute } from "./resolve.ts";
 import { routeLabel, writeClientError, readBodyPrefix } from "./errors.ts";
 import { sanitizeMessage } from "./sanitize.ts";
@@ -29,6 +30,7 @@ export type PipelineDeps = {
 	sleep: (ms: number, signal: AbortSignal) => Promise<void>;
 	logs: LogStore;
 	tz: string;
+	usage: (d: UsageDelta, failed: boolean) => void;
 };
 
 export type PipelineRequest = {
@@ -144,7 +146,7 @@ export async function executeRequest(
 			cachedInputTokens: failed ? null : (usageAcc?.cachedInputTokens ?? null),
 			reasoningTokens: failed ? null : (usageAcc?.reasoningTokens ?? null),
 		};
-		deps.repo.addUsage(delta, failed);
+		deps.usage(delta, failed);
 	};
 
 	const cancelled = () => {
@@ -157,12 +159,18 @@ export async function executeRequest(
 		credentialId: string,
 		attemptNo: number,
 	): Promise<AttemptResult> => {
+		let secretValue: string | null = null;
+		const secret = () => {
+			if (secretValue === null) secretValue = deps.repo.readSecret(credentialId);
+			return secretValue;
+		};
+
 		let prepared: PreparedRequest;
 		try {
 			prepared = await adapter.prepareRequest({
 				route,
 				credential: cred,
-				secret: () => deps.repo.readSecret(credentialId),
+				secret,
 				clientBody: req.body,
 				stream: req.stream,
 				attempt: attemptNo,
@@ -179,13 +187,24 @@ export async function executeRequest(
 			};
 		}
 
+		// The exact credential sent upstream, used to literal-redact it from any
+		// upstream-derived text before it can reach the client or the log.
+		if (secretValue === null) {
+			try {
+				secretValue = deps.repo.readSecret(credentialId);
+			} catch {
+				// No readable secret: nothing was sent that needs redacting.
+			}
+		}
+		const secrets = secretValue === null || secretValue === "" ? [] : [secretValue];
+
 		let res;
 		try {
 			res = await fetch(prepared.url, {
 				method: "POST",
 				headers: prepared.headers,
 				body: prepared.body,
-				dispatcher: deps.dispatcher(route.connection),
+				dispatcher: deps.dispatcher(route.connection) ?? directDispatcher(),
 				signal,
 			});
 		} catch {
@@ -204,16 +223,27 @@ export async function executeRequest(
 
 		if (status < 200 || status >= 300) {
 			const retryAfter = res.headers.get("retry-after");
-			const text = await readBodyPrefix(
-				res.body as ReadableStream<Uint8Array> | null,
-				4096,
-			);
 			const outcome = classifyStatus(status, retryAfter, deps.now());
+			let text: string | null = null;
+			try {
+				text = await readBodyPrefix(
+					res.body as ReadableStream<Uint8Array> | null,
+					4096,
+					secrets,
+				);
+			} catch {
+				if (signal.aborted) {
+					void res.body?.cancel().catch(() => {});
+					return { kind: "abort", outcome: { kind: "network-error" }, httpStatus: status };
+				}
+				// The error body disconnected mid-read; report the status alone.
+			}
 			if (!isRetryable(outcome)) {
+				const suffix = text === null || text === "" ? "" : `: ${text}`;
 				const err = new DirectError(
 					status,
 					"UPSTREAM_ERROR",
-					`${label}: upstream returned ${status}: ${text}`,
+					`${label}: upstream returned ${status}${suffix}`,
 					{
 						providerId: route.providerId,
 						connectionId: route.connection.id,
@@ -242,6 +272,7 @@ export async function executeRequest(
 				sameProtocol,
 				model: route.model,
 				now: deps.now,
+				secrets,
 			});
 			switch (sr.kind) {
 				case "success":

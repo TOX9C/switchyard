@@ -20,10 +20,15 @@ function stripControls(s: string): string {
 }
 
 // Every upstream-derived string that can reach the client, a stream error
-// event, or the log goes through here: secrets become "[redacted]", control
+// event, or the log goes through here: the exact credential literals in
+// `secrets` become "[redacted]" (covers credential shapes the prefix regexes
+// cannot recognize), known secret patterns become "[redacted]", control
 // characters are stripped, and the result is capped at 300 chars.
-export function sanitizeMessage(s: string): string {
+export function sanitizeMessage(s: string, secrets: readonly string[] = []): string {
 	let out = s;
+	for (const secret of secrets) {
+		if (secret !== "") out = out.split(secret).join("[redacted]");
+	}
 	for (const [pattern, replacement] of REDACTIONS) {
 		out = out.replace(pattern, replacement);
 	}

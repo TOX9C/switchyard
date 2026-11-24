@@ -23,6 +23,8 @@ export interface StreamRunContext {
 	sameProtocol: boolean;
 	model: string;
 	now: () => number;
+	// Exact credential literals to redact from any upstream-derived text.
+	secrets?: readonly string[];
 }
 
 export type StreamRunResult =
@@ -90,7 +92,6 @@ export async function runUpstreamStream(
 	const pending: Uint8Array[] = [];
 	const st = { firstTokenAt: null as number | null, sawTerminal: false, now: ctx.now };
 	let usage: Usage | null = null;
-	let doneSeen = false;
 
 	const writeOut = (bytes: Uint8Array): void => {
 		if (ctx.sink.committed) {
@@ -105,7 +106,7 @@ export async function runUpstreamStream(
 
 	const emitErrorTail = (message: string, code: ErrorCode): void => {
 		const chunk: ChatChunk = {
-			error: { message: sanitizeMessage(message), type: "server_error", code },
+			error: { message: sanitizeMessage(message, ctx.secrets), type: "server_error", code },
 		};
 		for (const e of fromChat.push(chunk)) writeOut(encodeSse(e));
 		for (const e of fromChat.end()) writeOut(encodeSse(e));
@@ -128,7 +129,7 @@ export async function runUpstreamStream(
 				kind: "committed-error",
 				outcome: { kind: "server-error" },
 				code: "UPSTREAM_ERROR",
-				message: sanitizeMessage(msg),
+				message: sanitizeMessage(msg, ctx.secrets),
 			};
 		}
 		if (ctx.sameProtocol) return null;
@@ -141,17 +142,22 @@ export async function runUpstreamStream(
 	try {
 		for await (const ev of parseSse(body, ctx.signal)) {
 			if (ctx.signal.aborted) return { kind: "abort" };
-			if (doneSeen) break;
-			if (ev.data === "[DONE]") doneSeen = true;
+			const isDone = ev.data === "[DONE]";
 			const u = ctx.upstreamCodec.extractUsage(ev);
 			if (u !== null) usage = mergeUsage(usage, u);
 			const r = processChunks(toChat.push(ev));
 			if (r !== null) return r;
 			if (ctx.sameProtocol) writeOut(encodeSse(ev));
+			// [DONE] is the terminal upstream event: stop reading immediately
+			// even if the upstream keeps the socket open.
+			if (isDone) break;
 		}
 	} catch (e) {
 		if (ctx.signal.aborted) return { kind: "abort" };
-		const msg = sanitizeMessage(e instanceof Error ? e.message : "upstream stream failed");
+		const msg = sanitizeMessage(
+			e instanceof Error ? e.message : "upstream stream failed",
+			ctx.secrets,
+		);
 		if (ctx.sink.committed) {
 			emitErrorTail(msg, "UPSTREAM_STREAM_ERROR");
 			return {
@@ -162,6 +168,10 @@ export async function runUpstreamStream(
 			};
 		}
 		return { kind: "retryable", outcome: { kind: "network-error" }, message: msg };
+	} finally {
+		// The upstream may hold the socket open after [DONE] or after an
+		// attempt-ending error; cancel so the connection is released.
+		void body.cancel().catch(() => {});
 	}
 
 	const tail = processChunks(toChat.end());

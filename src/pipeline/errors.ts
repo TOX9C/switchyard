@@ -26,10 +26,12 @@ export function writeClientError(
 	sink.end();
 }
 
-// Reads at most maxBytes of a response body for error messages.
+// Reads at most maxBytes of a response body for error messages. The read can
+// reject when the upstream disconnects mid-body; callers must handle that.
 export async function readBodyPrefix(
 	stream: ReadableStream<Uint8Array> | null,
 	maxBytes: number,
+	secrets: readonly string[] = [],
 ): Promise<string> {
 	if (stream === null) return "";
 	const reader = stream.getReader();
@@ -58,5 +60,5 @@ export async function readBodyPrefix(
 		buf.set(c.subarray(0, n), off);
 		off += n;
 	}
-	return sanitizeMessage(new TextDecoder().decode(buf));
+	return sanitizeMessage(new TextDecoder().decode(buf), secrets);
 }

@@ -326,6 +326,7 @@ export function makeDeps(
 			}),
 		logs,
 		tz: "UTC",
+		usage: (d, failed) => repo.addUsage(d, failed),
 		...over,
 	};
 	return { deps, clock, logs };

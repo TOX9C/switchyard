@@ -1,4 +1,4 @@
-import { ProxyAgent, type Dispatcher } from "undici";
+import { Agent, ProxyAgent, type Dispatcher } from "undici";
 import { DirectError } from "../domain/errors.ts";
 import type { Connection, ProxyConfig } from "../domain/types.ts";
 
@@ -84,9 +84,22 @@ export function dispatcherFor(r: ProxyResolution): Dispatcher | undefined {
 	return agent;
 }
 
+let directAgent: Agent | undefined;
+
+// Direct (non-proxied) upstream requests must not fall back to undici's global
+// dispatcher: its default headers/body timeouts would kill long-lived streams.
+// This cached agent disables both, matching the ProxyAgent configuration.
+export function directDispatcher(): Dispatcher {
+	directAgent ??= new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+	return directAgent;
+}
+
 export async function closeDispatchers(): Promise<void> {
-	const all = [...agents.values()];
+	const all: Dispatcher[] = [...agents.values()];
 	agents.clear();
+	const direct = directAgent;
+	directAgent = undefined;
+	if (direct !== undefined) all.push(direct);
 	await Promise.all(all.map((a) => a.close()));
 }
 
