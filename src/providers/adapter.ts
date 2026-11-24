@@ -73,18 +73,9 @@ export function translateUpstreamRequest(a: {
 	if (a.reasoning === undefined) {
 		return translateRequest(a.from, a.to, a.body, a.model, a.ctx);
 	}
-	try {
-		const chat = codecs[a.from].requestToChat(a.body);
-		const replayed = replayIntoChat(
-			a.reasoning.cache,
-			a.reasoning.scope,
-			chat,
-			a.reasoning.modes,
-		);
-		return translateChat(replayed, a.to, a.model, a.ctx);
-	} catch {
-		return translateRequest(a.from, a.to, a.body, a.model, a.ctx);
-	}
+	const chat = codecs[a.from].requestToChat(a.body);
+	const replayed = replayIntoChat(a.reasoning.cache, a.reasoning.scope, chat, a.reasoning.modes);
+	return translateChat(replayed, a.to, a.model, a.ctx);
 }
 
 function isJsonProtocol(p: UpstreamProtocol): p is "openai-chat" | "openai-responses" | "anthropic" {
