@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { DirectError } from "../domain/errors.ts";
 import type { Connection, ProviderDefinition, UpstreamProtocol } from "../domain/types.ts";
 import { executeRequest } from "../pipeline/execute.ts";
+import { connectionProxyCredRef } from "../net/proxy.ts";
 import { resolveRoute, type ResolvedRoute } from "../pipeline/resolve.ts";
 import { createMemorySink } from "../pipeline/sink.ts";
 import { connectionKey, DEFAULT_KEY_POLICY } from "../storage/repo.ts";
@@ -116,6 +117,7 @@ export function registerProvidersApi(app: FastifyInstance, deps: ServerDeps): vo
 		if (p.kind === "builtin") {
 			return sendError(reply, 400, "INVALID_REQUEST", "builtin providers cannot be deleted");
 		}
+		for (const c of repo.listConnections(pid)) repo.deleteSetting(connectionProxyCredRef(pid, c.id));
 		repo.deleteProvider(pid);
 		return { ok: true };
 	});
@@ -178,6 +180,8 @@ export function registerProvidersApi(app: FastifyInstance, deps: ServerDeps): vo
 			if (!px.ok) return sendError(reply, 400, "INVALID_REQUEST", px.message);
 			proxy = px.value;
 		}
+		// Sealed proxy credentials belong to one proxy URL; never carry them to another.
+		if (proxy !== conn.proxy) repo.deleteSetting(connectionProxyCredRef(pid, conn.id));
 		const next: Connection = { ...conn, label, keyPolicy: kp.value, proxy };
 		repo.upsertConnection(next);
 		return next;
@@ -187,6 +191,7 @@ export function registerProvidersApi(app: FastifyInstance, deps: ServerDeps): vo
 		const { pid, cid } = paramsOf(request);
 		const conn = findConnection(repo, pid, cid ?? "");
 		if (conn === undefined) return notFoundConnection(reply, cid);
+		repo.deleteSetting(connectionProxyCredRef(pid, conn.id));
 		repo.deleteConnection(connectionKey(pid, conn.id));
 		return { ok: true };
 	});

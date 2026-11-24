@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Repo } from "../../src/storage/repo.ts";
-import { closeDispatchers } from "../../src/net/proxy.ts";
+import { closeDispatchers, resolveRepoProxy } from "../../src/net/proxy.ts";
 import { addConnection, addProvider, startForwardProxy } from "../pipeline/helpers.ts";
 import { makeHttpEnv, postJson, putJson, type HttpEnv } from "./helpers.ts";
 
@@ -322,4 +322,35 @@ test("cross-site guard applies to proxy mutations", async (t) => {
 		headers: { "sec-fetch-site": "cross-site" },
 	});
 	assert.equal(get.status, 200);
+});
+
+test("changing a connection proxy elsewhere never reuses the old sealed password", async (t) => {
+	const env = await seededEnv();
+	t.after(() => env.cleanup());
+	const ref = "proxy.cred.conn.nvidia/work";
+	const work = () => env.repo.listConnections("nvidia").find((c) => c.id === "work")!;
+
+	await putJson(env.base, "/api/proxy/connections/nvidia/work", { proxy: CONN_URL });
+	assert.notEqual(env.repo.readSealedSetting(ref), null);
+
+	// A label-only edit keeps the proxy and its sealed credentials.
+	const relabel = await putJson(env.base, "/api/providers/nvidia/connections/work", { label: "Work 2" });
+	assert.equal(relabel.status, 200);
+	assert.notEqual(env.repo.readSealedSetting(ref), null);
+
+	// Pointing the connection at a different proxy drops the old password.
+	const moved = await putJson(env.base, "/api/providers/nvidia/connections/work", {
+		proxy: "http://127.0.0.1:7777",
+	});
+	assert.equal(moved.status, 200);
+	assert.equal(env.repo.readSealedSetting(ref), null);
+	const r = resolveRepoProxy(env.repo, work());
+	assert.equal(r.kind, "proxy");
+	assert.equal(r.kind === "proxy" ? r.authorization : "x", null);
+
+	// Deleting a connection removes its sealed proxy credentials too.
+	await putJson(env.base, "/api/proxy/connections/nvidia/home", { proxy: CONN_URL });
+	const del = await fetch(`${env.base}/api/providers/nvidia/connections/home`, { method: "DELETE" });
+	assert.equal(del.status, 200);
+	assert.equal(env.repo.readSealedSetting("proxy.cred.conn.nvidia/home"), null);
 });
