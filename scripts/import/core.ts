@@ -86,11 +86,12 @@ export function importAll(
 	const nodes: Row[] = tableExists(src, "provider_nodes")
 		? (src.prepare("SELECT id, name, base_url FROM provider_nodes").all() as Row[])
 		: [];
+	// Only the node named "amd" maps to Direct's amd provider; other custom
+	// nodes (and their base URLs) stay legacy.
+	const amdNodes = nodes.filter((n) => str(n.name).toLowerCase() === "amd");
 	const amdNodeFor = (provider: string): Row | undefined =>
-		nodes.find((n) => str(n.id) === provider) ??
-		(provider.toLowerCase() === "amd"
-			? nodes.find((n) => str(n.name).toLowerCase() === "amd")
-			: undefined);
+		amdNodes.find((n) => str(n.id) === provider) ??
+		(provider.toLowerCase() === "amd" ? amdNodes[0] : undefined);
 
 	const amdDefs = new Map<string, ProviderDefinition>();
 	const amdDefFor = (node: Row): ProviderDefinition => {

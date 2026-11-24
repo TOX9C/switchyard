@@ -1021,3 +1021,41 @@ test("amd node resolved by provider id or name", async () => {
 		env.cleanup();
 	}
 });
+
+test("other custom nodes stay legacy and never set the amd base url", async () => {
+	const env = makeEnv();
+	try {
+		for (const [id, name, url] of [
+			["node-zro", "zro", "https://zro.example.com/v1"],
+			["node-amd", "amd", "https://amd.example.com/v1"],
+		]) {
+			env.src
+				.prepare(
+					"INSERT INTO provider_nodes(id, type, name, base_url, created_at, updated_at) VALUES(?, 'openai', ?, ?, '2026-01-01', '2026-01-01')",
+				)
+				.run(id, name, url);
+		}
+		addConnection(env.src, { id: "zro-conn", provider: "node-zro", name: "Zro", api_key: "k-zro" });
+		addConnection(env.src, { id: "amd-conn", provider: "node-amd", name: "Amd", api_key: "k-amd" });
+		addUsage(env.src, { provider: "node-zro", connection_id: "zro-conn", tokens_input: 5, tokens_output: 5, timestamp: "2026-11-20T10:00:00.000Z" });
+		addUsage(env.src, { provider: "node-amd", connection_id: "amd-conn", tokens_input: 7, tokens_output: 7, timestamp: "2026-11-20T11:00:00.000Z" });
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		assert.match(res.stdout, /node-zro -> legacy\/node-zro/);
+
+		const { db, repo } = openTarget(env);
+		try {
+			const amd = repo.listProviders().find((x) => x.id === "amd");
+			assert.equal(amd?.baseUrl, "https://amd.example.com/v1");
+			assert.equal(repo.listCredentials(repo.listConnections("amd")[0]!.providerId + "/main").length, 1);
+			const byProvider = repo.usageBreakdown("provider", "all");
+			assert.equal(byProvider.find((r) => r.key === "amd")?.inputTokens, 7);
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
