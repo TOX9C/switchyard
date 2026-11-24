@@ -227,11 +227,11 @@ function reconcile(
 	const lines: string[] = [];
 	lines.push(`reconciliation${dryRun ? " (dry run, nothing written)" : ""} tz=${tz}`);
 	lines.push(
-		`${"metric".padEnd(10)}${"source".padStart(10)}${"imported".padStart(10)}${"routable".padStart(10)}${"legacy".padStart(10)}`,
+		`${"metric".padEnd(10)}${"source".padStart(16)}${"imported".padStart(16)}${"routable".padStart(16)}${"legacy".padStart(16)}`,
 	);
 	for (const [k, label] of METRICS) {
 		lines.push(
-			`${label.padEnd(10)}${String(source[k]).padStart(10)}${String(imported[k]).padStart(10)}${String(routable[k]).padStart(10)}${String(legacy[k]).padStart(10)}`,
+			`${label.padEnd(10)}${String(source[k]).padStart(16)}${String(imported[k]).padStart(16)}${String(routable[k]).padStart(16)}${String(legacy[k]).padStart(16)}`,
 		);
 	}
 	const olds = new Map<string, string>();
