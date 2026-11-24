@@ -28,22 +28,25 @@ const CREDENTIAL: Credential = {
 function route(clientProtocol: ResolvedRoute["clientProtocol"]): ResolvedRoute {
 	const p = BUILTIN_PROVIDERS.find((b) => b.id === "claude-code");
 	assert.ok(p !== undefined);
+	const conn = {
+		id: "main",
+		providerId: p.id,
+		label: "main",
+		keyPolicy: { ...DEFAULT_KEY_POLICY },
+		proxy: "direct",
+	};
 	return {
 		providerId: p.id,
 		connectionId: "main",
 		model: "claude-sonnet-4-5",
 		clientProtocol,
 		upstreamProtocol: "anthropic",
-		connection: {
-			id: "main",
-			providerId: p.id,
-			label: "main",
-			keyPolicy: { ...DEFAULT_KEY_POLICY },
-			proxy: "direct",
-		},
+		connection: conn,
 		connectionKey: "claude-code/main",
 		provider: p,
 		upstreamBaseUrl: "http://127.0.0.1:9/v1",
+		pool: [conn],
+		affinityKey: null,
 	};
 }
 

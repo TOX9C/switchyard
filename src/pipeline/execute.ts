@@ -25,7 +25,8 @@ import { connectionKey, credentialKey, type Repo } from "../storage/repo.ts";
 import type { AdapterRegistry, PreparedRequest } from "../providers/adapter.ts";
 import { upstreamCodecFor } from "../providers/adapter.ts";
 import { directDispatcher } from "../net/proxy.ts";
-import type { ResolvedRoute } from "./resolve.ts";
+import { upstreamForConnection, type ResolvedRoute } from "./resolve.ts";
+import type { AffinityStore } from "../routing/affinity.ts";
 import { routeLabel, writeClientError, readBodyPrefix } from "./errors.ts";
 import { sanitizeMessage } from "./sanitize.ts";
 import { runUpstreamStream } from "./stream.ts";
@@ -42,6 +43,7 @@ export type PipelineDeps = {
 	tz: string;
 	usage: (d: UsageDelta, failed: boolean) => void;
 	reasoning?: ReasoningCache;
+	affinity?: AffinityStore;
 };
 
 export type PipelineRequest = {
@@ -74,35 +76,80 @@ export async function executeRequest(
 ): Promise<void> {
 	const { route, sink, signal } = req;
 	const startedMs = deps.now();
-	const connKey = route.connectionKey;
-	const policy = route.connection.keyPolicy;
-	const upCodec = upstreamCodecFor(route.upstreamProtocol);
 	const clientCodec: ProtocolCodec = codecs[route.clientProtocol];
-	const sameProtocol = route.clientProtocol === route.upstreamProtocol;
 	const adapter = deps.adapters.forProvider(route.provider);
-	const label = routeLabel(route);
+	const pooled = route.pool.length > 1;
 
-	// Reasoning replay: scope binds cache entries to this connection + stable
-	// session; transcript is the chat-pivot request messages used for turn keys.
-	let replay: { ctx: ReasoningReplayContext; transcript: unknown[] } | null = null;
-	if (deps.reasoning !== undefined) {
-		const modes = planForRoute(route);
-		if (modesActive(modes)) {
+	// The request walks route.pool in order. `pm` always describes the pool
+	// member currently being attempted; per-connection fields (key policy,
+	// upstream protocol/base URL, dispatcher, replay scope, log attribution)
+	// are recomputed when the pool advances.
+	type PoolMember = {
+		conn: Connection;
+		connKey: string;
+		policy: Connection["keyPolicy"];
+		route: ResolvedRoute;
+		upCodec: ReturnType<typeof upstreamCodecFor>;
+		sameProtocol: boolean;
+		label: string;
+	};
+	const memberAt = (index: number): PoolMember => {
+		const conn = route.pool[index] ?? route.connection;
+		const connKey = connectionKey(route.providerId, conn.id);
+		const up = upstreamForConnection(deps.repo, route.provider, conn, route.model);
+		const view: ResolvedRoute = {
+			...route,
+			connectionId: conn.id,
+			connection: conn,
+			connectionKey: connKey,
+			upstreamProtocol: up.upstreamProtocol,
+			upstreamBaseUrl: up.upstreamBaseUrl,
+		};
+		return {
+			conn,
+			connKey,
+			policy: conn.keyPolicy,
+			route: view,
+			upCodec: upstreamCodecFor(up.upstreamProtocol),
+			sameProtocol: route.clientProtocol === up.upstreamProtocol,
+			label: routeLabel(view),
+		};
+	};
+	let poolIndex = 0;
+	let pm = memberAt(0);
+
+	// Reasoning replay: scope binds cache entries to the current connection +
+	// stable session; transcript is the chat-pivot request messages used for
+	// turn keys. The chat pivot is parsed lazily on the first attempt that
+	// needs it.
+	let replayChat: { chat: ChatRequest; transcript: unknown[] } | null = null;
+	let replayParsed = false;
+	const replayFor = (): { ctx: ReasoningReplayContext; transcript: unknown[] } | null => {
+		if (deps.reasoning === undefined) return null;
+		if (!replayParsed) {
+			replayParsed = true;
 			try {
 				const chat: ChatRequest = codecs[route.clientProtocol].requestToChat(req.body);
-				replay = {
-					ctx: {
-						cache: deps.reasoning,
-						scope: reasoningScope(route.connectionKey, chat),
-						modes,
-					},
-					transcript: arr(chat.messages),
-				};
+				replayChat = { chat, transcript: arr(chat.messages) };
 			} catch {
-				replay = null;
+				replayChat = null;
 			}
 		}
-	}
+		if (replayChat === null) return null;
+		const modes = planForRoute(pm.route);
+		if (!modesActive(modes)) return null;
+		return {
+			ctx: {
+				cache: deps.reasoning,
+				scope: reasoningScope(pm.connKey, replayChat.chat),
+				modes,
+			},
+			transcript: replayChat.transcript,
+		};
+	};
+	const replayState: {
+		served: { ctx: ReasoningReplayContext; transcript: unknown[] } | null;
+	} = { served: null };
 
 	const seq = deps.logs.begin({
 		requestId: req.requestId,
@@ -110,9 +157,9 @@ export async function executeRequest(
 		finishedAt: null,
 		client: req.client,
 		clientProtocol: route.clientProtocol,
-		upstreamProtocol: route.upstreamProtocol,
+		upstreamProtocol: pm.route.upstreamProtocol,
 		providerId: route.providerId,
-		connectionId: route.connection.id,
+		connectionId: pm.conn.id,
 		credentialLabels: [],
 		attempts: 0,
 		model: route.model,
@@ -171,9 +218,9 @@ export async function executeRequest(
 		const delta: UsageDelta = {
 			day: localDay(deps.now(), deps.tz),
 			providerId: route.providerId,
-			connectionId: route.connection.id,
+			connectionId: pm.conn.id,
 			providerLabel: route.provider.name,
-			connectionLabel: route.connection.label,
+			connectionLabel: pm.conn.label,
 			model: route.model,
 			clientProtocol: route.clientProtocol,
 			inputTokens: failed ? null : (usageAcc?.inputTokens ?? null),
@@ -200,16 +247,19 @@ export async function executeRequest(
 			return secretValue;
 		};
 
+		const replayCtx = replayFor();
+		replayState.served = replayCtx;
+
 		let prepared: PreparedRequest;
 		try {
 			prepared = await adapter.prepareRequest({
-				route,
+				route: pm.route,
 				credential: cred,
 				secret,
 				clientBody: req.body,
 				stream: req.stream,
 				attempt: attemptNo,
-				reasoning: replay?.ctx,
+				reasoning: replayCtx?.ctx,
 			});
 		} catch (e) {
 			if (signal.aborted) return { kind: "abort", outcome: { kind: "network-error" }, httpStatus: null };
@@ -240,7 +290,7 @@ export async function executeRequest(
 				method: "POST",
 				headers: prepared.headers,
 				body: prepared.body,
-				dispatcher: deps.dispatcher(route.connection) ?? directDispatcher(),
+				dispatcher: deps.dispatcher(pm.conn) ?? directDispatcher(),
 				signal,
 			});
 		} catch {
@@ -279,10 +329,10 @@ export async function executeRequest(
 				const err = new DirectError(
 					status,
 					"UPSTREAM_ERROR",
-					`${label}: upstream returned ${status}${suffix}`,
+					`${pm.label}: upstream returned ${status}${suffix}`,
 					{
 						providerId: route.providerId,
-						connectionId: route.connection.id,
+						connectionId: pm.conn.id,
 						model: route.model,
 						upstreamStatus: status,
 					},
@@ -303,9 +353,9 @@ export async function executeRequest(
 			const sr = await runUpstreamStream(res.body as ReadableStream<Uint8Array>, {
 				sink,
 				signal,
-				upstreamCodec: upCodec,
+				upstreamCodec: pm.upCodec,
 				clientCodec,
-				sameProtocol,
+				sameProtocol: pm.sameProtocol,
 				model: route.model,
 				now: deps.now,
 				secrets,
@@ -362,7 +412,7 @@ export async function executeRequest(
 		let chat: Record<string, unknown>;
 		let usage: Usage;
 		try {
-			const r = upCodec.responseToChat(json);
+			const r = pm.upCodec.responseToChat(json);
 			chat = r.chat;
 			usage = r.usage;
 		} catch {
@@ -372,7 +422,7 @@ export async function executeRequest(
 				httpStatus: status,
 			};
 		}
-		const outBody = sameProtocol
+		const outBody = pm.sameProtocol
 			? text
 			: JSON.stringify(clientCodec.responseFromChat(chat, route.model));
 		sink.start(200, {
@@ -402,28 +452,46 @@ export async function executeRequest(
 			return;
 		}
 
-		const creds = deps.repo.listCredentials(connKey);
+		const creds = deps.repo.listCredentials(pm.connKey);
 		const cands: KeyCandidate[] = creds.map((credential) => ({
 			credential,
-			state: deps.repo.getKeyState(credentialKey(connKey, credential.id)),
+			state: deps.repo.getKeyState(credentialKey(pm.connKey, credential.id)),
 		}));
-		const sel = selectKey(cands, policy, {
+		const sel = selectKey(cands, pm.policy, {
 			now: deps.now(),
 			attempted,
 			random: deps.random,
 		});
 
 		if (sel.kind === "unavailable") {
+			// This account cannot serve right now; before writing any error,
+			// hand the request to the next pool member. A committed response
+			// can never move accounts.
+			if (!sink.committed && poolIndex + 1 < route.pool.length) {
+				poolIndex += 1;
+				pm = memberAt(poolIndex);
+				deps.logs.update(seq, { connectionId: pm.conn.id });
+				continue;
+			}
 			let err: DirectError;
 			let headers: Record<string, string> = {};
+			const pairs = attemptDetails
+				.map(
+					(a) =>
+						`${pooled && a.connectionId !== undefined ? `${a.connectionId}/` : ""}${a.credentialLabel}: ${a.httpStatus ?? a.outcome}`,
+				)
+				.join(", ");
+			const subject = pooled
+				? `${route.providerId}: all ${route.pool.length} accounts were tried`
+				: pm.label;
 			if (attempts === 0) {
 				err = new DirectError(
 					503,
 					"KEYS_UNAVAILABLE",
-					`${label}: no eligible keys (all disabled, invalid, cooling, or exhausted)`,
+					`${subject}: no eligible keys (all disabled, invalid, cooling, or exhausted)`,
 					{
 						providerId: route.providerId,
-						connectionId: route.connection.id,
+						connectionId: pm.conn.id,
 						model: route.model,
 						credentialLabels: creds.map((c) => c.label),
 						attempts,
@@ -435,16 +503,13 @@ export async function executeRequest(
 				}
 			} else {
 				const status = lastOutcome?.kind === "rate-limited" ? 429 : 502;
-				const pairs = attemptDetails
-					.map((a) => `${a.credentialLabel}: ${a.httpStatus ?? a.outcome}`)
-					.join(", ");
 				err = new DirectError(
 					status,
 					"ALL_KEYS_FAILED",
-					`${label}: all ${attempts} keys failed${lastReason ? `; last ${lastHttpStatus ?? "error"}: ${lastReason.slice(0, 160)}` : ""} (${pairs})`,
+					`${subject}: all ${attempts} keys failed${lastReason ? `; last ${lastHttpStatus ?? "error"}: ${lastReason.slice(0, 160)}` : ""} (${pairs})`,
 					{
 						providerId: route.providerId,
-						connectionId: route.connection.id,
+						connectionId: pm.conn.id,
 						model: route.model,
 						credentialLabels: [...credentialLabels],
 						attempts,
@@ -467,7 +532,7 @@ export async function executeRequest(
 			return;
 		}
 
-		const cred = creds.find((c) => credentialKey(connKey, c.id) === sel.credentialId);
+		const cred = creds.find((c) => credentialKey(pm.connKey, c.id) === sel.credentialId);
 		if (cred === undefined) continue;
 		attempted.add(sel.credentialId);
 		deps.repo.putKeyState(sel.next);
@@ -480,10 +545,11 @@ export async function executeRequest(
 
 		// Persist the outcome against a fresh read of the key state.
 		const fresh = deps.repo.getKeyState(sel.credentialId);
-		const newState = applyOutcome(fresh, res.outcome, policy, deps.now());
+		const newState = applyOutcome(fresh, res.outcome, pm.policy, deps.now());
 		deps.repo.putKeyState(newState);
 		attemptDetails.push({
 			credentialLabel: cred.label,
+			connectionId: pm.conn.id,
 			outcome: res.outcome.kind,
 			httpStatus: res.httpStatus,
 			cooldownUntil: newState.cooldownUntil,
@@ -499,14 +565,18 @@ export async function executeRequest(
 			return;
 		}
 		if (res.kind === "ok") {
-			if (replay !== null && res.assistant !== undefined) {
+			if (route.affinityKey !== null && deps.affinity !== undefined) {
+				deps.affinity.bind(route.affinityKey, pm.conn.id);
+			}
+			const served = replayState.served;
+			if (served !== null && res.assistant !== undefined) {
 				try {
 					captureFromChat(
-						replay.ctx.cache,
-						replay.ctx.scope,
+						served.ctx.cache,
+						served.ctx.scope,
 						res.assistant,
-						replay.transcript,
-						replay.ctx.modes,
+						served.transcript,
+						served.ctx.modes,
 					);
 				} catch {
 					// Cache writes must never fail a completed request.
@@ -555,7 +625,7 @@ export async function executeRequest(
 			// Defensive: a non-retryable outcome should have been fatal.
 			finish("error", {
 				code: "UPSTREAM_ERROR",
-				message: sanitizeMessage(`${label}: upstream request failed`),
+				message: sanitizeMessage(`${pm.label}: upstream request failed`),
 			});
 			writeUsage(true);
 			return;
@@ -564,20 +634,20 @@ export async function executeRequest(
 		// Pause before the next attempt only when another attempt can succeed;
 		// skip the wait when the pool is already exhausted.
 		const peekCands: KeyCandidate[] = deps.repo
-			.listCredentials(connKey)
+			.listCredentials(pm.connKey)
 			.map((credential) => ({
 				credential,
-				state: deps.repo.getKeyState(credentialKey(connKey, credential.id)),
+				state: deps.repo.getKeyState(credentialKey(pm.connKey, credential.id)),
 			}));
-		const peek = selectKey(peekCands, policy, {
+		const peek = selectKey(peekCands, pm.policy, {
 			now: deps.now(),
 			attempted,
 			random: deps.random,
 		});
-		if (peek.kind === "selected" && policy.retryDelayMs > 0) {
+		if (peek.kind === "selected" && pm.policy.retryDelayMs > 0) {
 			const w0 = deps.now();
 			try {
-				await deps.sleep(policy.retryDelayMs, signal);
+				await deps.sleep(pm.policy.retryDelayMs, signal);
 			} catch {
 				cancelled();
 				return;

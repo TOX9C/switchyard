@@ -42,22 +42,25 @@ function routeFor(
 	upstreamProtocol: UpstreamProtocol,
 	upstreamBaseUrl = "http://127.0.0.1:9/v1",
 ): ResolvedRoute {
+	const conn = {
+		id: "main",
+		providerId: p.id,
+		label: "Main",
+		keyPolicy: { ...DEFAULT_KEY_POLICY },
+		proxy: "direct",
+	};
 	return {
 		providerId: p.id,
 		connectionId: "main",
 		model: "m",
 		clientProtocol: "openai-chat",
 		upstreamProtocol,
-		connection: {
-			id: "main",
-			providerId: p.id,
-			label: "Main",
-			keyPolicy: { ...DEFAULT_KEY_POLICY },
-			proxy: "direct",
-		},
+		connection: conn,
 		connectionKey: `${p.id}/main`,
 		provider: p,
 		upstreamBaseUrl,
+		pool: [conn],
+		affinityKey: null,
 	};
 }
 

@@ -4,8 +4,10 @@ import { parseRoute } from "../../src/domain/route.ts";
 import { DirectError } from "../../src/domain/errors.ts";
 import { connectionKey } from "../../src/storage/repo.ts";
 import { resolveRoute } from "../../src/pipeline/resolve.ts";
+import { createAffinityStore } from "../../src/routing/affinity.ts";
 import {
 	addConnection,
+	addCredential,
 	addProvider,
 	makeRepoEnv,
 } from "./helpers.ts";
@@ -50,20 +52,161 @@ test("resolveRoute: named connection missing is 404 CONNECTION_NOT_FOUND", () =>
 	}
 });
 
-test("resolveRoute: CONNECTION_REQUIRED before any upstream call", () => {
+test("resolveRoute: multiple connections resolve to an ordered pool", () => {
 	const env = makeRepoEnv();
 	try {
 		addProvider(env.repo);
 		addConnection(env.repo, { id: "a" });
 		addConnection(env.repo, { id: "b" });
-		expectDirectError(
-			() => resolveRoute(parseRoute("nvidia/m"), "openai-chat", env.repo),
-			409,
-			"CONNECTION_REQUIRED",
+		const r = resolveRoute(parseRoute("nvidia/m"), "openai-chat", env.repo);
+		assert.equal(r.connection.id, "a");
+		assert.deepEqual(
+			r.pool.map((c) => c.id),
+			["a", "b"],
 		);
-		// An explicit @connection still resolves.
-		const r = resolveRoute(parseRoute("nvidia@b/m"), "openai-chat", env.repo);
+		// An explicit @connection still resolves to a single-member pool.
+		const r2 = resolveRoute(parseRoute("nvidia@b/m"), "openai-chat", env.repo);
+		assert.equal(r2.connection.id, "b");
+		assert.deepEqual(
+			r2.pool.map((c) => c.id),
+			["b"],
+		);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("resolveRoute: agy alias resolves to the antigravity provider", () => {
+	const env = makeRepoEnv();
+	try {
+		addProvider(env.repo, { id: "antigravity" });
+		addConnection(env.repo, { id: "acct", providerId: "antigravity" });
+		const r = resolveRoute(parseRoute("agy/m"), "openai-chat", env.repo);
+		assert.equal(r.providerId, "antigravity");
+		assert.equal(r.connection.id, "acct");
+		const r2 = resolveRoute(parseRoute("agy@acct/m"), "openai-chat", env.repo);
+		assert.equal(r2.providerId, "antigravity");
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("resolveRoute: affinity binding puts the bound connection first", () => {
+	const env = makeRepoEnv();
+	try {
+		addProvider(env.repo);
+		addConnection(env.repo, { id: "a" });
+		addConnection(env.repo, { id: "b" });
+		const affinity = createAffinityStore({ ttlMs: 60_000, maxEntries: 100, now: () => 0 });
+		affinity.bind("nvidia:h:sess-1", "b");
+		const r = resolveRoute(parseRoute("nvidia/m"), "openai-chat", env.repo, {
+			sessionKey: "h:sess-1",
+			affinity,
+		});
+		assert.equal(r.affinityKey, "nvidia:h:sess-1");
 		assert.equal(r.connection.id, "b");
+		assert.deepEqual(
+			r.pool.map((c) => c.id),
+			["b", "a"],
+		);
+		// A different session key is unaffected.
+		const r2 = resolveRoute(parseRoute("nvidia/m"), "openai-chat", env.repo, {
+			sessionKey: "h:other",
+			affinity,
+		});
+		assert.equal(r2.connection.id, "a");
+		// No session key means no affinity.
+		const r3 = resolveRoute(parseRoute("nvidia/m"), "openai-chat", env.repo, {
+			sessionKey: null,
+			affinity,
+		});
+		assert.equal(r3.affinityKey, null);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("resolveRoute: pool drops connections that cannot serve the model", () => {
+	const env = makeRepoEnv();
+	try {
+		addProvider(env.repo);
+		const a = addConnection(env.repo, { id: "a" });
+		addConnection(env.repo, { id: "b" });
+		addCredential(env.repo, a, "ka", "sec-a");
+		// Model record exists only for connection a.
+		env.repo.upsertModel({
+			providerId: "nvidia",
+			connectionId: connectionKey("nvidia", "a"),
+			model: "m1",
+			upstreamProtocol: null,
+			upstreamBaseUrl: null,
+			source: "manual",
+			enabled: true,
+		});
+		const r = resolveRoute(parseRoute("nvidia/m1"), "openai-chat", env.repo);
+		assert.deepEqual(
+			r.pool.map((c) => c.id),
+			["a"],
+		);
+		// A provider-wide record makes every connection eligible again.
+		env.repo.upsertModel({
+			providerId: "nvidia",
+			connectionId: null,
+			model: "m2",
+			upstreamProtocol: null,
+			upstreamBaseUrl: null,
+			source: "manual",
+			enabled: true,
+		});
+		const r2 = resolveRoute(parseRoute("nvidia/m2"), "openai-chat", env.repo);
+		assert.deepEqual(
+			r2.pool.map((c) => c.id),
+			["a", "b"],
+		);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("resolveRoute: connections whose credentials are all disabled leave the pool", () => {
+	const env = makeRepoEnv();
+	try {
+		addProvider(env.repo);
+		const a = addConnection(env.repo, { id: "a" });
+		const b = addConnection(env.repo, { id: "b" });
+		addCredential(env.repo, a, "ka", "sec-a");
+		addCredential(env.repo, b, "kb", "sec-b", { enabled: false });
+		const r = resolveRoute(parseRoute("nvidia/m"), "openai-chat", env.repo);
+		assert.deepEqual(
+			r.pool.map((c) => c.id),
+			["a"],
+		);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("resolveRoute: no eligible connection is 404 CONNECTION_NOT_FOUND", () => {
+	const env = makeRepoEnv();
+	try {
+		addProvider(env.repo);
+		addConnection(env.repo, { id: "a" });
+		addConnection(env.repo, { id: "b" });
+		// The only record for m1 belongs to a connection that does not exist.
+		env.repo.upsertModel({
+			providerId: "nvidia",
+			connectionId: connectionKey("nvidia", "ghost"),
+			model: "m1",
+			upstreamProtocol: null,
+			upstreamBaseUrl: null,
+			source: "manual",
+			enabled: true,
+		});
+		expectDirectError(
+			() => resolveRoute(parseRoute("nvidia/m1"), "openai-chat", env.repo),
+			404,
+			"CONNECTION_NOT_FOUND",
+		);
 	} finally {
 		env.cleanup();
 	}

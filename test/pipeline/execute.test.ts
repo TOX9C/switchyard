@@ -452,15 +452,16 @@ test("client abort closes upstream", async () => {
 	}
 });
 
-test("CONNECTION_REQUIRED before any upstream call", async () => {
+test("multiple connections resolve to a pool before any upstream call", async () => {
 	const f = await fixture({
 		extraConnections: [{ id: "second" }],
 		creds: [{ id: "k1", secret: "sec-A" }],
 	});
 	try {
-		assert.throws(
-			() => resolveRoute(parseRoute("nvidia/m"), "openai-chat", f.env.repo),
-			(e) => e instanceof DirectError && e.status === 409 && e.code === "CONNECTION_REQUIRED",
+		const r = resolveRoute(parseRoute("nvidia/m"), "openai-chat", f.env.repo);
+		assert.deepEqual(
+			r.pool.map((c) => c.id),
+			["main", "second"],
 		);
 		assert.equal(f.mock.requests.length, 0);
 	} finally {

@@ -81,6 +81,7 @@ export function pipelineDeps(deps: ServerDeps): PipelineDeps {
 		logs: deps.logs,
 		tz: deps.tz,
 		usage: (d: UsageDelta, failed: boolean) => deps.repo.addUsage(d, failed),
+		affinity: deps.affinity,
 	};
 }
 

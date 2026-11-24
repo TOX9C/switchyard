@@ -3,6 +3,7 @@ import type { KeyOutcome } from "../keys/outcome.ts";
 
 export type AttemptRecord = {
 	credentialLabel: string;
+	connectionId?: string;
 	outcome: KeyOutcome["kind"];
 	httpStatus: number | null;
 	cooldownUntil: number | null;

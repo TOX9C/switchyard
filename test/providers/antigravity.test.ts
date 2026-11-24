@@ -31,22 +31,25 @@ const CREDENTIAL: Credential = {
 function route(stream = true): ResolvedRoute {
 	const p = BUILTIN_PROVIDERS.find((b) => b.id === "antigravity");
 	assert.ok(p !== undefined);
+	const conn = {
+		id: "main",
+		providerId: p.id,
+		label: "main",
+		keyPolicy: { ...DEFAULT_KEY_POLICY },
+		proxy: "direct",
+	};
 	return {
 		providerId: p.id,
 		connectionId: "main",
 		model: "gemini-3-flash-exact",
 		clientProtocol: "openai-chat",
 		upstreamProtocol: "antigravity",
-		connection: {
-			id: "main",
-			providerId: p.id,
-			label: "main",
-			keyPolicy: { ...DEFAULT_KEY_POLICY },
-			proxy: "direct",
-		},
+		connection: conn,
 		connectionKey: "antigravity/main",
 		provider: p,
 		upstreamBaseUrl: "http://127.0.0.1:9",
+		pool: [conn],
+		affinityKey: null,
 	};
 }
 

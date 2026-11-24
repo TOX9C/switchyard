@@ -11,6 +11,7 @@ import { createRepo, type Repo } from "../../src/storage/repo.ts";
 import { createLogStore, type LogStore } from "../../src/logs/store.ts";
 import { createGenericAdapter, type AdapterRegistry } from "../../src/providers/adapter.ts";
 import type { OAuthService } from "../../src/oauth/service.ts";
+import { AFFINITY_TTL_MS, createAffinityStore } from "../../src/routing/affinity.ts";
 
 export function realSleep(ms: number, signal: AbortSignal): Promise<void> {
 	return new Promise<void>((resolve, reject) => {
@@ -58,18 +59,20 @@ export async function makeHttpEnv(over: HttpEnvOptions = {}): Promise<HttpEnv> {
 	const repo = createRepo(db, loadSecretBox(dir));
 	over.seed?.(repo);
 	const logs = createLogStore(200);
+	const now = over.now ?? (() => Date.now());
 	const deps: ServerDeps = {
 		repo,
 		logs,
 		adapters: over.adapters ?? { forProvider: () => createGenericAdapter() },
 		dispatcher: () => undefined,
-		now: over.now ?? (() => Date.now()),
+		now,
 		random: () => Math.random(),
 		sleep: realSleep,
 		tz: over.tz ?? "UTC",
 		allowedHosts: over.allowedHosts ?? [],
 		uiDir: over.uiDir,
 		oauth: over.oauth,
+		affinity: createAffinityStore({ ttlMs: AFFINITY_TTL_MS, maxEntries: 10_000, now }),
 	};
 	const app = buildServer(deps);
 	await app.listen({ port: 0, host: "127.0.0.1" });

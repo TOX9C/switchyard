@@ -14,6 +14,7 @@ import { createRepo, connectionKey, type Repo } from "../../src/storage/repo.ts"
 import { buildServer } from "../../src/http/server.ts";
 import { createLogStore } from "../../src/logs/store.ts";
 import { createGenericAdapter } from "../../src/providers/adapter.ts";
+import { AFFINITY_TTL_MS, createAffinityStore } from "../../src/routing/affinity.ts";
 import { realSleep } from "../http/helpers.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -226,6 +227,7 @@ async function modelsIds(env: Env): Promise<string[]> {
 		sleep: realSleep,
 		tz: "UTC",
 		allowedHosts: [],
+		affinity: createAffinityStore({ ttlMs: AFFINITY_TTL_MS, maxEntries: 10_000, now: Date.now }),
 	});
 	try {
 		await app.listen({ port: 0, host: "127.0.0.1" });

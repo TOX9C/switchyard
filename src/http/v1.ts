@@ -9,6 +9,8 @@ import type { Repo } from "../storage/repo.ts";
 import { connectionKey } from "../storage/repo.ts";
 import { codecs } from "../protocols/index.ts";
 import { resolveRoute } from "../pipeline/resolve.ts";
+import { sessionKey } from "../routing/session.ts";
+import type { AffinityStore } from "../routing/affinity.ts";
 import { executeRequest, type PipelineDeps } from "../pipeline/execute.ts";
 import { createNodeSink } from "../pipeline/sink.ts";
 import type { LogStore } from "../logs/store.ts";
@@ -29,6 +31,7 @@ export type ServerDeps = {
 	uiDir?: string;
 	oauth?: OAuthService;
 	reasoning?: ReasoningCache;
+	affinity: AffinityStore;
 };
 
 const CLIENT_ROUTES: Record<string, ClientProtocol> = {
@@ -64,6 +67,7 @@ function pipelineDeps(deps: ServerDeps): PipelineDeps {
 		tz: deps.tz,
 		usage: (d: UsageDelta, failed: boolean) => deps.repo.addUsage(d, failed),
 		reasoning: deps.reasoning,
+		affinity: deps.affinity,
 	};
 }
 
@@ -102,7 +106,16 @@ async function handleClientRequest(
 
 	let route;
 	try {
-		route = resolveRoute(parseRoute(model), protocol, deps.repo);
+		let sk: string | null = null;
+		try {
+			sk = sessionKey(request.headers, codec.requestToChat(body));
+		} catch {
+			sk = null;
+		}
+		route = resolveRoute(parseRoute(model), protocol, deps.repo, {
+			sessionKey: sk,
+			affinity: deps.affinity,
+		});
 	} catch (e) {
 		if (e instanceof DirectError) {
 			await sendRouteError(reply, e, codec);
@@ -161,16 +174,25 @@ export function registerV1(app: FastifyInstance, deps: ServerDeps): void {
 				);
 			if (enabledConns.length === 0) continue;
 			const models = deps.repo.listModels(p.id).filter((m) => m.enabled);
+			const pooled = enabledConns.length > 1;
 			for (const conn of enabledConns) {
 				const ck = connectionKey(p.id, conn.id);
 				for (const m of models) {
 					if (m.connectionId !== null && m.connectionId !== ck) continue;
 					byId.set(
-						enabledConns.length === 1
-							? `${p.id}/${m.model}`
-							: `${p.id}@${conn.id}/${m.model}`,
+						pooled ? `${p.id}@${conn.id}/${m.model}` : `${p.id}/${m.model}`,
 						p.id,
 					);
+				}
+			}
+			if (pooled) {
+				for (const m of models) {
+					const served = enabledConns.some(
+						(conn) =>
+							m.connectionId === null ||
+							m.connectionId === connectionKey(p.id, conn.id),
+					);
+					if (served) byId.set(`${p.id}/${m.model}`, p.id);
 				}
 			}
 		}

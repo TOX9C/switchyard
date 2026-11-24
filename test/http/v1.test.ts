@@ -61,6 +61,8 @@ test("models list returns route strings", async (t) => {
 	assert.deepEqual(
 		body.data.map((m) => m.id),
 		[
+			"nvidia/main-m",
+			"nvidia/shared-m",
 			"nvidia@alt/shared-m",
 			"nvidia@main/main-m",
 			"nvidia@main/shared-m",
@@ -71,6 +73,35 @@ test("models list returns route strings", async (t) => {
 		assert.equal(m.object, "model");
 		assert.ok(m.owned_by === "nvidia" || m.owned_by === "solo");
 	}
+});
+
+test("models list includes pooled provider/model ids for multi-connection providers", async (t) => {
+	const env = await makeHttpEnv({
+		seed: (repo) => {
+			addProvider(repo, { id: "antigravity" });
+			const c1 = addConnection(repo, { providerId: "antigravity", id: "acct-1" });
+			const c2 = addConnection(repo, { providerId: "antigravity", id: "acct-2" });
+			addCredential(repo, c1, "k1", "s");
+			addCredential(repo, c2, "k2", "s");
+			repo.upsertModel({
+				providerId: "antigravity",
+				connectionId: null,
+				model: "gemini-x",
+				upstreamProtocol: null,
+				upstreamBaseUrl: null,
+				source: "manual",
+				enabled: true,
+			});
+		},
+	});
+	t.after(() => env.cleanup());
+	const res = await fetch(`${env.base}/v1/models`);
+	assert.equal(res.status, 200);
+	const body = (await res.json()) as { data: { id: string }[] };
+	const ids = body.data.map((m) => m.id);
+	assert.ok(ids.includes("antigravity/gemini-x"), JSON.stringify(ids));
+	assert.ok(ids.includes("antigravity@acct-1/gemini-x"), JSON.stringify(ids));
+	assert.ok(ids.includes("antigravity@acct-2/gemini-x"), JSON.stringify(ids));
 });
 
 test("bare model returns ROUTE_REQUIRED in client shape", async (t) => {

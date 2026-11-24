@@ -7,6 +7,7 @@ import { closeDispatchers, dispatcherFor, resolveRepoProxy } from "./net/proxy.t
 import { createOAuthService } from "./oauth/service.ts";
 import { createProductionAdapters, seedBuiltinModels } from "./providers/registry.ts";
 import { createReasoningCache } from "./reasoning/cache.ts";
+import { AFFINITY_TTL_MS, createAffinityStore } from "./routing/affinity.ts";
 import { openDb } from "./storage/db.ts";
 import { loadSecretBox } from "./storage/secrets.ts";
 import { createRepo } from "./storage/repo.ts";
@@ -61,6 +62,7 @@ export async function main(): Promise<void> {
 		allowedHosts,
 		oauth,
 		reasoning: createReasoningCache({ maxEntries: 500, ttlMs: 3_600_000, now: Date.now }),
+		affinity: createAffinityStore({ ttlMs: AFFINITY_TTL_MS, maxEntries: 10_000, now: Date.now }),
 	});
 
 	await app.listen({ port, host });
