@@ -1,0 +1,12 @@
+node_modules
+dist
+.git
+.superpowers
+.audit
+docs
+test
+*.sqlite
+*.sqlite-*
+secret.key
+.env
+data

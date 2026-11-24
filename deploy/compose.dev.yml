@@ -1,0 +1,17 @@
+# Rehearsal instance beside production. Production stays on 127.0.0.1:20128.
+services:
+  omniroute-direct-dev:
+    image: omniroute-direct:dev
+    container_name: omniroute-direct-dev
+    ports:
+      - "127.0.0.1:20129:20128"
+    environment:
+      TZ: Asia/Baghdad
+      DIRECT_ALLOWED_HOSTS: ""
+    volumes:
+      - omniroute-direct-rehearsal:/data
+    restart: "no"
+
+volumes:
+  omniroute-direct-rehearsal:
+    external: true
