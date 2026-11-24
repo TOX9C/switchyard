@@ -1,0 +1,663 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomBytes, scryptSync, createCipheriv } from "node:crypto";
+import { mkdtempSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import type { AddressInfo } from "node:net";
+import { openDb } from "../../src/storage/db.ts";
+import { loadSecretBox } from "../../src/storage/secrets.ts";
+import { createRepo, connectionKey, type Repo } from "../../src/storage/repo.ts";
+import { buildServer } from "../../src/http/server.ts";
+import { createLogStore } from "../../src/logs/store.ts";
+import { createGenericAdapter } from "../../src/providers/adapter.ts";
+import { realSleep } from "../http/helpers.ts";
+
+const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const CLI = join(ROOT, "scripts/import/omniroute.ts");
+const SOURCE_SECRET = "test-source-secret";
+
+// Test-only encrypt helper: same envelope as upstream OmniRoute
+// (enc:v1:<iv_hex>:<ct_hex>:<tag_hex>, AES-256-GCM, static salt first).
+function enc(plain: string, secret = SOURCE_SECRET): string {
+	const key = scryptSync(secret, "omniroute-field-encryption-v1", 32);
+	const iv = randomBytes(16);
+	const cipher = createCipheriv("aes-256-gcm", key, iv);
+	const ct = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+	return `enc:v1:${iv.toString("hex")}:${ct.toString("hex")}:${cipher.getAuthTag().toString("hex")}`;
+}
+
+const SOURCE_SCHEMA = `
+CREATE TABLE provider_connections(
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  auth_type TEXT,
+  name TEXT,
+  email TEXT,
+  priority INTEGER DEFAULT 0,
+  is_active INTEGER DEFAULT 1,
+  access_token TEXT,
+  refresh_token TEXT,
+  expires_at TEXT,
+  token_expires_at TEXT,
+  scope TEXT,
+  project_id TEXT,
+  test_status TEXT,
+  error_code TEXT,
+  last_error TEXT,
+  last_error_at TEXT,
+  last_error_type TEXT,
+  last_error_source TEXT,
+  backoff_level INTEGER DEFAULT 0,
+  rate_limited_until TEXT,
+  health_check_interval INTEGER,
+  last_health_check_at TEXT,
+  last_tested TEXT,
+  api_key TEXT,
+  id_token TEXT,
+  provider_specific_data TEXT,
+  expires_in INTEGER,
+  display_name TEXT,
+  global_priority INTEGER,
+  default_model TEXT,
+  token_type TEXT,
+  consecutive_use_count INTEGER DEFAULT 0,
+  rate_limit_protection INTEGER DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE provider_nodes(
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  name TEXT NOT NULL,
+  prefix TEXT,
+  api_type TEXT,
+  base_url TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE key_value(
+  namespace TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (namespace, key)
+);
+CREATE TABLE usage_history(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  provider TEXT,
+  model TEXT,
+  connection_id TEXT,
+  api_key_id TEXT,
+  api_key_name TEXT,
+  tokens_input INTEGER DEFAULT 0,
+  tokens_output INTEGER DEFAULT 0,
+  tokens_cache_read INTEGER DEFAULT 0,
+  tokens_cache_creation INTEGER DEFAULT 0,
+  tokens_reasoning INTEGER DEFAULT 0,
+  service_tier TEXT DEFAULT 'standard',
+  status TEXT,
+  success INTEGER DEFAULT 1,
+  latency_ms INTEGER DEFAULT 0,
+  ttft_ms INTEGER DEFAULT 0,
+  error_code TEXT,
+  endpoint TEXT,
+  timestamp TEXT NOT NULL
+);
+`;
+
+function makeEnv() {
+	const dir = mkdtempSync(join(tmpdir(), "od-import-"));
+	const src = new DatabaseSync(join(dir, "source.sqlite"));
+	src.exec(SOURCE_SCHEMA);
+	const secretFile = join(dir, "source-secret.txt");
+	writeFileSync(secretFile, SOURCE_SECRET);
+	return {
+		dir,
+		src,
+		secretFile,
+		target: join(dir, "direct.sqlite"),
+		dataDir: join(dir, "data"),
+		cleanup() {
+			try {
+				src.close();
+			} catch {
+				// already closed by the test
+			}
+			rmSync(dir, { recursive: true, force: true });
+		},
+	};
+}
+
+type Env = ReturnType<typeof makeEnv>;
+
+function addConnection(
+	db: DatabaseSync,
+	over: Partial<Record<string, string | number | null>> & { id: string; provider: string },
+): void {
+	db.prepare(
+		`INSERT INTO provider_connections(id, provider, name, is_active, api_key,
+		 access_token, refresh_token, expires_at, token_expires_at, project_id,
+		 provider_specific_data, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01', '2026-01-01')`,
+	).run(
+		over.id,
+		over.provider,
+		over.name ?? null,
+		over.is_active ?? 1,
+		over.api_key ?? null,
+		over.access_token ?? null,
+		over.refresh_token ?? null,
+		over.expires_at ?? null,
+		over.token_expires_at ?? null,
+		over.project_id ?? null,
+		over.provider_specific_data ?? null,
+	);
+}
+
+function addUsage(
+	db: DatabaseSync,
+	over: Partial<Record<string, string | number | null>> & { timestamp: string },
+): void {
+	db.prepare(
+		`INSERT INTO usage_history(provider, model, connection_id, tokens_input,
+		 tokens_output, tokens_cache_read, tokens_reasoning, success, endpoint, timestamp)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	).run(
+		over.provider ?? null,
+		over.model ?? "m",
+		over.connection_id ?? null,
+		over.tokens_input ?? 0,
+		over.tokens_output ?? 0,
+		over.tokens_cache_read ?? 0,
+		over.tokens_reasoning ?? 0,
+		over.success ?? 1,
+		over.endpoint ?? null,
+		over.timestamp,
+	);
+}
+
+function runCli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		execFile(
+			process.execPath,
+			[CLI, ...args],
+			{ cwd: ROOT },
+			(error, stdout, stderr) => {
+				if (error && typeof error.code !== "number") return reject(error);
+				resolve({ code: (error as { code?: number } | null)?.code ?? 0, stdout, stderr });
+			},
+		);
+	});
+}
+
+function cliArgs(env: Env, extra: string[] = []): string[] {
+	return [
+		"--source",
+		join(env.dir, "source.sqlite"),
+		"--target",
+		env.target,
+		"--data-dir",
+		env.dataDir,
+		"--source-secret-file",
+		env.secretFile,
+		...extra,
+	];
+}
+
+function openTarget(env: Env): { db: DatabaseSync; repo: Repo } {
+	const db = openDb(env.target);
+	return { db, repo: createRepo(db, loadSecretBox(env.dataDir)) };
+}
+
+async function modelsIds(env: Env): Promise<string[]> {
+	const { db, repo } = openTarget(env);
+	const app = buildServer({
+		repo,
+		logs: createLogStore(200),
+		adapters: { forProvider: () => createGenericAdapter() },
+		dispatcher: () => undefined,
+		now: () => Date.now(),
+		random: () => 0.5,
+		sleep: realSleep,
+		tz: "UTC",
+		allowedHosts: [],
+	});
+	try {
+		await app.listen({ port: 0, host: "127.0.0.1" });
+		const port = (app.server.address() as AddressInfo).port;
+		const res = await fetch(`http://127.0.0.1:${port}/v1/models`);
+		const body = (await res.json()) as { data: { id: string }[] };
+		return body.data.map((m) => m.id);
+	} finally {
+		await app.close();
+		db.close();
+	}
+}
+
+test("totals reconcile exactly", async () => {
+	const env = makeEnv();
+	try {
+		addConnection(env.src, {
+			id: "c1",
+			provider: "nvidia",
+			name: "Work Key",
+			api_key: enc("nv-key-1"),
+		});
+		addUsage(env.src, {
+			provider: "nvidia",
+			connection_id: "c1",
+			tokens_input: 100,
+			tokens_output: 50,
+			tokens_cache_read: 10,
+			tokens_reasoning: 5,
+			endpoint: "/v1/chat/completions",
+			timestamp: "2026-11-20T10:00:00.000Z",
+		});
+		addUsage(env.src, {
+			provider: "nvidia",
+			connection_id: "c1",
+			tokens_input: 7,
+			tokens_output: 3,
+			tokens_cache_read: 1,
+			tokens_reasoning: 2,
+			endpoint: "/v1/messages",
+			timestamp: "2026-11-20T11:00:00.000Z",
+		});
+		addUsage(env.src, {
+			provider: "gone",
+			connection_id: "old-conn",
+			tokens_input: 9,
+			tokens_output: 4,
+			timestamp: "2026-11-21T09:00:00.000Z",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		assert.match(res.stdout, /requests/);
+		assert.match(res.stdout, /\b3\b/);
+
+		const { db, repo } = openTarget(env);
+		try {
+			const totals = repo.usageTotals("all");
+			assert.equal(totals.requests, 3);
+			assert.equal(totals.inputTokens, 116);
+			assert.equal(totals.outputTokens, 57);
+			assert.equal(totals.cachedInputTokens, 11);
+			assert.equal(totals.reasoningTokens, 7);
+			const legacy = db
+				.prepare("SELECT provider_id, connection_id FROM daily_usage WHERE provider_id LIKE 'legacy/%'")
+				.all();
+			assert.equal(legacy.length, 1);
+			assert.equal(String(legacy[0]!.provider_id), "legacy/gone");
+			assert.equal(String(legacy[0]!.connection_id), "legacy-connection/old-conn");
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("unsupported provider maps to legacy id and stays non-routable", async () => {
+	const env = makeEnv();
+	try {
+		addConnection(env.src, {
+			id: "c1",
+			provider: "nvidia",
+			name: "N",
+			api_key: "plain-nv-key",
+		});
+		addUsage(env.src, {
+			provider: "retired",
+			model: "old-model",
+			tokens_input: 5,
+			tokens_output: 2,
+			timestamp: "2026-11-20T10:00:00.000Z",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		const ids = await modelsIds(env);
+		assert.ok(!ids.some((id) => id.includes("legacy")));
+
+		const { db } = openTarget(env);
+		try {
+			const row = db
+				.prepare("SELECT provider_id, connection_id, provider_label FROM daily_usage")
+				.get();
+			assert.equal(String(row!.provider_id), "legacy/retired");
+			assert.equal(String(row!.connection_id), "legacy-connection/");
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("extra api keys become credentials in one connection", async () => {
+	const env = makeEnv();
+	try {
+		addConnection(env.src, {
+			id: "c1",
+			provider: "nvidia",
+			name: "Pool",
+			api_key: enc("nv-primary"),
+			provider_specific_data: JSON.stringify({
+				extraApiKeys: [enc("nv-extra-1"), "", enc("nv-extra-2")],
+			}),
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+
+		const { db, repo } = openTarget(env);
+		try {
+			const creds = repo.listCredentials("nvidia/pool");
+			assert.deepEqual(
+				creds.map((c) => c.id),
+				["key-1", "key-2", "key-3"],
+			);
+			assert.deepEqual(
+				creds.map((c) => c.priority),
+				[1, 2, 3],
+			);
+			assert.ok(creds.every((c) => c.credentialRef === "api-key" && c.enabled));
+			const secrets = creds.map((c) =>
+				repo.readSecret(connectionKey("nvidia", "pool") + "/" + c.id),
+			);
+			assert.deepEqual(secrets, ["nv-primary", "nv-extra-1", "nv-extra-2"]);
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("secrets never printed", async () => {
+	const env = makeEnv();
+	try {
+		const secrets = ["sk-live-AAAA-1111", "sk-live-BBBB-2222", "oauth-at-secret", "oauth-rt-secret"];
+		addConnection(env.src, {
+			id: "c1",
+			provider: "nvidia",
+			name: "Keyed",
+			api_key: enc(secrets[0]!),
+			provider_specific_data: JSON.stringify({ extraApiKeys: [enc(secrets[1]!)] }),
+		});
+		addConnection(env.src, {
+			id: "c2",
+			provider: "claude",
+			name: "Claude Acct",
+			access_token: enc(secrets[2]!),
+			refresh_token: enc(secrets[3]!),
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		for (const s of secrets) {
+			assert.ok(!res.stdout.includes(s), `stdout leaked ${s}`);
+			assert.ok(!res.stderr.includes(s), `stderr leaked ${s}`);
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("refuses non-empty target", async () => {
+	const env = makeEnv();
+	try {
+		addConnection(env.src, { id: "c1", provider: "nvidia", name: "N", api_key: "k" });
+		env.src.close();
+		const first = await runCli(cliArgs(env));
+		assert.equal(first.code, 0, first.stdout + first.stderr);
+
+		const second = await runCli(cliArgs(env));
+		assert.equal(second.code, 2);
+		assert.match(second.stderr + second.stdout, /not empty/);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("day boundary uses TZ", async () => {
+	const env = makeEnv();
+	try {
+		addUsage(env.src, {
+			provider: "nvidia",
+			tokens_input: 1,
+			tokens_output: 1,
+			timestamp: "2026-01-01T22:30:00.000Z",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env, ["--tz", "Asia/Baghdad"]));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		const { db } = openTarget(env);
+		try {
+			const row = db.prepare("SELECT day FROM daily_usage").get();
+			assert.equal(String(row!.day), "2026-01-02");
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("encrypted value without secret file fails without printing it", async () => {
+	const env = makeEnv();
+	try {
+		const blob = enc("super-secret-key-material");
+		addConnection(env.src, {
+			id: "c1",
+			provider: "nvidia",
+			name: "Vaulted Conn",
+			api_key: blob,
+		});
+		env.src.close();
+
+		const args = [
+			"--source",
+			join(env.dir, "source.sqlite"),
+			"--target",
+			env.target,
+			"--data-dir",
+			env.dataDir,
+		];
+		const res = await runCli(args);
+		assert.equal(res.code, 1);
+		const out = res.stdout + res.stderr;
+		assert.match(out, /Vaulted Conn|c1/);
+		assert.ok(!out.includes("enc:v1"));
+		assert.ok(!out.includes(blob));
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("amd custom node becomes a compatible provider", async () => {
+	const env = makeEnv();
+	try {
+		env.src
+			.prepare(
+				"INSERT INTO provider_nodes(id, type, name, base_url, created_at, updated_at) VALUES('node-amd', 'openai', 'AMD', 'https://amd.example.com/v1/', '2026-01-01', '2026-01-01')",
+			)
+			.run();
+		addConnection(env.src, {
+			id: "amd-conn",
+			provider: "node-amd",
+			name: "AMD Main",
+			api_key: "amd-key",
+		});
+		addUsage(env.src, {
+			provider: "amd",
+			connection_id: "amd-conn",
+			tokens_input: 3,
+			tokens_output: 2,
+			timestamp: "2026-11-20T10:00:00.000Z",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+
+		const { db, repo } = openTarget(env);
+		try {
+			const p = repo.listProviders().find((x) => x.id === "amd");
+			assert.ok(p);
+			assert.equal(p.kind, "openai-compatible");
+			assert.equal(p.baseUrl, "https://amd.example.com/v1");
+			assert.equal(p.defaultUpstreamProtocol, "openai-chat");
+			const conn = repo.listConnections("amd");
+			assert.equal(conn.length, 1);
+			assert.equal(conn[0]!.id, "amd-main");
+			const usage = db.prepare("SELECT provider_id FROM daily_usage").all();
+			assert.ok(usage.every((r) => String(r.provider_id) === "amd"));
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("oauth connections import as sealed oauth credentials labelled by connection id", async () => {
+	const env = makeEnv();
+	try {
+		addConnection(env.src, {
+			id: "claude-1",
+			provider: "claude",
+			name: "Claude Work",
+			access_token: enc("at-123"),
+			refresh_token: enc("rt-456"),
+			token_expires_at: "2027-06-01T00:00:00.000Z",
+			project_id: "proj-9",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+
+		const { db, repo } = openTarget(env);
+		try {
+			const creds = repo.listCredentials("claude-code/claude-work");
+			assert.equal(creds.length, 1);
+			assert.equal(creds[0]!.id, "oauth");
+			assert.equal(creds[0]!.label, "claude-work");
+			assert.equal(creds[0]!.credentialRef, "oauth");
+			const sealed = JSON.parse(
+				repo.readSecret(connectionKey("claude-code", "claude-work") + "/oauth"),
+			) as Record<string, unknown>;
+			assert.equal(sealed.accessToken, "at-123");
+			assert.equal(sealed.refreshToken, "rt-456");
+			assert.equal(sealed.projectId, "proj-9");
+			assert.equal(sealed.expiresAt, Date.parse("2027-06-01T00:00:00.000Z"));
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("failed zero-token rows count as unknown usage", async () => {
+	const env = makeEnv();
+	try {
+		addUsage(env.src, {
+			provider: "nvidia",
+			success: 0,
+			tokens_input: 0,
+			tokens_output: 0,
+			tokens_cache_read: 0,
+			tokens_reasoning: 0,
+			timestamp: "2026-11-20T10:00:00.000Z",
+		});
+		addUsage(env.src, {
+			provider: "nvidia",
+			success: 0,
+			tokens_input: 4,
+			tokens_output: 2,
+			timestamp: "2026-11-20T11:00:00.000Z",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		const { db, repo } = openTarget(env);
+		try {
+			const totals = repo.usageTotals("all");
+			assert.equal(totals.requests, 2);
+			assert.equal(totals.inputTokens, 4);
+			assert.equal(totals.outputTokens, 2);
+			assert.equal(totals.unknownTokenRequests, 1);
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("key policy imports from provider strategies and quota overrides", async () => {
+	const env = makeEnv();
+	try {
+		env.src
+			.prepare(
+				"INSERT INTO key_value(namespace, key, value) VALUES('settings', 'providerStrategies', ?)",
+			)
+			.run(JSON.stringify({ nvidia: { fallbackStrategy: "round-robin", stickyRoundRobinLimit: 7 } }));
+		env.src
+			.prepare(
+				"INSERT INTO key_value(namespace, key, value) VALUES('settings', 'resilienceSettings', ?)",
+			)
+			.run(JSON.stringify({ providerQuotaOverrides: { nvidia: { rateLimitCooldownSeconds: 120 } } }));
+		addConnection(env.src, { id: "c1", provider: "nvidia", name: "N", api_key: "k" });
+		env.src.close();
+
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		const { db, repo } = openTarget(env);
+		try {
+			const conn = repo.listConnections("nvidia")[0]!;
+			assert.equal(conn.keyPolicy.strategy, "round-robin");
+			assert.equal(conn.keyPolicy.stickyLimit, 7);
+			assert.equal(conn.keyPolicy.cooldownMs, 120_000);
+			assert.equal(conn.keyPolicy.retryDelayMs, 0);
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("dry run writes nothing", async () => {
+	const env = makeEnv();
+	try {
+		addConnection(env.src, { id: "c1", provider: "nvidia", name: "N", api_key: "k" });
+		addUsage(env.src, {
+			provider: "nvidia",
+			tokens_input: 2,
+			tokens_output: 1,
+			timestamp: "2026-11-20T10:00:00.000Z",
+		});
+		env.src.close();
+
+		const res = await runCli(cliArgs(env, ["--dry-run"]));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		assert.match(res.stdout, /dry/i);
+		assert.ok(!existsSync(env.target), "dry run created the target file");
+		assert.ok(!existsSync(env.dataDir), "dry run created the data dir");
+	} finally {
+		env.cleanup();
+	}
+});
