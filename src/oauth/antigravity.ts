@@ -9,6 +9,9 @@ import type { TokenResponse } from "./claude.ts";
 import type { OAuthHttp } from "./service.ts";
 import { rec, str, type Rec } from "../protocols/util.ts";
 
+// Google issues one-hour access tokens; used when expires_in is absent.
+const DEFAULT_EXPIRES_IN_S = 3600;
+
 export type AntigravityEndpoints = {
 	authorizeUrl: string;
 	tokenUrl: string;
@@ -46,6 +49,7 @@ async function postTokenForm(
 		body: new URLSearchParams(fields).toString(),
 	});
 	if (!res.ok) {
+		await res.body?.cancel();
 		throw new DirectError(
 			502,
 			"UPSTREAM_ERROR",
@@ -63,7 +67,7 @@ async function postTokenForm(
 	return {
 		accessToken: data.access_token,
 		refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : null,
-		expiresIn: typeof data.expires_in === "number" ? data.expires_in : 0,
+		expiresIn: typeof data.expires_in === "number" && data.expires_in > 0 ? data.expires_in : DEFAULT_EXPIRES_IN_S,
 	};
 }
 

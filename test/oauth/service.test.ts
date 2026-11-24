@@ -460,3 +460,28 @@ test("projectId reads sealed antigravity project", async () => {
 		await up.close();
 	}
 });
+
+test("missing expires_in assumes one hour instead of forcing refresh every call", async () => {
+	const state = makeState();
+	state.tokenBody = { access_token: "no-expiry-access", refresh_token: "rt" };
+	const up = await startOAuthMock(state);
+	const env = makeRepoEnv();
+	try {
+		const conn = addOAuthConnection(env, "claude-code");
+		const cred = oauthCredential(env, conn, {
+			accessToken: "old-access",
+			refreshToken: "rt",
+			expiresAt: 0,
+			projectId: null,
+		});
+		const svc = makeService(env, up);
+		await svc.accessToken(conn, cred);
+		const sealed = JSON.parse(
+			env.repo.readSecret(credentialKey(connectionKey(conn.providerId, conn.id), "oauth")),
+		) as { expiresAt: number };
+		assert.equal(sealed.expiresAt, 1_000_000 + 3_600_000);
+	} finally {
+		env.cleanup();
+		await up.close();
+	}
+});

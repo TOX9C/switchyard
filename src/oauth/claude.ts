@@ -2,6 +2,9 @@ import { DirectError } from "../domain/errors.ts";
 import { CLAUDE_CODE_CLIENT } from "./public-clients.ts";
 import type { OAuthHttp } from "./service.ts";
 
+// Anthropic and Google issue one-hour access tokens; used when expires_in is absent.
+const DEFAULT_EXPIRES_IN_S = 3600;
+
 export type ClaudeEndpoints = {
 	authorizeUrl: string;
 	tokenUrl: string;
@@ -53,6 +56,7 @@ async function postToken(
 		body: JSON.stringify(body),
 	});
 	if (!res.ok) {
+		await res.body?.cancel();
 		throw new DirectError(
 			502,
 			"UPSTREAM_ERROR",
@@ -70,7 +74,7 @@ async function postToken(
 	return {
 		accessToken: data.access_token,
 		refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : null,
-		expiresIn: typeof data.expires_in === "number" ? data.expires_in : 0,
+		expiresIn: typeof data.expires_in === "number" && data.expires_in > 0 ? data.expires_in : DEFAULT_EXPIRES_IN_S,
 	};
 }
 
