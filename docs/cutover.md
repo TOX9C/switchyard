@@ -35,9 +35,11 @@ Expect exit 0, `imported == source` on every row, and the same mapping lines as 
 
 ```bash
 docker run --rm -v switchyard-data:/data alpine:3.20 sh -c \
-  'mv /data/direct-cutover.sqlite /data/direct.sqlite && chown -R 1000:1000 /data/direct.sqlite* /data/secret.key && rm -rf /data/source /data/source-backup.sqlite'
+  'mv /data/direct-cutover.sqlite /data/direct.sqlite && rm -rf /data/source /data/source-backup.sqlite* && chown -R 1000:1000 /data'
 docker compose -f deploy/compose.prod.yml -p switchyard up -d
 ```
+
+The `chown` covers `/data` itself: SQLite needs to create its WAL file there, and a new volume starts root-owned.
 
 Tailscale Serve keeps pointing at `127.0.0.1:20128`. Do not change it.
 
