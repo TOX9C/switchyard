@@ -126,3 +126,21 @@ test("buildPool: no history means burn is unknown and the projection stays flat"
 	assert.equal(p.projected.at(-1)?.[1], 70);
 	assert.deepEqual(p.recorded, [[0, 70]]);
 });
+
+test("buildPool: far ranges and tiny periods stay bounded", () => {
+	const started = Date.now();
+	const p = buildPool({
+		id: "x",
+		label: "X",
+		providerId: "p",
+		accounts: [{ connectionKey: "p/a", label: "a", fraction: 0.5, resetAt: 1, periodMs: 1 }],
+		samples: [],
+		now: 0,
+		from: 0,
+		to: 1e15,
+		burnMs: 3 * H,
+		futureFactor: 1,
+	});
+	assert.ok(Date.now() - started < 2_000);
+	assert.ok(p.projected.length <= 20_001);
+});

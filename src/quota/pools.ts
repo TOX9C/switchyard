@@ -9,6 +9,7 @@ import type { QuotaWindow } from "./types.ts";
 const MIN = 60_000;
 const H = 60 * MIN;
 const D = 24 * H;
+const MAX_STEPS = 20_000;
 
 export type PoolEntry = {
 	poolId: string;
@@ -162,7 +163,9 @@ export function buildPool(input: {
 }): PoolView {
 	const { accounts, now } = input;
 	const step = input.stepMs ?? 15 * MIN;
-	const horizon = Math.max(input.to, now + 30 * D);
+	// Bounded: at most 60 days ahead and MAX_STEPS iterations, whatever the
+	// caller asks for.
+	const horizon = Math.min(Math.max(input.to, now + 30 * D), now + 60 * D);
 	const byAccount = new Map<string, PoolSample[]>();
 	for (const s of input.samples) byAccount.set(s.connectionKey, [...(byAccount.get(s.connectionKey) ?? []), s]);
 	for (const list of byAccount.values()) list.sort((a, b) => a.at - b.at);
@@ -182,10 +185,12 @@ export function buildPool(input: {
 	let firstReset: { at: number; add: number } | null = null;
 
 	let t = now;
-	while (t < horizon) {
+	let steps = 0;
+	while (t < horizon && steps++ < MAX_STEPS) {
 		const soonest = nextReset.reduce<number | null>((m, r) => (r !== null && (m === null || r < m) ? r : m), null);
 		const target = Math.min(t + step, horizon, soonest ?? Infinity);
 		const dt = target - t;
+		if (dt <= 0 && target !== soonest) break;
 		for (let i = 0; i < f.length; i++) {
 			if (f[i]! <= 0) continue;
 			const next = f[i]! - rate[i]! * dt;
@@ -198,7 +203,7 @@ export function buildPool(input: {
 		t = target;
 		const sum = f.reduce((n, x) => n + x * 100, 0);
 		if (poolEmptyAt === null && f.length > 0 && sum <= 1e-9) poolEmptyAt = t;
-		if (t <= input.to) projected.push([t, sum]);
+		if (t <= input.to && projected.length < MAX_STEPS) projected.push([t, sum]);
 		if (soonest !== null && t === soonest) {
 			let add = 0;
 			for (let i = 0; i < f.length; i++) {
@@ -206,7 +211,7 @@ export function buildPool(input: {
 					add += (1 - f[i]!) * 100;
 					f[i] = 1;
 					const p = accounts[i]!.periodMs;
-					nextReset[i] = p === null ? null : soonest + p;
+					nextReset[i] = p === null || p < H ? null : soonest + p;
 				}
 			}
 			const event = { at: soonest, add: Math.round(add) };

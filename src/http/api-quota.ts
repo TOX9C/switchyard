@@ -74,6 +74,9 @@ export function registerQuotaApi(app: FastifyInstance, deps: ServerDeps): void {
 		if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) {
 			return sendError(reply, 400, "INVALID_REQUEST", "from and to must be epoch ms with from < to");
 		}
+		if (from < now - 30 * DAY || to > now + 60 * DAY) {
+			return sendError(reply, 400, "INVALID_REQUEST", "range must be within 30 days back and 60 days ahead");
+		}
 		if (burn !== 1 && burn !== 3 && burn !== 6) {
 			return sendError(reply, 400, "INVALID_REQUEST", "burn must be 1, 3 or 6 hours");
 		}

@@ -293,3 +293,19 @@ test("GET /api/quota/pools sums accounts into pools with history and projection"
 	assert.equal((await fetch(`${env.base}/api/quota/pools?burn=7`)).status, 400);
 	fraction = 0.5;
 });
+
+test("GET /api/quota/pools rejects ranges outside 30 days back and 60 days ahead", async (t) => {
+	const env = await makeHttpEnv({
+		now: () => 1_000_000_000_000,
+		extras: ({ repo, adapters, now }) => {
+			const store = createQuotaStore();
+			return { quotaStore: store, quotaFetcher: createQuotaFetcher({ repo, adapters, dispatcher: () => undefined, store, now, minIntervalMs: 0 }) };
+		},
+	});
+	t.after(() => env.cleanup());
+	const D = 86_400_000;
+	const now = 1_000_000_000_000;
+	assert.equal((await fetch(`${env.base}/api/quota/pools?from=${now - 31 * D}&to=${now}`)).status, 400);
+	assert.equal((await fetch(`${env.base}/api/quota/pools?from=${now}&to=${now + 61 * D}`)).status, 400);
+	assert.equal((await fetch(`${env.base}/api/quota/pools?from=${now - D}&to=${now + D}`)).status, 200);
+});
