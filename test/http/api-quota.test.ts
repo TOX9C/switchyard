@@ -251,3 +251,45 @@ test("models refresh routes OAuth providers through the account checker", async 
 	);
 	assert.equal(unk.status, 502);
 });
+
+test("GET /api/quota/pools sums accounts into pools with history and projection", async (t) => {
+	let fraction = 0.8;
+	const adapter: ProviderAdapter = {
+		prepareRequest: async () => {
+			throw new Error("unused");
+		},
+		fetchQuota: async () => [{ scope: "*", label: "7-day", fractionLeft: fraction, resetAt: 50 * 3_600_000, kind: "limit" }],
+	};
+	let now = 10 * 3_600_000;
+	const env = await makeHttpEnv({
+		now: () => now,
+		adapters: { forProvider: () => adapter },
+		extras: ({ repo, adapters }) => {
+			const store = createQuotaStore();
+			return {
+				quotaStore: store,
+				quotaFetcher: createQuotaFetcher({ repo, adapters, dispatcher: () => undefined, store, now: () => now, minIntervalMs: 0 }),
+			};
+		},
+	});
+	t.after(() => env.cleanup());
+	seed(env, "opencode-go");
+	env.repo.addQuotaSamples("opencode-go/main", 8 * 3_600_000, [{ poolId: "opencode-go:7-day", fraction: 1 }]);
+
+	const { status, body } = await getJson<{
+		pools: Array<{ id: string; label: string; remaining: number; capacity: number; burnPerHour: number | null; recorded: [number, number][]; nextReset: { at: number; add: number } | null; accounts: { label: string }[] }>;
+	}>(env.base, `/api/quota/pools?from=0&to=${100 * 3_600_000}&burn=3&future=same`);
+	assert.equal(status, 200);
+	assert.equal(body.pools.length, 1);
+	const p = body.pools[0]!;
+	assert.equal(p.id, "opencode-go:7-day");
+	assert.equal(p.label, "OpenCode Go · 7-day");
+	assert.equal(p.capacity, 100);
+	assert.equal(p.remaining, 80);
+	// 100% at 8h -> 80% at 10h inside a 3h window: 20 points over 2h.
+	assert.equal(p.burnPerHour, 10);
+	assert.equal(p.nextReset?.at, 50 * 3_600_000);
+	assert.equal(p.accounts[0]?.label, "Main");
+	assert.equal((await fetch(`${env.base}/api/quota/pools?burn=7`)).status, 400);
+	fraction = 0.5;
+});

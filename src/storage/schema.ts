@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const TABLES = `
 CREATE TABLE IF NOT EXISTS providers(
@@ -94,6 +94,16 @@ CREATE TABLE IF NOT EXISTS hourly_usage(
 	output_tokens INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY(day, hour)
 );
+
+CREATE TABLE IF NOT EXISTS quota_history(
+	pool_id TEXT NOT NULL,
+	connection_key TEXT NOT NULL,
+	at INTEGER NOT NULL,
+	fraction REAL NOT NULL,
+	PRIMARY KEY(pool_id, connection_key, at)
+);
+
+CREATE INDEX IF NOT EXISTS quota_history_pool_at ON quota_history(pool_id, at);
 
 CREATE TABLE IF NOT EXISTS import_id_map(
 	old_kind TEXT NOT NULL,

@@ -74,6 +74,9 @@ export interface Repo {
 	deleteSetting(key: string): void;
 	addUsage(d: UsageDelta, requestFailed: boolean): void;
 	hourlyUsage(day: string): HourlyUsage[];
+	addQuotaSamples(connKey: string, at: number, entries: ReadonlyArray<{ poolId: string; fraction: number }>): void;
+	quotaSamples(poolId: string, fromAt: number): Array<{ connectionKey: string; at: number; fraction: number }>;
+	pruneQuotaSamples(beforeAt: number): void;
 	usageDetail(range: { fromDay: string; toDay: string } | "all"): UsageDetailRow[];
 	usageTotals(range: { fromDay: string; toDay: string } | "all"): UsageTotals;
 	usageBreakdown(
@@ -351,6 +354,22 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 				}
 			}
 			return out;
+		},
+		addQuotaSamples(connKey, at, entries) {
+			const ins = db.prepare(
+				"INSERT OR REPLACE INTO quota_history(pool_id, connection_key, at, fraction) VALUES(?, ?, ?, ?)",
+			);
+			for (const e of entries) ins.run(e.poolId, connKey, at, e.fraction);
+		},
+		quotaSamples(poolId, fromAt) {
+			return all(
+				"SELECT connection_key, at, fraction FROM quota_history WHERE pool_id = ? AND at >= ? ORDER BY at, connection_key",
+				poolId,
+				fromAt,
+			).map((r) => ({ connectionKey: str(r.connection_key), at: num(r.at), fraction: num(r.fraction) }));
+		},
+		pruneQuotaSamples(beforeAt) {
+			db.prepare("DELETE FROM quota_history WHERE at < ?").run(beforeAt);
 		},
 		usageDetail(range) {
 			const { where, params } = rangeClause(range);

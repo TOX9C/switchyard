@@ -2,6 +2,9 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import { connectionKey } from "../storage/repo.ts";
 import { accountDisabledKey, getAccountHealth } from "../accounts/health.ts";
 import type { QuotaSnapshot } from "../quota/types.ts";
+import { buildPool, poolEntries, type PoolAccount } from "../quota/pools.ts";
+
+const DAY = 24 * 3_600_000;
 import {
 	findConnection,
 	findProvider,
@@ -53,6 +56,65 @@ export function registerQuotaApi(app: FastifyInstance, deps: ServerDeps): void {
 		}
 		const snaps = await deps.quotaFetcher.refreshAll();
 		return { accounts: snaps.map((s) => quotaAccount(repo, s)) };
+	});
+
+	// Pooled quota per provider window: current total, recorded history,
+	// burn over the last `burn` hours, and a projection to `to`.
+	app.get("/api/quota/pools", async (request, reply) => {
+		if (deps.quotaFetcher === undefined) {
+			return sendError(reply, 503, "UNAVAILABLE", "quota fetcher is not configured");
+		}
+		const q = (request.query ?? {}) as Record<string, unknown>;
+		const now = deps.now();
+		const num = (v: unknown, d: number) => (v === undefined ? d : Number(v));
+		const from = num(q.from, now - 3 * DAY);
+		const to = num(q.to, now + 11 * DAY);
+		const burn = num(q.burn, 3);
+		const future = q.future ?? "same";
+		if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) {
+			return sendError(reply, 400, "INVALID_REQUEST", "from and to must be epoch ms with from < to");
+		}
+		if (burn !== 1 && burn !== 3 && burn !== 6) {
+			return sendError(reply, 400, "INVALID_REQUEST", "burn must be 1, 3 or 6 hours");
+		}
+		const factor = future === "same" ? 1 : future === "none" ? 0 : future === "double" ? 2 : null;
+		if (factor === null) {
+			return sendError(reply, 400, "INVALID_REQUEST", 'future must be "same", "none" or "double"');
+		}
+		const snaps = await deps.quotaFetcher.refreshAll();
+		const groups = new Map<string, { label: string; providerId: string; accounts: PoolAccount[] }>();
+		for (const s of snaps) {
+			const { providerId, connectionId } = splitConnKey(s.connectionKey);
+			for (const e of poolEntries(providerId, s.windows)) {
+				const g = groups.get(e.poolId) ?? { label: e.label, providerId, accounts: [] };
+				g.accounts.push({
+					connectionKey: s.connectionKey,
+					label: connectionLabel(repo, providerId, connectionId),
+					fraction: e.fraction,
+					resetAt: e.resetAt,
+					periodMs: e.periodMs,
+				});
+				groups.set(e.poolId, g);
+			}
+		}
+		const history = Math.min(from, now - 6 * 3_600_000);
+		const pools = [...groups.entries()]
+			.map(([id, g]) =>
+				buildPool({
+					id,
+					label: g.label,
+					providerId: g.providerId,
+					accounts: g.accounts,
+					samples: repo.quotaSamples(id, history),
+					now,
+					from,
+					to,
+					burnMs: burn * 3_600_000,
+					futureFactor: factor,
+				}),
+			)
+			.sort((a, b) => b.capacity - a.capacity || a.label.localeCompare(b.label));
+		return { now, from, to, pools };
 	});
 
 	app.get("/api/notifications", async () => {

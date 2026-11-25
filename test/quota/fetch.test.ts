@@ -200,3 +200,28 @@ test("refreshAll covers every eligible connection in parallel", async () => {
 		env.cleanup();
 	}
 });
+
+test("a successful fetch records one sample per pool; a failed one records nothing", async () => {
+	const env = makeRepoEnv();
+	try {
+		seedQuotaConnection(env);
+		const ok = makeFetcher(env, okAdapter([]));
+		await ok.fetcher.refresh("prov", "main", { force: true });
+		assert.deepEqual(env.repo.quotaSamples("prov:5-hour", 0), [
+			{ connectionKey: "prov/main", at: 1_000_000, fraction: 0.5 },
+		]);
+		const failing = makeFetcher(env, {
+			prepareRequest: async () => {
+				throw new Error("unused");
+			},
+			fetchQuota: async () => {
+				throw new Error("boom");
+			},
+		});
+		failing.setNow(2_000_000);
+		await failing.fetcher.refresh("prov", "main", { force: true });
+		assert.equal(env.repo.quotaSamples("prov:5-hour", 0).length, 1);
+	} finally {
+		env.cleanup();
+	}
+});

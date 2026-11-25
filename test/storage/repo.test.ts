@@ -76,7 +76,7 @@ test("openDb is idempotent", () => {
 		try {
 			const row = second.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
 			assert.ok(row !== undefined);
-			assert.equal(Number(row.value), 3);
+			assert.equal(Number(row.value), 4);
 		} finally {
 			second.close();
 		}
@@ -339,5 +339,31 @@ test("a schema-2 database gains the timing columns on open", () => {
 		second.close();
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("quota samples are stored per pool and account, read back in a time range, and pruned", () => {
+	const env = makeEnv();
+	try {
+		env.repo.addQuotaSamples("antigravity/a", 1_000, [
+			{ poolId: "antigravity:gemini", fraction: 0.9 },
+			{ poolId: "antigravity:claude-gpt", fraction: 1 },
+		]);
+		env.repo.addQuotaSamples("antigravity/a", 2_000, [{ poolId: "antigravity:gemini", fraction: 0.8 }]);
+		env.repo.addQuotaSamples("antigravity/b", 1_500, [{ poolId: "antigravity:gemini", fraction: 0.5 }]);
+		assert.deepEqual(
+			env.repo.quotaSamples("antigravity:gemini", 0),
+			[
+				{ connectionKey: "antigravity/a", at: 1_000, fraction: 0.9 },
+				{ connectionKey: "antigravity/b", at: 1_500, fraction: 0.5 },
+				{ connectionKey: "antigravity/a", at: 2_000, fraction: 0.8 },
+			],
+		);
+		assert.equal(env.repo.quotaSamples("antigravity:gemini", 1_600).length, 1);
+		env.repo.pruneQuotaSamples(1_600);
+		assert.equal(env.repo.quotaSamples("antigravity:gemini", 0).length, 1);
+		assert.equal(env.repo.quotaSamples("antigravity:claude-gpt", 0).length, 0);
+	} finally {
+		env.cleanup();
 	}
 });

@@ -5,6 +5,7 @@ import { sanitizeMessage } from "../pipeline/sanitize.ts";
 import { connectionKey, credentialKey, type Repo } from "../storage/repo.ts";
 import type { OAuthService } from "../oauth/service.ts";
 import type { QuotaSnapshot } from "./types.ts";
+import { poolEntries } from "./pools.ts";
 import type { QuotaStore } from "./store.ts";
 
 export type QuotaFetcherDeps = {
@@ -84,6 +85,7 @@ export function createQuotaFetcher(deps: QuotaFetcherDeps): QuotaFetcher {
 				error: null,
 			};
 			deps.store.put(snap);
+			recordSamples(deps.repo, connKey, providerId, snap);
 			return snap;
 		} catch (e) {
 			try {
@@ -150,4 +152,22 @@ export function createQuotaFetcher(deps: QuotaFetcherDeps): QuotaFetcher {
 		},
 	};
 	return api;
+}
+
+const HISTORY_MS = 30 * 24 * 3_600_000;
+let lastPrune = 0;
+
+// Each successful fetch becomes one history sample per pool the account
+// feeds; history older than 30 days is pruned at most once an hour.
+function recordSamples(repo: Repo, connKey: string, providerId: string, snap: QuotaSnapshot): void {
+	try {
+		const entries = poolEntries(providerId, snap.windows).map((e) => ({ poolId: e.poolId, fraction: e.fraction }));
+		if (entries.length > 0) repo.addQuotaSamples(connKey, snap.fetchedAt, entries);
+		if (snap.fetchedAt - lastPrune > 3_600_000) {
+			lastPrune = snap.fetchedAt;
+			repo.pruneQuotaSamples(snap.fetchedAt - HISTORY_MS);
+		}
+	} catch {
+		// History is best-effort; a write failure never fails the quota read.
+	}
 }

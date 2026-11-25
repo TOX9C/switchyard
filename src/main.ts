@@ -9,6 +9,7 @@ import { createProductionAdapters, seedBuiltinModels } from "./providers/registr
 import { createReasoningCache } from "./reasoning/cache.ts";
 import { createAffinityStore } from "./routing/affinity.ts";
 import { readAppSettings } from "./settings/app.ts";
+import { createQuotaSampler } from "./quota/sampler.ts";
 import { createAccountChecker, createAccountHooks } from "./accounts/health.ts";
 import { createQuotaFetcher } from "./quota/fetch.ts";
 import { createQuotaStore } from "./quota/store.ts";
@@ -104,11 +105,16 @@ export async function main(): Promise<void> {
 	await app.listen({ port, host });
 	console.log(`omniroute-direct listening on http://${host}:${port}`);
 	if (readAppSettings(repo).startupChecks) void accountChecker.checkAll().catch(() => {});
+	const stopSampler = createQuotaSampler({
+		refreshAll: () => quotaFetcher.refreshAll(),
+		minutes: () => readAppSettings(repo).quotaSampleMinutes,
+	}).start(Date.now);
 
 	let closing = false;
 	const shutdown = () => {
 		if (closing) return;
 		closing = true;
+		stopSampler();
 		void (async () => {
 			await app.close();
 			db.close();
