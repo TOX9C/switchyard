@@ -1,179 +1,98 @@
 ---
 name: OmniRoute Direct
-description: A personal LLM router's operator console, drawn as a black-and-white instrument readout.
+description: A personal LLM router's console. Calm dark cards, a clean system sans, colour kept for state and per-provider chart lines.
 colors:
-  void: "#000000"
-  lumin: "#ffffff"
-  dim-text: "rgba(255,255,255,0.64)"
-  faint-text: "rgba(255,255,255,0.40)"
-  rule: "rgba(255,255,255,0.24)"
-  rule-strong: "rgba(255,255,255,0.55)"
-  wash: "rgba(255,255,255,0.06)"
+  bg: "#050506"
+  card: "#0e0e10"
+  card-2: "#141417"
+  raised: "#1b1b1f"
+  hover: "#17171a"
+  line: "#1d1d21"
+  line-2: "#2a2a30"
+  fg: "#fafafa"
+  fg-2: "#d4d4d8"
+  muted: "#a1a1aa"
+  faint: "#71717a"
+  ok: "#4ade80"
+  low: "#fbbf24"
+  bad: "#f87171"
+  accent: "#f5a524"
 typography:
-  display:
-    fontFamily: "Departure Mono, ui-monospace, SF Mono, Menlo, monospace"
-    fontSize: 30px
-    fontWeight: 400
-    lineHeight: 1
-    letterSpacing: 0.02em
-  reading:
-    fontFamily: "Departure Mono, ui-monospace, SF Mono, Menlo, monospace"
-    fontSize: 34px
-    fontWeight: 400
-    lineHeight: 1
-  title:
-    fontFamily: "Departure Mono, ui-monospace, SF Mono, Menlo, monospace"
-    fontSize: 15px
-    fontWeight: 400
-    letterSpacing: 0.02em
-  body:
-    fontFamily: "ui-monospace, SF Mono, Cascadia Mono, Menlo, monospace"
-    fontSize: 13px
-    fontWeight: 400
-    lineHeight: 1.5
-    fontFeature: "tnum"
-  label:
-    fontFamily: "ui-monospace, SF Mono, Cascadia Mono, Menlo, monospace"
-    fontSize: 10px
-    fontWeight: 400
-    letterSpacing: 0.14em
+  sans: "-apple-system, BlinkMacSystemFont, SF Pro Text, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif"
+  mono: "ui-monospace, SF Mono, Menlo, monospace"
+  base: 14px/1.5, tabular numbers everywhere
 rounded:
-  none: 0px
-spacing:
-  xs: 4px
-  sm: 8px
-  md: 12px
-  lg: 14px
-  xl: 20px
-components:
-  button:
-    backgroundColor: "{colors.void}"
-    textColor: "{colors.lumin}"
-    rounded: "{rounded.none}"
-    padding: 7px 12px
-  button-hover:
-    backgroundColor: "{colors.lumin}"
-    textColor: "{colors.void}"
-  button-primary:
-    backgroundColor: "{colors.lumin}"
-    textColor: "{colors.void}"
-    rounded: "{rounded.none}"
-    padding: 7px 26px
-  chip:
-    textColor: "{colors.dim-text}"
-    rounded: "{rounded.none}"
-    padding: 0 7px
-  chip-bad:
-    backgroundColor: "{colors.lumin}"
-    textColor: "{colors.void}"
-  input:
-    backgroundColor: "{colors.void}"
-    textColor: "{colors.lumin}"
-    rounded: "{rounded.none}"
-    padding: 7px 10px
+  card: 14px
+  control: 10px
+  pill: 999px
+layout:
+  sidebar: 248px, collapsible to icons
+  breakpoints: [1180px, 860px, 640px]
 ---
 
-# Design System: OmniRoute Direct
+# OmniRoute Direct design
 
-## Overview
+The console is modelled on a quota-management screen the owner liked: a left
+sidebar, soft-bordered dark cards, filled pills for selection, and one large
+chart per quota pool. It replaced the earlier black-and-white monospace
+"instrument readout", which was hard to read.
 
-**Creative North Star: "The Instrument Readout"**
+## Principles
 
-Traffic through the router is treated as a measured signal. Every screen reads like a bench instrument: pure black, white numerals, hairline modules, and bar fields whose density is the measurement. The owner glances at it many times a day while coding, so density beats decoration and problems must be visible without searching.
+- **Readable first.** The system sans at 14px is the body face. Mono appears
+  only for ids, keys and code. All numbers use tabular figures.
+- **Colour means something.** Green, amber and red mark state (ok, low, bad).
+  Each provider has one colour, used for its mark and its chart line. Amber
+  (`accent`) is the brand tick and the text-selection colour. Nothing else is
+  coloured.
+- **Depth by steps, not shadows.** Surfaces step up from `bg` to `card` to
+  `card-2` to `raised`. Borders are 1px `line` or `line-2`. No drop shadows.
+- **Selection is a filled pill.** Tabs and segmented controls fill the chosen
+  option with `raised`. The one primary action per view is a white button with
+  dark text.
 
-Colour is absent by choice. The owner picked this world over a coloured-chip dashboard, so state is carried by inversion (a broken or active thing turns into a white block) and hatching (low quota), never by hue.
+## Shell
 
-**Key Characteristics:**
-- Pure #000 / #FFF with white at reduced opacity for secondary text and rules.
-- Departure Mono (pixel monospace, bundled, SIL OFL) for headings, names and large readings; the system monospace for everything else, always tabular.
-- 1px hairline modules, zero radius, no shadows.
-- Vertical-hairline bar fields encode amounts (share of requests, quota left, requests per hour).
-- Inversion = broken or active; diagonal hatching = low.
-
-## Colors
-
-A two-value palette: void and lumin, with lumin at fixed opacities for hierarchy.
-
-### Neutral
-- **Void** (#000000): every background, inside and outside modules.
-- **Lumin** (#FFFFFF): primary text, numerals, filled bars, inverted states.
-- **Dim** (white 64%): secondary text, labels, column headers, units (7:1 on void).
-- **Faint** (white 40%): placeholders and idle marks only, never body text.
-- **Rule** (white 24%): module borders and table rules.
-- **Rule strong** (white 55%): control borders and focused emphasis.
-- **Wash** (white 6%): row hover and the lightest separators.
-
-### Named Rules
-**The No-Hue Rule.** No colour anywhere. A state that needs attention inverts (white block, black text) or hatches; it never turns red, amber or green.
-
-**The Inversion Means Attention Rule.** A white block is reserved for three things: the active control (selected tab, pressed segment, open row), a broken thing (turned-off account, failed request, error), and the primary action. Nothing decorative is ever inverted.
-
-## Typography
-
-**Display Font:** Departure Mono (bundled woff2, fallback ui-monospace)
-**Body Font:** ui-monospace / SF Mono / Menlo
-**Label Font:** same as body, uppercase, tracked
-
-**Character:** a pixel monospace for anything you read at a glance, a quiet system monospace for everything you read closely; both tabular, so numbers line up in every column.
-
-### Hierarchy
-- **Display** (Departure Mono, 30px, line-height 1, uppercase): page titles.
-- **Reading** (Departure Mono, 34px Usage / 28px Overview): headline measurements.
-- **Title** (Departure Mono, 15–16px, uppercase): provider and account names in lists.
-- **Body** (system mono, 13px, line-height 1.5, tabular): rows, values, copy.
-- **Label** (system mono, 10–11px, 0.14em tracking, uppercase, dim): column headers, reading labels, button text.
-
-### Named Rules
-**The Tabular Rule.** Every number is tabular and right-aligned in its column; unknown is an em dash, never 0.
-
-## Layout
-
-Max content width 1280px with 20px gutters (16px on phones). Screens are stacks of full-width hairline modules; Overview is a 3:1 grid with a sticky accounts column on the right. Lists are collapsible ledgers: provider rows open to models, models open to accounts, and large lists show their top 15 first. Below 1080px the side column stacks and secondary columns drop; below 720px speed figures move to a second line under each name. No page scrolls sideways at 390px.
-
-## Elevation & Depth
-
-Flat. No shadows anywhere. Depth is conveyed only by inversion (an open row becomes a white band) and by the scrim behind the side panel, itself a faint hairline field. The only `box-shadow` in the system is the ring around the broken-status mark.
-
-## Shapes
-
-Zero radius everywhere: modules, buttons, inputs, chips, status marks. Status marks are 7px squares: filled = ready, outlined = idle, hatched = low, filled with an outer ring = broken. Bars are vertical hairlines (1px every 3px filled, 1px every 4px faint for the track).
+- Sidebar groups: Dashboard · Providers · Quota Management, Usage, Logs ·
+  Settings. The active item is filled `raised`. The collapsed state is kept in
+  `localStorage` under `direct.sidebar`.
+- Below 860px the sidebar becomes a sticky top bar and the grid is
+  `minmax(0, 1fr)`, so wide content never widens the page.
 
 ## Components
 
-### Buttons
-- **Shape:** square (0px).
-- **Default:** void ground, 1px rule-strong border, 11px uppercase label tracked 0.12em, 7px 12px padding.
-- **Hover / Focus:** inverts to lumin ground with void text; focus adds a 1px white outline offset 2px.
-- **Primary:** lumin ground, void text, barcode end caps (hairline fields 10px wide at both ends).
-- **Ghost:** rule border, dim text; inverts on hover.
+| Component | Shape |
+| --- | --- |
+| Card | `card` fill, 1px `line`, 14px radius, header row with title and a muted link |
+| Button | `card-2` fill, 1px `line-2`, 10px radius; hover steps to `raised` |
+| Primary button | `fg` fill, near-black text, weight 550 |
+| Segmented control (`.seg`) | `card` track with 3px padding; the chosen option fills `raised` |
+| Tabs (`.tabs`) | Transparent pills, 15px text, count in `faint`; the chosen tab fills `raised` |
+| Chip | 24px pill. `chip-ok`, `chip-low` and `chip-bad` use the state colour on a 10% wash |
+| Alert | Full-width row with a red dot, the reason, and a Dismiss button |
+| Provider mark | Small SVG glyph in the provider's colour |
 
-### Chips
-- **Style:** 20px tall, 1px rule border, 11px text, dim.
-- **State:** ok = white text, stronger border; low = white border over diagonal hatching; bad = inverted (white block, black text).
+Provider colours: Antigravity `#5b9cff`, Claude Code `#e07b53`, NVIDIA
+`#76b900`, amd `#ef4444`, OpenCode `#d4d4d8`, anything else `muted`.
 
-### Modules (containers)
-- **Corner Style:** 0px. **Background:** void. **Border:** 1px rule. **Header:** label row separated by a rule. **Padding:** 12px 14px.
+## Quota pool card
 
-### Inputs
-- **Style:** void ground, 1px rule-strong border, 0px radius, uppercase tracked placeholder.
-- **Focus:** border turns lumin with a 1px inset lumin ring. Selects use a drawn chevron; search carries a small bar-field glyph.
+Each pool gets one card:
 
-### Navigation
-- Top bar 48px with a barcode wordmark; items are 11px uppercase tracked links; the active item is an inverted block the full height of the bar. On phones the item row scrolls inside the bar.
+- Top row: the pool name, its accounts, and a large "% left" figure.
+- Stats row: **Pool empty**, **First empty**, **Next reset** (or "Resets …"
+  when the reset adds no quota) and **Burn** (%/h).
+- Chart: a stepped line for recorded remaining quota, a dashed line for the
+  projection, and an area fill fading from 32% of the provider colour. A
+  vertical "Now" line, `+N%` labels at resets, and an "Empty …" marker where
+  the projection hits zero. Hover shows time, value, and recorded or
+  projected.
+- Controls above the pools: Remaining / Drain rate, burn window (1h, 3h,
+  6h), future usage (Same as now, No usage, Double), an Accounts toggle, and
+  a 14-day range that pages by week with a Today button.
+- Provider tabs across the top, each with its mark and pool count.
 
-### Usage Ledger (signature component)
-A ranked table: rank, name, share as a hairline bar field, requests, tokens, TPS, time to first token, request time. Column headers sort (second click reverses; unmeasured values always last). An open provider row inverts; its models and accounts step in beneath it.
+## Motion
 
-## Do's and Don'ts
-
-### Do:
-- **Do** encode amounts as hairline bar fields (`repeating-linear-gradient` at 1px/3px filled, 1px/4px track).
-- **Do** mark broken things by inversion and low things by hatching.
-- **Do** keep every number tabular and every unknown an em dash.
-- **Do** fold long lists by default and show a meaningful summary in the collapsed row.
-
-### Don't:
-- **Don't** introduce any hue, gradient fill, shadow or rounded corner.
-- **Don't** use the inverted block for decoration; it means active, broken, or primary action.
-- **Don't** put small labels above headings; the heading carries itself.
-- **Don't** show 0 for something that was not measured.
+Transitions run 120ms on `cubic-bezier(0.2, 0.8, 0.2, 1)` and touch only
+background, border and opacity. `prefers-reduced-motion` turns them off.
