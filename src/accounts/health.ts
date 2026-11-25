@@ -153,13 +153,25 @@ function renewalVerdict(e: unknown): { unhealthy: boolean; reason: string } {
 	return { unhealthy: false, reason: "" };
 }
 
+// The upstream explanation without the "provider@connection: " prefix, for a
+// notification that already names the account.
+function shortReason(e: DirectError): string {
+	return sanitizeMessage(e.message).replace(/^[a-z0-9-]+(@[a-z0-9-]+)?:\s*/, "").slice(0, 160);
+}
+
 // listModels failures: definite client-side rejection statuses disable the
 // account; everything else is treated as transient.
 function listingVerdict(e: unknown): { unhealthy: boolean; reason: string } {
 	if (e instanceof DirectError) {
 		const st = e.detail.upstreamStatus ?? (e.status < 500 ? e.status : null);
 		if (st === 400 || st === 401 || st === 403 || st === 404) {
-			return { unhealthy: true, reason: `model listing failed (HTTP ${st})` };
+			const why = shortReason(e);
+			return {
+				unhealthy: true,
+				reason: /failed \(HTTP \d+\)$/.test(why) || why === ""
+					? `model listing failed (HTTP ${st})`
+					: `${why} (HTTP ${st})`,
+			};
 		}
 	}
 	return { unhealthy: false, reason: "" };

@@ -189,9 +189,10 @@ export async function discoverAntigravityProject(
 			const projectId = extractProjectId(res.response);
 			if (projectId !== "") return projectId;
 			throw new DirectError(
-				502,
+				400,
 				"UPSTREAM_ERROR",
-				`${args.label}: project discovery returned no project id`,
+				`${args.label}: Google returned no Antigravity project for this account; open Antigravity once with it or sign in again`,
+				{ upstreamStatus: 400 },
 			);
 		}
 		if (attempt < ONBOARD_MAX_ATTEMPTS) {

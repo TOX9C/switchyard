@@ -226,3 +226,25 @@ test("checkAll visits every OAuth connection and survives failures", async () =>
 		env.cleanup();
 	}
 });
+
+test("checker: an account with no Antigravity project is disabled with that reason", async () => {
+	const env = makeRepoEnv();
+	try {
+		seedOAuth(env);
+		const adapter = adapterWith(async () => {
+			throw new DirectError(
+				400,
+				"UPSTREAM_ERROR",
+				"antigravity@main: Google returned no Antigravity project for this account",
+				{ upstreamStatus: 400 },
+			);
+		});
+		const checker = makeChecker(env, { adapter });
+		assert.equal(await checker.check("antigravity", "main"), "unhealthy");
+		const reason = getAccountHealth(env.repo, "antigravity/main")?.reason ?? "";
+		assert.match(reason, /no Antigravity project/);
+		assert.doesNotMatch(reason, /antigravity@main/);
+	} finally {
+		env.cleanup();
+	}
+});
