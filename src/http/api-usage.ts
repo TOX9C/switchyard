@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { localDay } from "../usage/day.ts";
+import { buildUsageTree } from "../usage/tree.ts";
 import type { ServerDeps } from "./v1.ts";
 import { isRecord, sendError, USAGE_BREAKDOWNS, type UsageBreakdown } from "./validate.ts";
 
@@ -46,6 +47,23 @@ export function registerUsageApi(app: FastifyInstance, deps: ServerDeps): void {
 		};
 		if (by !== undefined) out.rows = deps.repo.usageBreakdown(by, range);
 		return out;
+	});
+
+	// Provider > model > account tree with exact speed figures.
+	app.get("/api/usage/tree", async (request, reply) => {
+		const q = isRecord(request.query) ? request.query : {};
+		const raw = q.range ?? "today";
+		if (raw !== "today" && raw !== "month" && raw !== "all") {
+			return sendError(reply, 400, "INVALID_REQUEST", 'range must be "today", "month", or "all"');
+		}
+		const today = localDay(deps.now(), deps.tz);
+		const range =
+			raw === "all"
+				? ("all" as const)
+				: raw === "today"
+					? { fromDay: today, toDay: today }
+					: { fromDay: `${today.slice(0, 7)}-01`, toDay: today };
+		return { range, tree: buildUsageTree(deps.repo.usageDetail(range)) };
 	});
 
 	// Requests per local hour for one day (default today), for the traffic chart.

@@ -233,6 +233,7 @@ export async function executeRequest(
 			outputTokens: failed ? null : (usageAcc?.outputTokens ?? null),
 			cachedInputTokens: failed ? null : (usageAcc?.cachedInputTokens ?? null),
 			reasoningTokens: failed ? null : (usageAcc?.reasoningTokens ?? null),
+			...(failed ? {} : timingFor(startedMs, firstTokenAt, deps.now(), usageAcc?.outputTokens ?? null)),
 		};
 		deps.usage(delta, failed);
 	};
@@ -684,4 +685,21 @@ export async function executeRequest(
 			}
 		}
 	}
+}
+
+// Request time for every completed request; time to first token and
+// generation time only when a first token was actually observed (streams).
+export function timingFor(
+	startedMs: number,
+	firstTokenAt: number | null,
+	finishedMs: number,
+	outputTokens: number | null,
+): { latencyMs: number; ttftMs: number | null; genMs: number | null; genOutputTokens: number | null } {
+	const measured = firstTokenAt !== null && firstTokenAt >= startedMs;
+	return {
+		latencyMs: Math.max(0, finishedMs - startedMs),
+		ttftMs: measured ? firstTokenAt - startedMs : null,
+		genMs: measured && outputTokens !== null && outputTokens > 0 ? Math.max(0, finishedMs - firstTokenAt) : null,
+		genOutputTokens: measured && outputTokens !== null && outputTokens > 0 ? outputTokens : null,
+	};
 }

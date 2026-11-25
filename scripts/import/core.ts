@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { SQLOutputValue } from "node:sqlite";
 import { connectionKey, type Repo } from "../../src/storage/repo.ts";
 import { BUILTIN_PROVIDERS, seedBuiltinModels } from "../../src/providers/registry.ts";
-import { localDay } from "../../src/usage/day.ts";
+import { localDay, localHour } from "../../src/usage/day.ts";
 import { num, str, strOrNull } from "../../src/storage/mappers.ts";
 import type { ProviderDefinition, UsageDelta } from "../../src/domain/types.ts";
 import type { SourceDecrypt } from "./decrypt.ts";
@@ -229,10 +229,13 @@ export function importAll(
 			(src.prepare("PRAGMA table_info(usage_history)").all() as Row[]).map((r) => str(r.name)),
 		);
 		const endpointCol = uhCols.has("endpoint") ? "endpoint" : "NULL AS endpoint";
+		const latencyCol = uhCols.has("latency_ms") ? "latency_ms" : "NULL AS latency_ms";
+		const ttftCol = uhCols.has("ttft_ms") ? "ttft_ms" : "NULL AS ttft_ms";
 		const rows = src
 			.prepare(
 				`SELECT provider, model, connection_id, tokens_input, tokens_output,
-				 tokens_cache_read, tokens_reasoning, success, ${endpointCol}, timestamp
+				 tokens_cache_read, tokens_reasoning, success, ${endpointCol}, timestamp,
+				 ${latencyCol}, ${ttftCol}
 				 FROM usage_history`,
 			)
 			.all() as Row[];
@@ -279,8 +282,17 @@ export function importAll(
 					connectionLabel = oldConn ?? "";
 				}
 			}
+			// OmniRoute stores 0 for "not measured"; only positive values count.
+			const latency = num(r.latency_ms) > 0 && !failed ? num(r.latency_ms) : null;
+			const ttft = num(r.ttft_ms) > 0 && !failed ? num(r.ttft_ms) : null;
+			const gen = latency !== null && ttft !== null && latency > ttft && output > 0 ? latency - ttft : null;
 			const delta: UsageDelta = {
 				day: localDay(ts, tz),
+				hour: localHour(ts, tz),
+				latencyMs: latency,
+				ttftMs: ttft,
+				genMs: gen,
+				genOutputTokens: gen === null ? null : output,
 				providerId,
 				connectionId,
 				providerLabel,

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const TABLES = `
 CREATE TABLE IF NOT EXISTS providers(
@@ -76,6 +76,12 @@ CREATE TABLE IF NOT EXISTS daily_usage(
 	cached_input_tokens INTEGER NOT NULL DEFAULT 0,
 	reasoning_tokens INTEGER NOT NULL DEFAULT 0,
 	unknown_token_requests INTEGER NOT NULL DEFAULT 0,
+	latency_ms_sum INTEGER NOT NULL DEFAULT 0,
+	latency_count INTEGER NOT NULL DEFAULT 0,
+	ttft_ms_sum INTEGER NOT NULL DEFAULT 0,
+	ttft_count INTEGER NOT NULL DEFAULT 0,
+	gen_ms_sum INTEGER NOT NULL DEFAULT 0,
+	gen_output_tokens INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY(day, provider_id, connection_id, model, client_protocol)
 );
 
@@ -105,6 +111,7 @@ export function migrate(db: DatabaseSync): void {
 	db.exec("BEGIN");
 	try {
 		db.exec(TABLES);
+		addMissingColumns(db);
 		db.prepare(
 			"INSERT INTO meta(key, value) VALUES('schema_version', ?) " +
 				"ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -113,5 +120,25 @@ export function migrate(db: DatabaseSync): void {
 	} catch (err) {
 		db.exec("ROLLBACK");
 		throw err;
+	}
+}
+
+// Columns added after a table first shipped. CREATE TABLE IF NOT EXISTS does
+// not touch an existing table, so older databases gain them here.
+const ADDED_COLUMNS: ReadonlyArray<[table: string, column: string]> = [
+	["daily_usage", "latency_ms_sum"],
+	["daily_usage", "latency_count"],
+	["daily_usage", "ttft_ms_sum"],
+	["daily_usage", "ttft_count"],
+	["daily_usage", "gen_ms_sum"],
+	["daily_usage", "gen_output_tokens"],
+];
+
+function addMissingColumns(db: DatabaseSync): void {
+	for (const [table, column] of ADDED_COLUMNS) {
+		const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => String(c.name));
+		if (!cols.includes(column)) {
+			db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+		}
 	}
 }

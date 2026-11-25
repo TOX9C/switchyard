@@ -166,8 +166,9 @@ function addUsage(
 ): void {
 	db.prepare(
 		`INSERT INTO usage_history(provider, model, connection_id, tokens_input,
-		 tokens_output, tokens_cache_read, tokens_reasoning, success, endpoint, timestamp)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 tokens_output, tokens_cache_read, tokens_reasoning, success, endpoint, timestamp,
+		 latency_ms, ttft_ms)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	).run(
 		over.provider ?? null,
 		over.model ?? "m",
@@ -179,6 +180,8 @@ function addUsage(
 		over.success ?? 1,
 		over.endpoint ?? null,
 		over.timestamp,
+		over.latency_ms ?? 0,
+		over.ttft_ms ?? 0,
 	);
 }
 
@@ -1054,6 +1057,39 @@ test("other custom nodes stay legacy and never set the amd base url", async () =
 			assert.equal(repo.listCredentials(repo.listConnections("amd")[0]!.providerId + "/main").length, 1);
 			const byProvider = repo.usageBreakdown("provider", "all");
 			assert.equal(byProvider.find((r) => r.key === "amd")?.inputTokens, 7);
+		} finally {
+			db.close();
+		}
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("request timing and hour carry over from history", async () => {
+	const env = makeEnv();
+	try {
+		addUsage(env.src, {
+			provider: "nvidia",
+			tokens_output: 100,
+			latency_ms: 3000,
+			ttft_ms: 1000,
+			timestamp: "2026-11-20T10:00:00.000Z",
+		});
+		addUsage(env.src, { provider: "nvidia", tokens_output: 10, latency_ms: 0, ttft_ms: 0, timestamp: "2026-11-20T10:30:00.000Z" });
+		env.src.close();
+		const res = await runCli(cliArgs(env));
+		assert.equal(res.code, 0, res.stdout + res.stderr);
+		const { db, repo } = openTarget(env);
+		try {
+			const [r] = repo.usageDetail("all");
+			assert.ok(r !== undefined);
+			assert.deepEqual(
+				[r.latencyMsSum, r.latencyCount, r.ttftMsSum, r.ttftCount, r.genMsSum, r.genOutputTokens],
+				[3000, 1, 1000, 1, 2000, 100],
+			);
+			const day = repo.usageDetail("all").length > 0 ? "2026-11-20" : "";
+			const hours = repo.hourlyUsage(day);
+			assert.equal(hours.reduce((n, h) => n + h.requests, 0), 2);
 		} finally {
 			db.close();
 		}

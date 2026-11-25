@@ -192,3 +192,26 @@ test("settings API reads, patches, validates, and clears turned-off accounts whe
 	});
 	assert.equal(bad.status, 400);
 });
+
+test("usage tree ranks providers and models for a range", async (t) => {
+	const env = await makeHttpEnv({
+		now: () => NOW,
+		tz: "Asia/Baghdad",
+		seed: (repo) => {
+			repo.addUsage({ ...delta("2026-11-24", { model: "a" }), latencyMs: 1000 }, false);
+			repo.addUsage({ ...delta("2026-11-24", { model: "b" }), latencyMs: 3000 }, false);
+			repo.addUsage({ ...delta("2026-11-24", { model: "b" }), latencyMs: 1000 }, false);
+			repo.addUsage(delta("2026-10-01", { model: "old" }), false);
+		},
+	});
+	t.after(() => env.cleanup());
+	const body = (await (await fetch(`${env.base}/api/usage/tree?range=today`)).json()) as {
+		range: unknown;
+		tree: { total: { requests: number }; providers: Array<{ id: string; models: Array<{ model: string; stats: { requests: number; avgLatencyMs: number } }> }> };
+	};
+	assert.equal(body.tree.total.requests, 3);
+	assert.deepEqual(body.tree.providers[0]?.models.map((m) => [m.model, m.stats.requests, m.stats.avgLatencyMs]), [["b", 2, 2000], ["a", 1, 1000]]);
+	const all = (await (await fetch(`${env.base}/api/usage/tree?range=all`)).json()) as { tree: { total: { requests: number } } };
+	assert.equal(all.tree.total.requests, 4);
+	assert.equal((await fetch(`${env.base}/api/usage/tree?range=week`)).status, 400);
+});

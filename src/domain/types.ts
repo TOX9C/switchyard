@@ -81,6 +81,12 @@ export type UsageDelta = {
 	outputTokens: number | null;
 	cachedInputTokens: number | null;
 	reasoningTokens: number | null;
+	// Timing, null when not measured: total request time, time to first
+	// token (streams only), and generation time with the tokens it produced.
+	latencyMs?: number | null;
+	ttftMs?: number | null;
+	genMs?: number | null;
+	genOutputTokens?: number | null;
 };
 
 export type DailyUsage = {

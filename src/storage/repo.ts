@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type { UsageDetailRow } from "../usage/tree.ts";
 import {
 	DEFAULT_KEY_POLICY,
 	type Connection,
@@ -73,6 +74,7 @@ export interface Repo {
 	deleteSetting(key: string): void;
 	addUsage(d: UsageDelta, requestFailed: boolean): void;
 	hourlyUsage(day: string): HourlyUsage[];
+	usageDetail(range: { fromDay: string; toDay: string } | "all"): UsageDetailRow[];
 	usageTotals(range: { fromDay: string; toDay: string } | "all"): UsageTotals;
 	usageBreakdown(
 		by: "provider" | "model" | "connection" | "clientProtocol",
@@ -290,8 +292,9 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 			db.prepare(
 				`INSERT INTO daily_usage(day, provider_id, connection_id, provider_label, connection_label,
 				 model, client_protocol, requests, input_tokens, output_tokens, cached_input_tokens,
-				 reasoning_tokens, unknown_token_requests)
-				 VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+				 reasoning_tokens, unknown_token_requests, latency_ms_sum, latency_count,
+				 ttft_ms_sum, ttft_count, gen_ms_sum, gen_output_tokens)
+				 VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(day, provider_id, connection_id, model, client_protocol) DO UPDATE SET
 				 provider_label=excluded.provider_label, connection_label=excluded.connection_label,
 				 requests=requests+1,
@@ -299,7 +302,13 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 				 output_tokens=output_tokens+excluded.output_tokens,
 				 cached_input_tokens=cached_input_tokens+excluded.cached_input_tokens,
 				 reasoning_tokens=reasoning_tokens+excluded.reasoning_tokens,
-				 unknown_token_requests=unknown_token_requests+excluded.unknown_token_requests`,
+				 unknown_token_requests=unknown_token_requests+excluded.unknown_token_requests,
+				 latency_ms_sum=latency_ms_sum+excluded.latency_ms_sum,
+				 latency_count=latency_count+excluded.latency_count,
+				 ttft_ms_sum=ttft_ms_sum+excluded.ttft_ms_sum,
+				 ttft_count=ttft_count+excluded.ttft_count,
+				 gen_ms_sum=gen_ms_sum+excluded.gen_ms_sum,
+				 gen_output_tokens=gen_output_tokens+excluded.gen_output_tokens`,
 			).run(
 				d.day,
 				d.providerId,
@@ -313,6 +322,7 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 				d.cachedInputTokens ?? 0,
 				d.reasoningTokens ?? 0,
 				unknown,
+				...timing(d),
 			);
 		},
 		hourlyUsage(day) {
@@ -341,6 +351,36 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 				}
 			}
 			return out;
+		},
+		usageDetail(range) {
+			const { where, params } = rangeClause(range);
+			return all(
+				`SELECT provider_id, MAX(provider_label) AS provider_label, connection_id,
+				 MAX(connection_label) AS connection_label, model, ${USAGE_SUMS},
+				 SUM(latency_ms_sum) AS latency_ms_sum, SUM(latency_count) AS latency_count,
+				 SUM(ttft_ms_sum) AS ttft_ms_sum, SUM(ttft_count) AS ttft_count,
+				 SUM(gen_ms_sum) AS gen_ms_sum, SUM(gen_output_tokens) AS gen_output_tokens
+				 FROM daily_usage ${where} GROUP BY provider_id, connection_id, model`,
+				...params,
+			).map((r) => ({
+				providerId: str(r.provider_id),
+				providerLabel: str(r.provider_label),
+				connectionId: str(r.connection_id),
+				connectionLabel: str(r.connection_label),
+				model: str(r.model),
+				requests: num(r.requests),
+				inputTokens: num(r.input_tokens),
+				outputTokens: num(r.output_tokens),
+				cachedInputTokens: num(r.cached_input_tokens),
+				reasoningTokens: num(r.reasoning_tokens),
+				unknownTokenRequests: num(r.unknown_token_requests),
+				latencyMsSum: num(r.latency_ms_sum),
+				latencyCount: num(r.latency_count),
+				ttftMsSum: num(r.ttft_ms_sum),
+				ttftCount: num(r.ttft_count),
+				genMsSum: num(r.gen_ms_sum),
+				genOutputTokens: num(r.gen_output_tokens),
+			}));
 		},
 		usageTotals(range) {
 			const { where, params } = rangeClause(range);
@@ -372,3 +412,18 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 	};
 }
 
+
+// Timing columns for one request: each sum carries its own count so averages
+// stay exact; an unmeasured value adds nothing.
+function timing(d: UsageDelta): number[] {
+	const ok = (v: number | null | undefined): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+	const gen = ok(d.genMs) && ok(d.genOutputTokens) && d.genMs > 0 && d.genOutputTokens > 0;
+	return [
+		ok(d.latencyMs) ? Math.round(d.latencyMs) : 0,
+		ok(d.latencyMs) ? 1 : 0,
+		ok(d.ttftMs) ? Math.round(d.ttftMs) : 0,
+		ok(d.ttftMs) ? 1 : 0,
+		gen ? Math.round(d.genMs as number) : 0,
+		gen ? Math.round(d.genOutputTokens as number) : 0,
+	];
+}

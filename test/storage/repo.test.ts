@@ -76,7 +76,7 @@ test("openDb is idempotent", () => {
 		try {
 			const row = second.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
 			assert.ok(row !== undefined);
-			assert.equal(Number(row.value), 2);
+			assert.equal(Number(row.value), 3);
 		} finally {
 			second.close();
 		}
@@ -305,5 +305,39 @@ test("hourly usage counts requests, errors, and tokens per local hour", () => {
 		assert.equal(env.repo.usageTotals("all").requests, 4);
 	} finally {
 		env.cleanup();
+	}
+});
+
+test("usage detail keeps timing sums per provider, account and model", () => {
+	const env = makeEnv();
+	try {
+		env.repo.addUsage(usageDelta({ outputTokens: 100, latencyMs: 2000, ttftMs: 500, genMs: 1000, genOutputTokens: 100 }), false);
+		env.repo.addUsage(usageDelta({ outputTokens: 50, latencyMs: 1000, ttftMs: null, genMs: null, genOutputTokens: null }), false);
+		const rows = env.repo.usageDetail("all");
+		assert.equal(rows.length, 1);
+		const r = rows[0]!;
+		assert.deepEqual(
+			[r.providerId, r.connectionId, r.model, r.requests, r.latencyMsSum, r.latencyCount, r.ttftMsSum, r.ttftCount, r.genMsSum, r.genOutputTokens],
+			["nvidia", "work", "kimi-k3", 2, 3000, 2, 500, 1, 1000, 100],
+		);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("a schema-2 database gains the timing columns on open", () => {
+	const dir = mkdtempSync(join(tmpdir(), "od-mig-"));
+	const file = join(dir, "direct.sqlite");
+	try {
+		const first = openDb(file);
+		first.exec("ALTER TABLE daily_usage DROP COLUMN latency_ms_sum");
+		first.prepare("UPDATE meta SET value = '2' WHERE key = 'schema_version'").run();
+		first.close();
+		const second = openDb(file);
+		const cols = second.prepare("PRAGMA table_info(daily_usage)").all().map((c) => String(c.name));
+		assert.ok(cols.includes("latency_ms_sum"));
+		second.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
