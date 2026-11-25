@@ -102,6 +102,8 @@ test("models list includes pooled provider/model ids for multi-connection provid
 	assert.ok(ids.includes("antigravity/gemini-x"), JSON.stringify(ids));
 	assert.ok(ids.includes("antigravity@acct-1/gemini-x"), JSON.stringify(ids));
 	assert.ok(ids.includes("antigravity@acct-2/gemini-x"), JSON.stringify(ids));
+	// Existing clients configured with the OmniRoute alias keep working.
+	assert.ok(ids.includes("agy/gemini-x"), JSON.stringify(ids));
 });
 
 test("bare model returns ROUTE_REQUIRED in client shape", async (t) => {

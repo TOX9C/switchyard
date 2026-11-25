@@ -23,7 +23,7 @@ export type ResolvedRoute = Route & {
 	affinityKey: string | null;
 };
 
-const PROVIDER_ALIASES: Readonly<Record<string, string>> = { agy: "antigravity" };
+export const PROVIDER_ALIASES: Readonly<Record<string, string>> = { agy: "antigravity" };
 
 // Per-connection upstream lookup: connection-specific model record, then
 // provider-wide (connectionId null), then the provider default. Unknown

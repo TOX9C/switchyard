@@ -8,7 +8,7 @@ import type { AdapterRegistry } from "../providers/adapter.ts";
 import type { Repo } from "../storage/repo.ts";
 import { connectionKey } from "../storage/repo.ts";
 import { codecs } from "../protocols/index.ts";
-import { resolveRoute } from "../pipeline/resolve.ts";
+import { PROVIDER_ALIASES, resolveRoute } from "../pipeline/resolve.ts";
 import { sessionKey } from "../routing/session.ts";
 import { readAppSettings } from "../settings/app.ts";
 import type { AffinityStore } from "../routing/affinity.ts";
@@ -210,6 +210,13 @@ export function registerV1(app: FastifyInstance, deps: ServerDeps): void {
 					);
 					if (served) byId.set(`${p.id}/${m.model}`, p.id);
 				}
+			}
+		}
+		// Alias ids (agy/... for antigravity/...) so clients configured for
+		// OmniRoute's provider names find their models.
+		for (const [alias, target] of Object.entries(PROVIDER_ALIASES)) {
+			for (const [id, owner] of [...byId.entries()]) {
+				if (id.startsWith(`${target}/`)) byId.set(`${alias}/${id.slice(target.length + 1)}`, owner);
 			}
 		}
 		const entries = [...byId.entries()].sort((a, b) =>
