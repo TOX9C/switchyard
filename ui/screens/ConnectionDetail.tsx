@@ -159,16 +159,16 @@ export function ConnectionDetail(props: {
 						</div>
 					)}
 					<KeyPolicyForm policy={c.keyPolicy} onChange={putPolicy} />
-					<CredentialsTable
-						base={base}
-						credentials={props.credentials}
-						statusText={statusText}
-						run={run}
-					/>
 					<ModelsSection
 						providerId={p.id}
 						connectionId={c.id}
 						models={connModels}
+						run={run}
+					/>
+					<CredentialsTable
+						base={base}
+						credentials={props.credentials}
+						statusText={statusText}
 						run={run}
 					/>
 					<div>

@@ -748,3 +748,75 @@ test("new connections use the default key strategy from settings", async (t) => 
 	assert.equal(body.keyPolicy.strategy, "least-used");
 	assert.equal(body.keyPolicy.cooldownMs, DEFAULT_KEY_POLICY.cooldownMs);
 });
+
+async function refreshEnv(t: { after: (fn: () => unknown) => void }, ids: string[]) {
+	const mock = await startMockUpstream();
+	t.after(() => mock.close());
+	const script = (list: string[]) => jsonScript(200, { data: list.map((id) => ({ id })) });
+	mock.setScript("sec", script(ids));
+	const env = await makeHttpEnv({
+		adapters: { forProvider: () => createCompatibleAdapter() },
+		seed: (repo) => {
+			addProvider(repo, { id: "acme", baseUrl: mock.url });
+			const conn = addConnection(repo, { providerId: "acme", id: "main" });
+			addCredential(repo, conn, "k1", "sec");
+		},
+	});
+	t.after(() => env.cleanup());
+	const refresh = (list: string[]) => {
+		mock.setScript("sec", script(list));
+		return postJson(env.base, "/api/providers/acme/connections/main/models/refresh", {});
+	};
+	const enabledMap = async () =>
+		Object.fromEntries(
+			(await getJson<{ model: string; enabled: boolean }[]>(env.base, "/api/providers/acme/models")).map(
+				(m) => [m.model, m.enabled],
+			),
+		);
+	return { env, refresh, enabledMap };
+}
+
+test("bulk hide removes models from /v1/models", async (t) => {
+	const { env, refresh, enabledMap } = await refreshEnv(t, []);
+	await refresh(["m1", "m2", "m3"]);
+
+	const res = await putJson(env.base, "/api/providers/acme/models/enabled", {
+		models: ["m1", "m3"],
+		connectionId: "main",
+		enabled: false,
+	});
+	assert.equal(res.status, 200);
+	assert.deepEqual(await enabledMap(), { m1: false, m2: true, m3: false });
+
+	const listed = await getJson<{ data: { id: string }[] }>(env.base, "/v1/models");
+	assert.deepEqual(listed.data.map((m) => m.id), ["acme/m2"]);
+
+	const unknown = await putJson(env.base, "/api/providers/acme/models/enabled", {
+		models: ["m2", "nope"],
+		connectionId: "main",
+		enabled: false,
+	});
+	assert.equal(unknown.status, 404);
+	assert.equal((await enabledMap()).m2, true, "a 404 changes nothing");
+});
+
+test("refresh keeps hidden models hidden and hides new ones once a set is picked", async (t) => {
+	const { env, refresh, enabledMap } = await refreshEnv(t, []);
+	await refresh(["m1", "m2"]);
+	await putJson(env.base, "/api/providers/acme/models/enabled", {
+		model: "m1",
+		connectionId: "main",
+		enabled: false,
+	});
+
+	const again = await refresh(["m1", "m2", "m3"]);
+	assert.deepEqual(await again.json(), { added: 1, total: 3 });
+	assert.deepEqual(await enabledMap(), { m1: false, m2: true, m3: false });
+});
+
+test("refresh shows new models while nothing is hidden", async (t) => {
+	const { refresh, enabledMap } = await refreshEnv(t, []);
+	await refresh(["m1"]);
+	await refresh(["m1", "m2"]);
+	assert.deepEqual(await enabledMap(), { m1: true, m2: true });
+});

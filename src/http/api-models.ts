@@ -90,23 +90,33 @@ export function registerModelsApi(app: FastifyInstance, deps: ServerDeps): void 
 		if (findProvider(repo, pid) === undefined) return notFoundProvider(reply, pid);
 		const body = request.body;
 		if (!requireJsonBody(reply, body)) return;
-		if (typeof body.model !== "string" || body.model === "") {
-			return sendError(reply, 400, "INVALID_REQUEST", "model must be a non-empty string");
+		const names = Array.isArray(body.models) ? body.models : [body.model];
+		if (names.length === 0 || !names.every((n) => typeof n === "string" && n !== "")) {
+			return sendError(
+				reply,
+				400,
+				"INVALID_REQUEST",
+				"model must be a non-empty string, or models a non-empty array of them",
+			);
 		}
 		const connKey = modelConnKey(repo, reply, pid, body.connectionId);
 		if (connKey === undefined) return;
 		if (typeof body.enabled !== "boolean") {
 			return sendError(reply, 400, "INVALID_REQUEST", "enabled must be a boolean");
 		}
-		const row = repo
-			.listModels(pid)
-			.find((m) => m.model === body.model && m.connectionId === connKey);
-		if (row === undefined) {
-			return sendError(reply, 404, "MODEL_NOT_FOUND", `Unknown model "${body.model}"`);
+		const rows = new Map(
+			repo
+				.listModels(pid)
+				.filter((m) => m.connectionId === connKey)
+				.map((m) => [m.model, m]),
+		);
+		const missing = names.find((n) => !rows.has(n as string));
+		if (missing !== undefined) {
+			return sendError(reply, 404, "MODEL_NOT_FOUND", `Unknown model "${missing}"`);
 		}
-		const next = { ...row, enabled: body.enabled };
-		repo.upsertModel(next);
-		return next;
+		const updated = names.map((n) => ({ ...rows.get(n as string)!, enabled: body.enabled as boolean }));
+		for (const row of updated) repo.upsertModel(row);
+		return Array.isArray(body.models) ? updated : updated[0];
 	});
 
 	app.post(

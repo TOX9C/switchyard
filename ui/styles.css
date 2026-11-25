@@ -443,7 +443,8 @@ strong {
 /* One orchestrated entrance per screen: blocks rise in, staggered. */
 .content > * > *,
 .content > .ov > * > * {
-	animation: rise 520ms var(--ease) both;
+	/* backwards, not both: a held transform would trap fixed panels inside. */
+	animation: rise 520ms var(--ease) backwards;
 }
 
 .content > * > *:nth-child(2) { animation-delay: 50ms; }
@@ -2808,4 +2809,108 @@ table.tbl th.num {
 		font-size: 12.5px;
 		flex-shrink: 0;
 	}
+}
+
+/* ---------- model picker ---------- */
+
+.switch-sm {
+	width: 32px;
+	height: 19px;
+}
+
+.switch-sm .switch-knob {
+	top: 3px;
+	left: 3px;
+	width: 13px;
+	height: 13px;
+}
+
+.switch-sm.switch-on .switch-knob {
+	left: 16px;
+}
+
+.mp-count {
+	color: var(--muted);
+	font-size: 13px;
+	margin-top: 4px;
+}
+
+.mp-count .num:first-child {
+	color: var(--fg);
+	font-weight: 600;
+}
+
+.mp-tools {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+	margin-top: 14px;
+	flex-wrap: wrap;
+}
+
+.mp-tools input {
+	min-width: 180px;
+}
+
+.mp-bulk {
+	display: flex;
+	gap: 16px;
+	margin: 10px 2px 8px;
+	font-size: 13px;
+}
+
+.mp-list {
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--card-fill);
+	box-shadow: var(--card-edge);
+	max-height: 420px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+.mp-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 9px 12px 9px 14px;
+	border-top: 1px solid var(--line);
+	cursor: pointer;
+	transition: background 120ms var(--ease);
+}
+
+.mp-row:first-child {
+	border-top: none;
+}
+
+.mp-row:hover {
+	background: var(--hover);
+}
+
+.mp-id {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 13px;
+	color: var(--fg);
+	transition: color 120ms var(--ease);
+}
+
+.mp-vendor {
+	color: var(--faint);
+}
+
+.mp-row.off .mp-id {
+	color: var(--faint);
+}
+
+.mp-none {
+	padding: 18px 14px;
+	font-size: 13px;
+}
+
+.mb-0 {
+	margin-bottom: 0;
 }

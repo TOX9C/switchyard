@@ -1,6 +1,6 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { apiSend } from "../api.ts";
-import { ErrorNote } from "../components.tsx";
+import { ErrorNote, Toggle } from "../components.tsx";
 import { formatDuration, formatTime } from "../format.ts";
 import type { ProviderModel } from "../types.ts";
 import type { RunFn } from "./CredentialsTable.tsx";
@@ -18,6 +18,10 @@ type TestResult = {
 	error: { code: string; message: string } | null;
 };
 
+type Filter = "all" | "shown" | "hidden";
+
+// Which models this connection exposes on /v1. Hidden models are not
+// listed and requests for them are rejected.
 export function ModelsSection(props: {
 	providerId: string;
 	connectionId: string;
@@ -26,7 +30,50 @@ export function ModelsSection(props: {
 }) {
 	const { providerId, connectionId, models, run } = props;
 	const [model, setModel] = useState("");
+	const [query, setQuery] = useState("");
+	const [filter, setFilter] = useState<Filter>("all");
 	const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
+	const [pending, setPending] = useState<Map<string, boolean>>(new Map());
+
+	useEffect(() => setPending(new Map()), [models]);
+
+	const rowKey = (m: ProviderModel) => `${m.connectionId ?? ""}|${m.model}`;
+	const isOn = (m: ProviderModel) => pending.get(rowKey(m)) ?? m.enabled;
+	const shownCount = models.filter(isOn).length;
+	const q = query.trim().toLowerCase();
+	const visible = models.filter(
+		(m) =>
+			(q === "" || m.model.toLowerCase().includes(q)) &&
+			(filter === "all" || (filter === "shown") === isOn(m)),
+	);
+
+	const setMany = (rows: ProviderModel[], enabled: boolean) => {
+		const changed = rows.filter((m) => isOn(m) !== enabled);
+		if (changed.length === 0) return;
+		setPending((prev) => {
+			const next = new Map(prev);
+			for (const m of changed) next.set(rowKey(m), enabled);
+			return next;
+		});
+		const own = changed.filter((m) => m.connectionId !== null);
+		const shared = changed.filter((m) => m.connectionId === null);
+		return run(async () => {
+			if (own.length > 0) {
+				await apiSend("PUT", `/api/providers/${providerId}/models/enabled`, {
+					models: own.map((m) => m.model),
+					connectionId,
+					enabled,
+				});
+			}
+			for (const m of shared) {
+				await apiSend("PUT", `/api/providers/${providerId}/models/enabled`, {
+					model: m.model,
+					connectionId: null,
+					enabled,
+				});
+			}
+		});
+	};
 
 	const addModel = () =>
 		run(async () => {
@@ -37,56 +84,86 @@ export function ModelsSection(props: {
 			setModel("");
 		});
 
-	const toggleModel = (m: ProviderModel) =>
-		run(() =>
-			apiSend("PUT", `/api/providers/${providerId}/models/enabled`, {
-				model: m.model,
-				connectionId: m.connectionId,
-				enabled: !m.enabled,
-			}),
-		);
-
 	const refresh = () =>
 		run(async () => {
+			const curated = models.some((m) => !m.enabled);
 			const r = await apiSend<{ added: number; total: number }>(
 				"POST",
 				`/api/providers/${providerId}/connections/${connectionId}/models/refresh`,
 			);
-			setRefreshMsg(`Added ${r.added}, ${r.total} total.`);
+			setRefreshMsg(
+				r.added === 0
+					? `No new models. ${r.total} upstream.`
+					: `${r.added} new ${r.added === 1 ? "model" : "models"}${curated ? ", hidden until you turn them on" : ""}.`,
+			);
 		});
 
+	const scope = q === "" && filter === "all" ? "all" : `${visible.length}`;
+
 	return (
-		<div>
+		<div class="mp">
 			<div class="section-head">
-				<h2>Models</h2>
+				<div>
+					<h2 class="mt-0 mb-0">Models</h2>
+					<div class="mp-count">
+						<span class="num">{shownCount}</span> of <span class="num">{models.length}</span> exposed on the API
+					</div>
+				</div>
 				<button onClick={refresh}>Refresh models</button>
 			</div>
 			{refreshMsg !== null && <div class="note">{refreshMsg}</div>}
 			{models.length === 0 ? (
-				<div class="empty">No models.</div>
+				<div class="empty">No models. Refresh, or add one by id below.</div>
 			) : (
-				<table class="tbl">
-					<tbody>
-						{models.map((m) => (
-							<tr key={m.model + (m.connectionId ?? "")}>
-								<td data-label="Model" class="mono-inline">
-									{m.model}
-									{m.source === "manual" && <span class="badge"> manual</span>}
-									{m.upstreamProtocol !== null && (
-										<span class="muted"> → {m.upstreamProtocol}</span>
-									)}
-								</td>
-								<td data-label="Enabled">
-									<input
-										type="checkbox"
-										checked={m.enabled}
-										onChange={() => toggleModel(m)}
-									/>
-								</td>
-							</tr>
-						))}
-					</tbody>
-				</table>
+				<>
+					<div class="mp-tools">
+						<input
+							class="grow"
+							type="search"
+							placeholder={`Search ${models.length} models`}
+							value={query}
+							onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+						/>
+						<div class="seg">
+							{(["all", "shown", "hidden"] as Filter[]).map((f) => (
+								<button key={f} class={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
+									{f === "all" ? "All" : f === "shown" ? "Exposed" : "Hidden"}
+								</button>
+							))}
+						</div>
+					</div>
+					<div class="mp-bulk">
+						<button class="text-btn" disabled={visible.every(isOn)} onClick={() => setMany(visible, true)}>
+							Expose {scope}
+						</button>
+						<button class="text-btn" disabled={!visible.some(isOn)} onClick={() => setMany(visible, false)}>
+							Hide {scope}
+						</button>
+					</div>
+					<div class="mp-list">
+						{visible.length === 0 ? (
+							<div class="mp-none muted">No models match.</div>
+						) : (
+							visible.map((m) => {
+								const on = isOn(m);
+								const slash = m.model.lastIndexOf("/");
+								return (
+									<div key={rowKey(m)} class={`mp-row${on ? "" : " off"}`} onClick={() => setMany([m], !on)}>
+										<span class="mp-id mono-inline" title={m.model}>
+											{slash > 0 && <span class="mp-vendor">{m.model.slice(0, slash + 1)}</span>}
+											{m.model.slice(slash + 1)}
+										</span>
+										{m.source === "manual" && <span class="badge">manual</span>}
+										{m.upstreamProtocol !== null && <span class="muted fs-12">→ {m.upstreamProtocol}</span>}
+										<span onClick={(e) => e.stopPropagation()}>
+											<Toggle small on={on} label={`Expose ${m.model}`} onChange={(v) => setMany([m], v)} />
+										</span>
+									</div>
+								);
+							})
+						)}
+					</div>
+				</>
 			)}
 			<div class="row mt-8">
 				<input

@@ -156,3 +156,18 @@ export function Chevron(props: { open: boolean }) {
 		</svg>
 	);
 }
+
+export function Toggle(props: { on: boolean; label: string; small?: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+	return (
+		<button
+			class={`switch${props.on ? " switch-on" : ""}${props.small ? " switch-sm" : ""}`}
+			role="switch"
+			aria-checked={props.on}
+			aria-label={props.label}
+			disabled={props.disabled}
+			onClick={() => props.onChange(!props.on)}
+		>
+			<span class="switch-knob" />
+		</button>
+	);
+}

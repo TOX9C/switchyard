@@ -60,15 +60,15 @@ export function storeModelList(
 	ids: readonly string[],
 ): { added: number; total: number } {
 	const unique = [...new Set(ids)];
-	const existing = new Set(
-		repo
-			.listModels(providerId)
-			.filter((m) => m.connectionId === connKey)
-			.map((m) => m.model),
-	);
+	const own = repo.listModels(providerId).filter((m) => m.connectionId === connKey);
+	const existing = new Set(own.map((m) => m.model));
+	// Rows already stored keep their choices. Once the user has hidden any
+	// model here, new ones arrive hidden too, so the picked set stays put.
+	const exposeNew = own.every((m) => m.enabled);
 	let added = 0;
 	for (const id of unique) {
-		if (!existing.has(id)) added++;
+		if (existing.has(id)) continue;
+		added++;
 		repo.upsertModel({
 			providerId,
 			connectionId: connKey,
@@ -76,7 +76,7 @@ export function storeModelList(
 			upstreamProtocol: null,
 			upstreamBaseUrl: null,
 			source: "upstream",
-			enabled: true,
+			enabled: exposeNew,
 		} satisfies ProviderModel);
 	}
 	return { added, total: unique.length };

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { apiGet, apiSend } from "../api.ts";
-import { Chip, ErrorNote } from "../components.tsx";
+import { Chip, ErrorNote, Toggle } from "../components.tsx";
 import { readDisplay, shownLabel, useDisplay, writeDisplay } from "../display.ts";
 import type { AppSettings, KeyStrategy, Notification } from "../types.ts";
 import { Proxy } from "./Proxy.tsx";
@@ -13,21 +13,6 @@ const STRATEGIES: [KeyStrategy, string][] = [
 	["round-robin", "Round robin"],
 	["random", "Random"],
 ];
-
-function Toggle(props: { on: boolean; label: string; onChange: (v: boolean) => void; disabled?: boolean }) {
-	return (
-		<button
-			class={`switch${props.on ? " switch-on" : ""}`}
-			role="switch"
-			aria-checked={props.on}
-			aria-label={props.label}
-			disabled={props.disabled}
-			onClick={() => props.onChange(!props.on)}
-		>
-			<span class="switch-knob" />
-		</button>
-	);
-}
 
 function Setting(props: { title: string; hint: string; children: preact.ComponentChildren }) {
 	return (
