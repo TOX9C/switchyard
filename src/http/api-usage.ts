@@ -47,4 +47,14 @@ export function registerUsageApi(app: FastifyInstance, deps: ServerDeps): void {
 		if (by !== undefined) out.rows = deps.repo.usageBreakdown(by, range);
 		return out;
 	});
+
+	// Requests per local hour for one day (default today), for the traffic chart.
+	app.get("/api/usage/hourly", async (request, reply) => {
+		const q = isRecord(request.query) ? request.query : {};
+		const day = q.day === undefined ? localDay(deps.now(), deps.tz) : q.day;
+		if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+			return sendError(reply, 400, "INVALID_REQUEST", "day must be YYYY-MM-DD");
+		}
+		return { day, hours: deps.repo.hourlyUsage(day) };
+	});
 }

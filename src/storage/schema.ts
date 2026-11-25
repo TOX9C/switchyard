@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const TABLES = `
 CREATE TABLE IF NOT EXISTS providers(
@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS daily_usage(
 	reasoning_tokens INTEGER NOT NULL DEFAULT 0,
 	unknown_token_requests INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY(day, provider_id, connection_id, model, client_protocol)
+);
+
+CREATE TABLE IF NOT EXISTS hourly_usage(
+	day TEXT NOT NULL,
+	hour INTEGER NOT NULL,
+	requests INTEGER NOT NULL DEFAULT 0,
+	errors INTEGER NOT NULL DEFAULT 0,
+	input_tokens INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY(day, hour)
 );
 
 CREATE TABLE IF NOT EXISTS import_id_map(

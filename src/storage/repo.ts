@@ -5,6 +5,7 @@ import {
 	type Credential,
 	type ProviderDefinition,
 	type ProviderModel,
+	type HourlyUsage,
 	type UsageDelta,
 } from "../domain/types.ts";
 import {
@@ -71,6 +72,7 @@ export interface Repo {
 	readSealedSetting(key: string): string | null;
 	deleteSetting(key: string): void;
 	addUsage(d: UsageDelta, requestFailed: boolean): void;
+	hourlyUsage(day: string): HourlyUsage[];
 	usageTotals(range: { fromDay: string; toDay: string } | "all"): UsageTotals;
 	usageBreakdown(
 		by: "provider" | "model" | "connection" | "clientProtocol",
@@ -273,8 +275,17 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 		deleteSetting(key) {
 			db.prepare("DELETE FROM settings WHERE key = ?").run(key);
 		},
-		addUsage(d, _requestFailed) {
-			void _requestFailed;
+		addUsage(d, requestFailed) {
+			if (d.hour !== undefined && Number.isInteger(d.hour) && d.hour >= 0 && d.hour < 24) {
+				db.prepare(
+					`INSERT INTO hourly_usage(day, hour, requests, errors, input_tokens, output_tokens)
+					 VALUES(?, ?, 1, ?, ?, ?)
+					 ON CONFLICT(day, hour) DO UPDATE SET
+					 requests=requests+1, errors=errors+excluded.errors,
+					 input_tokens=input_tokens+excluded.input_tokens,
+					 output_tokens=output_tokens+excluded.output_tokens`,
+				).run(d.day, d.hour, requestFailed ? 1 : 0, d.inputTokens ?? 0, d.outputTokens ?? 0);
+			}
 			const unknown = d.inputTokens === null || d.outputTokens === null ? 1 : 0;
 			db.prepare(
 				`INSERT INTO daily_usage(day, provider_id, connection_id, provider_label, connection_label,
@@ -303,6 +314,33 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 				d.reasoningTokens ?? 0,
 				unknown,
 			);
+		},
+		hourlyUsage(day) {
+			const rows = db
+				.prepare(
+					"SELECT hour, requests, errors, input_tokens, output_tokens FROM hourly_usage WHERE day = ?",
+				)
+				.all(day) as Array<Record<string, number>>;
+			const out: HourlyUsage[] = Array.from({ length: 24 }, (_, hour) => ({
+				hour,
+				requests: 0,
+				errors: 0,
+				inputTokens: 0,
+				outputTokens: 0,
+			}));
+			for (const r of rows) {
+				const h = Number(r.hour);
+				if (h >= 0 && h < 24) {
+					out[h] = {
+						hour: h,
+						requests: Number(r.requests),
+						errors: Number(r.errors),
+						inputTokens: Number(r.input_tokens),
+						outputTokens: Number(r.output_tokens),
+					};
+				}
+			}
+			return out;
 		},
 		usageTotals(range) {
 			const { where, params } = rangeClause(range);

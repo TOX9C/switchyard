@@ -140,3 +140,25 @@ test("usage rejects invalid params", async (t) => {
 		assert.equal(typeof body.error.code, "string");
 	}
 });
+
+test("hourly usage defaults to today and rejects a bad day", async (t) => {
+	const env = await makeHttpEnv({
+		now: () => NOW,
+		tz: "Asia/Baghdad",
+		seed: (repo) => {
+			repo.addUsage({ ...delta("2026-11-24"), hour: 15 }, false);
+			repo.addUsage({ ...delta("2026-11-24"), hour: 15 }, true);
+			repo.addUsage({ ...delta("2026-11-23"), hour: 3 }, false);
+		},
+	});
+	t.after(() => env.cleanup());
+	const res = await fetch(`${env.base}/api/usage/hourly`);
+	assert.equal(res.status, 200);
+	const body = (await res.json()) as { day: string; hours: Array<{ hour: number; requests: number; errors: number }> };
+	assert.equal(body.day, "2026-11-24");
+	assert.equal(body.hours.length, 24);
+	assert.deepEqual([body.hours[15]?.requests, body.hours[15]?.errors], [2, 1]);
+	const other = (await (await fetch(`${env.base}/api/usage/hourly?day=2026-11-23`)).json()) as { hours: Array<{ requests: number }> };
+	assert.equal(other.hours[3]?.requests, 1);
+	assert.equal((await fetch(`${env.base}/api/usage/hourly?day=nope`)).status, 400);
+});

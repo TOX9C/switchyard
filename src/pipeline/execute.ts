@@ -19,7 +19,7 @@ import {
 	reasoningScope,
 	type ReasoningReplayContext,
 } from "../reasoning/replay.ts";
-import { localDay } from "../usage/day.ts";
+import { localDay, localHour } from "../usage/day.ts";
 import { computeTps } from "../usage/tps.ts";
 import { connectionKey, credentialKey, type Repo } from "../storage/repo.ts";
 import type { AdapterRegistry, PreparedRequest } from "../providers/adapter.ts";
@@ -222,6 +222,7 @@ export async function executeRequest(
 		usageWritten = true;
 		const delta: UsageDelta = {
 			day: localDay(deps.now(), deps.tz),
+			hour: localHour(deps.now(), deps.tz),
 			providerId: route.providerId,
 			connectionId: pm.conn.id,
 			providerLabel: route.provider.name,

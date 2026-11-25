@@ -68,6 +68,9 @@ export type RequestAttempt = {
 
 export type UsageDelta = {
 	day: string;
+	// Local hour of day (0..23); when present the request also counts in
+	// hourly_usage for the traffic chart.
+	hour?: number;
 	providerId: string;
 	connectionId: string;
 	providerLabel: string;
@@ -119,4 +122,12 @@ export type RequestLog = {
 export type ProxyConfig = {
 	url: string;
 	credentialRef: string | null;
+};
+
+export type HourlyUsage = {
+	hour: number;
+	requests: number;
+	errors: number;
+	inputTokens: number;
+	outputTokens: number;
 };

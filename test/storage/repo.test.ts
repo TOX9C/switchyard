@@ -76,7 +76,7 @@ test("openDb is idempotent", () => {
 		try {
 			const row = second.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
 			assert.ok(row !== undefined);
-			assert.equal(Number(row.value), 1);
+			assert.equal(Number(row.value), 2);
 		} finally {
 			second.close();
 		}
@@ -283,6 +283,26 @@ test("sealed settings never store plaintext", () => {
 
 		env.repo.deleteSetting("proxy.cred.global");
 		assert.equal(env.repo.readSealedSetting("proxy.cred.global"), null);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("hourly usage counts requests, errors, and tokens per local hour", () => {
+	const env = makeEnv();
+	try {
+		env.repo.addUsage({ ...usageDelta({ inputTokens: 10, outputTokens: 5 }), hour: 9 }, false);
+		env.repo.addUsage({ ...usageDelta({ inputTokens: null, outputTokens: null }), hour: 9 }, true);
+		env.repo.addUsage({ ...usageDelta({ inputTokens: 1, outputTokens: 1 }), hour: 14 }, false);
+		// A delta without an hour still counts daily usage but no hourly row.
+		env.repo.addUsage(usageDelta({ inputTokens: 1, outputTokens: 1 }), false);
+		const day = usageDelta({}).day;
+		const hours = env.repo.hourlyUsage(day);
+		assert.equal(hours.length, 24);
+		assert.deepEqual(hours[9], { hour: 9, requests: 2, errors: 1, inputTokens: 10, outputTokens: 5 });
+		assert.deepEqual(hours[14], { hour: 14, requests: 1, errors: 0, inputTokens: 1, outputTokens: 1 });
+		assert.equal(hours[0]?.requests, 0);
+		assert.equal(env.repo.usageTotals("all").requests, 4);
 	} finally {
 		env.cleanup();
 	}
