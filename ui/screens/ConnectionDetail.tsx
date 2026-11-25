@@ -136,8 +136,8 @@ export function ConnectionDetail(props: {
 					<div class="panel" role="dialog" aria-label={`${p.name} ${c.label}`}>
 						<div class="panel-head">
 							<div>
-								<div class="eyebrow">{p.name}</div>
 								<div class="panel-title">{shownLabel(c.label, prefs)}</div>
+								<div class="muted fs-12">{p.name}</div>
 							</div>
 							<button class="ghost sm" onClick={() => setOpen(false)}>
 								Close

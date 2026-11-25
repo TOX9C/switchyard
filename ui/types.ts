@@ -177,3 +177,20 @@ export type AppSettings = {
 	autoDisableAccounts: boolean;
 	startupChecks: boolean;
 };
+
+export type UsageStats = {
+	requests: number;
+	inputTokens: number;
+	outputTokens: number;
+	cachedInputTokens: number;
+	reasoningTokens: number;
+	unknownTokenRequests: number;
+	avgLatencyMs: number | null;
+	avgTtftMs: number | null;
+	tps: number | null;
+};
+
+export type UsageAccountNode = { connectionId: string; label: string; stats: UsageStats };
+export type UsageModelNode = { model: string; stats: UsageStats; accounts: UsageAccountNode[] };
+export type UsageProviderNode = { id: string; label: string; stats: UsageStats; models: UsageModelNode[] };
+export type UsageTree = { total: UsageStats; providers: UsageProviderNode[] };

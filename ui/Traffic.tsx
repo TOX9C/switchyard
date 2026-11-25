@@ -2,16 +2,21 @@ import type { HourlyUsage } from "./types.ts";
 
 // Requests per hour for one day. Errors stack in red on top of successes;
 // the current hour is brighter. Each bar carries a native tooltip.
-export function TrafficChart(props: { hours: HourlyUsage[]; currentHour: number }) {
-	const W = 480;
-	const H = 120;
+export function TrafficChart(props: { hours: HourlyUsage[]; currentHour: number; stretch?: boolean }) {
+	const W = 960;
+	const H = 150;
 	const pad = { top: 6, bottom: 18 };
 	const max = Math.max(1, ...props.hours.map((h) => h.requests));
 	const slot = W / 24;
 	const bw = Math.max(2, slot - 4);
 	const plot = H - pad.top - pad.bottom;
 	return (
-		<svg class="traffic" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Requests per hour today">
+		<svg class={`traffic${props.stretch ? " traffic-stretch" : ""}`} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio={props.stretch ? "none" : undefined} role="img" aria-label="Requests per hour today">
+			<defs>
+				<pattern id="tf-hair" width="3" height="4" patternUnits="userSpaceOnUse">
+					<rect width="1" height="4" class="tf-hair-line" />
+				</pattern>
+			</defs>
 			<line x1="0" x2={W} y1={H - pad.bottom + 0.5} y2={H - pad.bottom + 0.5} class="traffic-axis" />
 			{props.hours.map((h) => {
 				const total = (h.requests / max) * plot;
@@ -23,7 +28,7 @@ export function TrafficChart(props: { hours: HourlyUsage[]; currentHour: number 
 					<g key={h.hour}>
 						<title>{`${String(h.hour).padStart(2, "0")}:00 · ${h.requests} requests${h.errors > 0 ? ` · ${h.errors} errors` : ""}`}</title>
 						<rect x={x} y={pad.top} width={bw} height={plot} class="traffic-hit" />
-						{total > 0 && <rect x={x} y={y} width={bw} height={Math.max(1, total - err)} class={cls} />}
+						{total > 0 && <rect x={x} y={y} width={bw} height={Math.max(1, total - err)} class={cls} fill="url(#tf-hair)" />}
 						{err > 0 && <rect x={x} y={H - pad.bottom - err} width={bw} height={err} class="traffic-err" />}
 					</g>
 				);

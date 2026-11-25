@@ -111,7 +111,7 @@ export function Quotas() {
 					{(
 						[
 							["all", "All", rows.length],
-							["low", "Low", counts.low],
+							["low", "Attention", counts.low],
 							["off", "Off", counts.off],
 						] as const
 					).map(([v, l, n]) => (

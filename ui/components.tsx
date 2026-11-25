@@ -90,10 +90,6 @@ export function Bar(props: { fraction: number; size?: 2 | 4 }) {
 	);
 }
 
-export function Eyebrow(props: { children: ComponentChildren }) {
-	return <div class="eyebrow">{props.children}</div>;
-}
-
 // Signature element: a hexagon outline in a soft white glow. `level` (0..1)
 // sets the glow's brightness, so fewer ready accounts means a dimmer glow.
 export function Beacon(props: { level: number }) {

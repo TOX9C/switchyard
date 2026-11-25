@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-25T05:10:00Z",
+  "title": "Design System: OmniRoute Direct",
+  "extensions": {
+    "colorMeta": {
+      "void": { "role": "neutral", "displayName": "Void", "canonical": "#000000", "tonalRamp": ["#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000"] },
+      "lumin": { "role": "primary", "displayName": "Lumin", "canonical": "#ffffff", "tonalRamp": ["rgba(255,255,255,0.06)", "rgba(255,255,255,0.24)", "rgba(255,255,255,0.40)", "rgba(255,255,255,0.55)", "rgba(255,255,255,0.64)", "rgba(255,255,255,0.80)", "rgba(255,255,255,0.90)", "#ffffff"] }
+    },
+    "shadows": [],
+    "motion": {
+      "ease": "cubic-bezier(0.16, 1, 0.3, 1)",
+      "durations": { "control": "120ms", "chevron": "140ms", "panel": "160ms" },
+      "reducedMotion": "all animation and transition disabled"
+    },
+    "breakpoints": { "stackSideColumn": "1080px", "speedSecondLine": "720px", "phone": "640px" },
+    "textures": {
+      "bars": "repeating-linear-gradient(90deg, #fff 0 1px, transparent 1px 3px)",
+      "barsFaint": "repeating-linear-gradient(90deg, rgba(255,255,255,0.4) 0 1px, transparent 1px 4px)",
+      "hatch": "repeating-linear-gradient(135deg, #fff 0 1px, transparent 1px 4px)"
+    },
+    "components": {
+      "button": "<button style=\"font:11px/1.5 ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase;color:#fff;background:#000;border:1px solid rgba(255,255,255,.55);padding:7px 12px\">Expand all</button>",
+      "chip-bad": "<span style=\"display:inline-flex;align-items:center;height:20px;padding:0 7px;font:11px ui-monospace,monospace;background:#fff;color:#000\">turned off</span>",
+      "share-bar": "<span style=\"display:block;width:160px;height:12px;background:repeating-linear-gradient(90deg,rgba(255,255,255,.4) 0 1px,transparent 1px 4px)\"><span style=\"display:block;width:62%;height:100%;background:repeating-linear-gradient(90deg,#fff 0 1px,transparent 1px 3px)\"></span></span>"
+    },
+    "narrative": {
+      "northStar": "The Instrument Readout",
+      "overview": "Traffic through the router is a measured signal; every screen reads like a bench instrument in pure black and white, with state carried by inversion and hatching instead of hue.",
+      "keyCharacteristics": ["Pure #000/#FFF", "Departure Mono for readings, system mono for data", "Hairline modules, zero radius, no shadows", "Bar fields encode amounts", "Inversion = broken or active; hatching = low"],
+      "rules": ["The No-Hue Rule", "The Inversion Means Attention Rule", "The Tabular Rule"]
+    }
+  }
+}

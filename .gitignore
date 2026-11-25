@@ -4,3 +4,9 @@ dist/
 *.sqlite-*
 secret.key
 .env
+
+# impeccable working files (screenshots, references, decision page)
+.impeccable/review/
+.impeccable/refs/
+.impeccable/mocks/
+.impeccable/direction-round.json
