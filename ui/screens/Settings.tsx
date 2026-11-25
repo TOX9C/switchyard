@@ -155,7 +155,7 @@ export function Settings() {
 						</Setting>
 						<Setting
 							title="Quota history"
-							hint="How often Direct reads every account's quota in the background so Quota Management can draw history and burn rate. 0 turns it off; quotas then refresh only when you open the screen."
+							hint="How often Switchyard reads every account's quota in the background so Quota Management can draw history and burn rate. 0 turns it off; quotas then refresh only when you open the screen."
 						>
 							<span class="row">
 								<input
@@ -201,7 +201,7 @@ export function Settings() {
 						>
 							<Toggle label="Turn off broken accounts" on={s.autoDisableAccounts} onChange={(v) => void save({ autoDisableAccounts: v }, "Account health")} />
 						</Setting>
-						<Setting title="Check accounts at startup" hint="Renew every sign-in and refresh model lists when Direct starts.">
+						<Setting title="Check accounts at startup" hint="Renew every sign-in and refresh model lists when Switchyard starts.">
 							<Toggle label="Check accounts at startup" on={s.startupChecks} onChange={(v) => void save({ startupChecks: v }, "Startup checks")} />
 						</Setting>
 					</>

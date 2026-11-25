@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { apiGet, apiSend } from "../api.ts";
-import { Chevron, Chip, ErrorNote, ExternalIcon, WarnIcon } from "../components.tsx";
-import { ProviderMark } from "../icons.tsx";
+import { Chevron, ErrorNote, ExternalIcon, WarnIcon } from "../components.tsx";
+import { ProviderTile } from "../icons.tsx";
 import type {
 	CredentialView,
 	OAuthBegin,
@@ -91,7 +91,18 @@ export function Providers() {
 	return (
 		<div>
 			<div class="page-head">
-				<h1>Providers</h1>
+				<div>
+					<h1>Providers</h1>
+					{providers !== null && (
+						<div class="page-sub">
+							{providers.length} providers · {providers.reduce((n, p) => n + p.connections.length, 0)} accounts
+							{(() => {
+								const need = providers.reduce((n, p) => n + attentionCount(p), 0);
+								return need > 0 ? <span class="tone-bad"> · {need} need attention</span> : null;
+							})()}
+						</div>
+					)}
+				</div>
 				<button class="ghost" onClick={() => setShowAdd((v) => !v)}>
 					{showAdd ? "Close" : "Add compatible provider"}
 				</button>
@@ -110,26 +121,45 @@ export function Providers() {
 					return (
 						<div key={p.id} class={`prov${isOpen ? " prov-open" : ""}`}>
 							<button class="prov-row" onClick={() => toggle(p.id)} aria-expanded={isOpen}>
-								<Chevron open={isOpen} />
-								<ProviderMark id={p.id} size={16} />
-								<span class="prov-name">{p.name}</span>
-								<span class="chips">
-									<Chip>{OAUTH_PROVIDERS.has(p.id) ? "sign-in" : p.builtin === false ? "compatible" : "API key"}</Chip>
-									{p.connections.length === 0 ? (
-										<Chip>not set up</Chip>
-									) : (
-										<>
-											<Chip tone="ok">
-												{p.connections.length - att} ready
-											</Chip>
-											{att > 0 && <Chip tone="bad">{att} need attention</Chip>}
-										</>
-									)}
-								</span>
-								<span class="prov-meta muted fs-12">
-									{p.connections.length > 1 ? `${p.connections.length} accounts` : ""}
-								</span>
-							</button>
+									<ProviderTile id={p.id} size={38} />
+									<span class="prov-id">
+										<span class="prov-name">{p.name}</span>
+										<span class="prov-kind">
+											{OAUTH_PROVIDERS.has(p.id) ? "Sign-in accounts" : p.builtin === false ? "Compatible endpoint" : "API keys"}
+											{att > 0 && <span class="tone-bad"> · {att} {att === 1 ? "needs" : "need"} attention</span>}
+										</span>
+									</span>
+									<span class="prov-stats">
+										<span class="prov-stat">
+											<span class="prov-stat-label">Accounts</span>
+											{p.connections.length === 0 ? (
+												<span class="prov-stat-value muted">Not set up</span>
+											) : (
+												<span class="prov-stat-value">
+													<span class="health" aria-hidden="true">
+														{p.connections.map((c) => (
+															<i key={c.id} class={c.enabledCredentialCount === 0 || c.disabled !== null ? "bad" : "ok"} />
+														))}
+													</span>
+													<span class="num">
+														{p.connections.length - att}/{p.connections.length}
+													</span>
+												</span>
+											)}
+										</span>
+										<span class="prov-stat">
+											<span class="prov-stat-label">Credentials</span>
+											<span class="prov-stat-value num">
+												{p.connections.reduce((n, c) => n + c.enabledCredentialCount, 0)}
+											</span>
+										</span>
+										<span class="prov-stat">
+											<span class="prov-stat-label">Models</span>
+											<span class="prov-stat-value num">{models[p.id]?.length ?? "–"}</span>
+										</span>
+									</span>
+									<Chevron open={isOpen} />
+								</button>
 							{isOpen && (
 								<div class="prov-body">
 									{OAUTH_PROVIDERS.has(p.id) && (

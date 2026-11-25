@@ -28,8 +28,10 @@ function areaOf(line: string, points: ReadonlyArray<[number, number]>, x: (t: nu
 	return `${line}L${last.toFixed(1)},${H}L${first.toFixed(1)},${H}Z`;
 }
 
-export function PoolChart(props: { pool: PoolView; from: number; to: number; now: number; mode: Mode; color: string }) {
+// `scale` turns pool units (100 per account) into a share of the pool.
+export function PoolChart(props: { pool: PoolView; from: number; to: number; now: number; mode: Mode; color: string; scale?: number }) {
 	const { pool, from, to, now, mode, color } = props;
+	const scale = props.scale ?? 1;
 	const ref = useRef<HTMLDivElement>(null);
 	const [hover, setHover] = useState<{ x: number; t: number } | null>(null);
 
@@ -42,7 +44,10 @@ export function PoolChart(props: { pool: PoolView; from: number; to: number; now
 	const x = (t: number) => ((t - from) / (to - from)) * W;
 	const y = (v: number) => H - (Math.min(v, yMax) / yMax) * (H - 8);
 	const unit = mode === "remaining" ? "%" : "%/h";
-	const fmt = (v: number) => `${Math.round(v)}${unit}`;
+	const fmt = (v: number) => {
+		const x = v * scale;
+		return `${x >= 10 || x === 0 ? Math.round(x) : x.toFixed(1)}${unit}`;
+	};
 
 	const recLine = pathOf(rec, x, y, mode === "remaining");
 	const projLine = pathOf(proj, x, y, false);
@@ -109,6 +114,7 @@ export function PoolChart(props: { pool: PoolView; from: number; to: number; now
 								left: `${nowX}%`,
 								top: `${(y(mode === "remaining" ? pool.remaining : (rec.at(-1)?.[1] ?? 0)) / H) * 100}%`,
 								background: color,
+								color,
 							}}
 						/>
 					</>
@@ -120,7 +126,7 @@ export function PoolChart(props: { pool: PoolView; from: number; to: number; now
 							const after = valueAt(r.at + 1, now, recorded, projected)?.value ?? pool.capacity;
 							return (
 								<span key={r.at} class="reset-label" style={{ left: `${(x(r.at) / W) * 100}%`, top: `${(y(after) / H) * 100}%` }}>
-									+{Math.round(r.add)}%
+									+{fmt(r.add)}
 								</span>
 							);
 						})}
@@ -134,7 +140,7 @@ export function PoolChart(props: { pool: PoolView; from: number; to: number; now
 				)}
 				{hover !== null && hv !== null && (
 					<>
-						<span class="pt-dot" style={{ left: `${hover.x}%`, top: `${(y(hv.value) / H) * 100}%`, background: color }} />
+						<span class="pt-dot" style={{ left: `${hover.x}%`, top: `${(y(hv.value) / H) * 100}%`, background: color, color }} />
 						<span class={`tip${hover.x > 70 ? " tip-left" : ""}`} style={{ left: `${hover.x}%` }}>
 							{formatWhen(hover.t)} · {fmt(hv.value)}
 							{mode === "remaining" ? " left" : ""} · {hv.projected ? "projected" : "recorded"}

@@ -73,6 +73,13 @@ function PoolCard(props: {
 	const firstEmpty = pool.firstEmpty;
 	const firstAccount = firstEmpty === null ? undefined : pool.accounts.find((a) => a.connectionKey === firstEmpty.connectionKey);
 	const masked = prefs.maskEmails;
+	// Pools add up one 100% per account; show everything as a share of the pool.
+	const share = (v: number) => (v / Math.max(1, pool.capacity)) * 100;
+	const pct = (v: number) => {
+		const x = share(v);
+		return x >= 10 || x === 0 ? `${Math.round(x)}%` : `${x.toFixed(1)}%`;
+	};
+	const left = share(pool.remaining);
 
 	return (
 		<section class="pool card">
@@ -80,15 +87,23 @@ function PoolCard(props: {
 				<div class="pool-title">
 					<ProviderMark id={pool.providerId} size={16} />
 					<span class="pool-name">{pool.label}</span>
-					<span class="muted">
+					<span class="pool-count">
 						{pool.accountCount} {pool.accountCount === 1 ? "account" : "accounts"}
 					</span>
 				</div>
 			</div>
 			<div class="pool-top">
 				<div class="pool-big">
-					<span class="big-num">{Math.round(pool.remaining)}%</span>
-					<span class="muted">of {pool.capacity}%</span>
+					<span class={`big-num tone-${toneFor(left / 100, false)}-num`}>{Math.round(left)}%</span>
+					<span class="big-sub">
+						left
+						{pool.accountCount > 1 && (
+							<>
+								<br />
+								across {pool.accountCount} accounts
+							</>
+						)}
+					</span>
 				</div>
 				<div class="pool-stats">
 					<Stat label="Pool empty">
@@ -117,17 +132,17 @@ function PoolCard(props: {
 							<span class="muted-strong">Unknown</span>
 						) : (
 							<>
-								{pool.nextReset.add >= 1 ? `+${Math.round(pool.nextReset.add)}% ` : "Resets "}
+								{pool.nextReset.add >= 1 ? `+${pct(pool.nextReset.add)} ` : "Resets "}
 								{formatWhen(pool.nextReset.at)}
 							</>
 						)}
 					</Stat>
 					<Stat label={`Burn, last ${props.burnHours}h`}>
-						{pool.burnPerHour === null ? <span class="muted-strong">Not enough history</span> : `${pool.burnPerHour.toFixed(1)}%/h`}
+						{pool.burnPerHour === null ? <span class="muted-strong">Not enough history</span> : `${pct(pool.burnPerHour)}/h`}
 					</Stat>
 				</div>
 			</div>
-			<PoolChart pool={pool} from={props.from} to={props.to} now={now} mode={props.mode} color={color} />
+			<PoolChart pool={pool} from={props.from} to={props.to} now={now} mode={props.mode} color={color} scale={100 / Math.max(1, pool.capacity)} />
 			<div class="legend">
 				<span class="legend-title">Pool</span>
 				<span class="legend-item">

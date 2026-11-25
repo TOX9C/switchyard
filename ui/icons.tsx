@@ -155,6 +155,25 @@ export const IconUsers = (p: P) => (
 	</Svg>
 );
 
+export const IconCopy = (p: P) => (
+	<Svg size={p.size}>
+		<rect x="9" y="9" width="12" height="12" rx="2.5" />
+		<path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5" />
+	</Svg>
+);
+
+export const IconCheck = (p: P) => (
+	<Svg size={p.size}>
+		<path d="m5 12.5 4.5 4.5L19 7.5" />
+	</Svg>
+);
+
+export const IconArrowRight = (p: P) => (
+	<Svg size={p.size}>
+		<path d="M5 12h14M13 6l6 6-6 6" />
+	</Svg>
+);
+
 // Provider marks: small, recognisable by colour and shape, not copies of
 // any company's logo.
 const MARK_COLOR: Readonly<Record<string, string>> = {
@@ -193,9 +212,24 @@ export function ProviderMark(props: { id: string; size?: number }) {
 	return (
 		<svg width={s} height={s} viewBox="0 0 24 24" aria-hidden="true" class="mark">
 			<rect x="2" y="2" width="20" height="20" rx="5" fill={c} />
-			<text x="12" y="16.5" text-anchor="middle" font-size="13" font-weight="700" fill="#0b0b0c" font-family="system-ui, sans-serif">
+			<text x="12" y="16.5" text-anchor="middle" font-size="13" font-weight="700" fill="#0b0b0c" font-family="Geist, system-ui, sans-serif">
 				{letter}
 			</text>
 		</svg>
+	);
+}
+
+// A provider's mark on a softly tinted, rounded tile.
+export function ProviderTile(props: { id: string; size?: number }) {
+	const s = props.size ?? 32;
+	const c = providerColor(props.id);
+	return (
+		<span
+			class="ptile"
+			style={{ width: `${s}px`, height: `${s}px`, background: `${c}1f`, boxShadow: `inset 0 0 0 1px ${c}33` }}
+			aria-hidden="true"
+		>
+			<ProviderMark id={props.id} size={Math.round(s * 0.5)} />
+		</span>
 	);
 }

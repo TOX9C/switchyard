@@ -3,10 +3,11 @@ import { apiGet, apiSend } from "../api.ts";
 import { Chip, Dot, ErrorNote, Status, providerModel } from "../components.tsx";
 import { formatCount, shownLabel, useDisplay } from "../display.ts";
 import { formatLatency, formatTime } from "../format.ts";
+import { IconArrowRight, ProviderMark } from "../icons.tsx";
 import { onTerminalLog, subscribeLogs } from "../logs.ts";
 import { headlineWindow } from "../Quota.tsx";
 import { percent, toneFor, type Tone } from "../quota.ts";
-import { TrafficChart } from "../Traffic.tsx";
+import { Spark, TrafficChart } from "../Traffic.tsx";
 import type {
 	CredentialView,
 	HourlyUsage,
@@ -62,6 +63,60 @@ function accountTone(a: Account, q: QuotaAccount | undefined): Tone {
 	return "ok";
 }
 
+const isReady = (a: Account) => a.disabled === null && (a.keys.total === 0 || a.keys.ready > 0);
+
+function todayLabel(): string {
+	return new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+}
+
+function Tile(props: {
+	label: string;
+	value: string;
+	sub: string;
+	tone?: Tone;
+	spark?: { values: number[]; upTo: number; tone?: "fg" | "bad" };
+}) {
+	return (
+		<div class="tile">
+			<span class="tile-label">{props.label}</span>
+			<span class={`tile-value num${props.tone === "bad" ? " tone-bad" : props.tone === "ok" ? " tone-ok" : ""}`}>{props.value}</span>
+			<span class="tile-sub">{props.sub}</span>
+			{props.spark && (
+				<div class="tile-spark">
+					<Spark {...props.spark} />
+				</div>
+			)}
+		</div>
+	);
+}
+
+function AccountRow(props: { a: Account; q: QuotaAccount | undefined; label: string }) {
+	const { a, q } = props;
+	const head = q === undefined ? null : headlineWindow(q);
+	const tone = accountTone(a, q);
+	const fraction = head !== null ? head.fractionLeft : a.keys.total > 0 ? a.keys.ready / a.keys.total : null;
+	return (
+		<a class="acct-row" href={q !== undefined ? "#/quotas" : "#/providers"} title={a.disabled ?? a.label}>
+			<Dot tone={tone} />
+			<span class="acct-name">{props.label}</span>
+			{a.disabled !== null ? (
+				<Chip tone="bad">off</Chip>
+			) : fraction !== null ? (
+				<>
+					<span class={`acct-bar acct-bar-${tone}`}>
+						<span style={{ width: `${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%` }} />
+					</span>
+					<span class="acct-pct num">
+						{head !== null ? percent(head.fractionLeft) : `${a.keys.ready}/${a.keys.total}`}
+					</span>
+				</>
+			) : (
+				<span class="acct-pct muted">ready</span>
+			)}
+		</a>
+	);
+}
+
 export function Overview() {
 	const prefs = useDisplay();
 	const [data, setData] = useState<OverviewData | null>(null);
@@ -110,19 +165,42 @@ export function Overview() {
 	};
 
 	const today = data?.today;
-	const errors = hours?.reduce((s, h) => s + h.errors, 0) ?? null;
+	const c = (n: number) => formatCount(n, prefs.compactNumbers);
+	const currentHour = new Date().getHours();
+	const hourly = hours ?? [];
+	const totalReq = hourly.reduce((s, h) => s + h.requests, 0);
+	const errors = hours === null ? null : hourly.reduce((s, h) => s + h.errors, 0);
+	const success = totalReq === 0 || errors === null ? null : (totalReq - errors) / totalReq;
 	const done = recent.filter((e) => e.latencyMs !== null);
 	const avgLatency = done.length === 0 ? null : done.reduce((s, e) => s + (e.latencyMs ?? 0), 0) / done.length;
-	const currentHour = new Date().getHours();
 	const byProvider = new Map<string, Account[]>();
 	for (const a of accounts ?? []) byProvider.set(a.providerId, [...(byProvider.get(a.providerId) ?? []), a]);
-	const c = (n: number) => formatCount(n, prefs.compactNumbers);
+	const readyCount = (accounts ?? []).filter(isReady).length;
+	const spark = (pick: (h: HourlyUsage) => number, tone?: "fg" | "bad") =>
+		hours === null ? undefined : { values: hourly.map(pick), upTo: currentHour, tone };
 
 	return (
 		<div class="ov">
 			<div class="ov-main">
 				<div class="page-head">
-					<h1>Dashboard</h1>
+					<div>
+						<h1>Dashboard</h1>
+						<div class="page-sub">
+							{todayLabel()}
+							{accounts !== null && (
+								<>
+									{" · "}
+									<span class={readyCount === accounts.length ? "" : "tone-low"}>
+										{readyCount} of {accounts.length} accounts ready
+									</span>
+								</>
+							)}
+						</div>
+					</div>
+					<span class={`live${active > 0 ? " on" : ""}`}>
+						<span class="pulse" />
+						{active > 0 ? `${active} in flight` : "Idle"}
+					</span>
 				</div>
 				<ErrorNote error={error} />
 				{notes.map((n) => (
@@ -137,35 +215,40 @@ export function Overview() {
 					</div>
 				))}
 
-				<div class="stats">
-					<div class="stat">
-						<span class="stat-label">Requests today</span>
-						<span class="stat-value num">{today === undefined ? "–" : c(today.requests)}</span>
-					</div>
-					<div class="stat">
-						<span class="stat-label">Tokens</span>
-						<span class="stat-value num">
-							{today === undefined ? "–" : formatCount(today.inputTokens + today.outputTokens, true)}
-						</span>
-					</div>
-					<div class="stat">
-						<span class="stat-label">Errors</span>
-						<span class={`stat-value num${errors ? " tone-bad" : ""}`}>{errors === null ? "–" : c(errors)}</span>
-					</div>
-					<div class="stat">
-						<span class="stat-label">Active</span>
-						<span class="stat-value num">{active}</span>
-					</div>
-					<div class="stat">
-						<span class="stat-label">Latency (recent)</span>
-						<span class="stat-value num">{avgLatency === null ? "–" : formatLatency(avgLatency)}</span>
-					</div>
+				<div class="tiles">
+					<Tile
+						label="Requests"
+						value={today === undefined ? "–" : c(today.requests)}
+						sub="today"
+						spark={spark((h) => h.requests)}
+					/>
+					<Tile
+						label="Tokens"
+						value={today === undefined ? "–" : formatCount(today.inputTokens + today.outputTokens, true)}
+						sub={today === undefined ? "in and out" : `${formatCount(today.inputTokens, true)} in · ${formatCount(today.outputTokens, true)} out`}
+						spark={spark((h) => h.inputTokens + h.outputTokens)}
+					/>
+					<Tile
+						label="Success rate"
+						value={success === null ? "–" : `${Math.round(success * 100)}%`}
+						tone={success === null ? undefined : success < 0.8 ? "bad" : "ok"}
+						sub={errors === null ? "errors today" : errors === 0 ? "no errors today" : `${c(errors)} errors today`}
+						spark={spark((h) => h.errors, "bad")}
+					/>
+					<Tile
+						label="Latency"
+						value={avgLatency === null ? "–" : formatLatency(avgLatency)}
+						sub={done.length === 0 ? "no recent requests" : `average of the last ${done.length}`}
+					/>
 				</div>
 
 				<section class="card">
 					<div class="card-head">
 						<span class="card-title">Traffic by hour</span>
-						<span class="muted fs-12">today</span>
+						<span class="legend-inline">
+							<span class="lg-key lg-ok" /> Succeeded
+							<span class="lg-key lg-bad" /> Failed
+						</span>
 					</div>
 					{hours === null ? (
 						<div class="empty sm">No hourly data yet.</div>
@@ -177,20 +260,21 @@ export function Overview() {
 				<section class="card">
 					<div class="card-head">
 						<span class="card-title">Recent requests</span>
-						<a class="muted fs-12" href="#/logs">
-							All logs →
+						<a class="link-arrow" href="#/logs">
+							All logs <IconArrowRight size={13} />
 						</a>
 					</div>
 					{recent.length === 0 ? (
-						<div class="empty sm">No requests yet.</div>
+						<div class="empty sm">No requests yet. Point a client at the base URL in the sidebar.</div>
 					) : (
 						<div class="feed">
 							{recent.map((e) => (
 								<a class="feed-row" href="#/logs" key={e.requestId}>
-									<span class="num muted">{formatTime(e.startedAt)}</span>
+									<span class="num faint">{formatTime(e.startedAt)}</span>
 									<span class="feed-route" title={providerModel(e)}>
-										{e.model}
-										<span class="muted"> · {providerName(e.providerId)}</span>
+										<ProviderMark id={e.providerId} size={14} />
+										<span class="feed-model">{e.model}</span>
+										<span class="faint">{providerName(e.providerId)}</span>
 									</span>
 									<Status status={e.status} httpStatus={e.httpStatus} />
 									<span class="num muted feed-lat">{formatLatency(e.latencyMs)}</span>
@@ -204,36 +288,25 @@ export function Overview() {
 			<aside class="ov-side card">
 				<div class="card-head">
 					<span class="card-title">Accounts</span>
-					<a class="muted fs-12" href="#/quotas">
-						Quotas →
+					<a class="link-arrow" href="#/quotas">
+						Quotas <IconArrowRight size={13} />
 					</a>
 				</div>
 				{accounts === null ? (
 					<div class="empty sm">Loading…</div>
 				) : (
 					[...byProvider.entries()].map(([pid, list]) => (
-						<div class="side-group" key={pid}>
-							<div class="side-provider">{providerName(pid)}</div>
-							{list.map((a) => {
-								const q = quota.get(a.key);
-								const head = q === undefined ? null : headlineWindow(q);
-								const tone = accountTone(a, q);
-								return (
-									<a class="side-row" key={a.key} href={q !== undefined ? "#/quotas" : "#/providers"} title={a.disabled ?? a.label}>
-										<Dot tone={tone} />
-										<span class="side-name">{shownLabel(a.label, prefs)}</span>
-										{a.disabled !== null ? (
-											<Chip tone="bad">off</Chip>
-										) : head !== null ? (
-											<Chip tone={toneFor(head.fractionLeft, false)}>{percent(head.fractionLeft)}</Chip>
-										) : a.keys.total > 1 ? (
-											<span class="muted fs-12 num">
-												{a.keys.ready}/{a.keys.total}
-											</span>
-										) : null}
-									</a>
-								);
-							})}
+						<div class="acct-group" key={pid}>
+							<div class="acct-provider">
+								<ProviderMark id={pid} size={13} />
+								<span>{providerName(pid)}</span>
+								<span class="acct-count num">
+									{list.filter(isReady).length}/{list.length}
+								</span>
+							</div>
+							{list.map((a) => (
+								<AccountRow key={a.key} a={a} q={quota.get(a.key)} label={shownLabel(a.label, prefs)} />
+							))}
 						</div>
 					))
 				)}
