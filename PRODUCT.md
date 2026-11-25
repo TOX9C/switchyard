@@ -12,7 +12,7 @@ One person: the owner, a developer who runs coding agents (omp and other tools) 
 
 ## Product Purpose
 
-OmniRoute Direct is a personal, single-user LLM router running in Docker on the owner's Mac. It forwards requests from coding tools to NVIDIA NIM, Antigravity, amd, OpenCode Go/Zen and Claude Code using the owner's own API keys and OAuth accounts. Success: requests keep flowing without the owner thinking about which key or account serves them, and when something needs attention the dashboard shows it at a glance.
+Switchyard (formerly OmniRoute Direct) is a personal, single-user LLM router running in Docker on the owner's Mac. It forwards requests from coding tools to NVIDIA NIM, Antigravity, amd, OpenCode Go/Zen and Claude Code using the owner's own API keys and OAuth accounts. Success: requests keep flowing without the owner thinking about which key or account serves them, and when something needs attention the dashboard shows it at a glance.
 
 ## Positioning
 

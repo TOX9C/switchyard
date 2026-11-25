@@ -41,7 +41,7 @@ export function useDisplay(): DisplayPrefs {
 	return prefs;
 }
 
-// "someone.long@gmail.com" -> "mr********@*****.com"
+// "someone.long@gmail.com" -> "so**********@*****.com"
 export function maskEmail(s: string): string {
 	const at = s.indexOf("@");
 	if (at <= 0) return s;

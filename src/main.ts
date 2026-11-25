@@ -103,7 +103,7 @@ export async function main(): Promise<void> {
 	});
 
 	await app.listen({ port, host });
-	console.log(`omniroute-direct listening on http://${host}:${port}`);
+	console.log(`switchyard listening on http://${host}:${port}`);
 	if (readAppSettings(repo).startupChecks) void accountChecker.checkAll().catch(() => {});
 	const stopSampler = createQuotaSampler({
 		refreshAll: () => quotaFetcher.refreshAll(),

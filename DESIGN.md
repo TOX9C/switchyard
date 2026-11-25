@@ -1,5 +1,5 @@
 ---
-name: OmniRoute Direct
+name: Switchyard
 description: A personal LLM router's console. Calm dark cards, a clean system sans, colour kept for state and per-provider chart lines.
 colors:
   bg: "#050506"
@@ -30,7 +30,7 @@ layout:
   breakpoints: [1180px, 860px, 640px]
 ---
 
-# OmniRoute Direct design
+# Switchyard design
 
 The console is modelled on a quota-management screen the owner liked: a left
 sidebar, soft-bordered dark cards, filled pills for selection, and one large

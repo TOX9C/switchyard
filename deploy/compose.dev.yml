@@ -1,8 +1,8 @@
 # Rehearsal instance beside production. Production stays on 127.0.0.1:20128.
 services:
-  omniroute-direct-dev:
-    image: omniroute-direct:dev
-    container_name: omniroute-direct-dev
+  switchyard-dev:
+    image: switchyard:dev
+    container_name: switchyard-dev
     ports:
       - "127.0.0.1:20129:20128"
     environment:

@@ -1,18 +1,18 @@
-# Production OmniRoute Direct. Published only on loopback; Tailscale Serve
+# Production Switchyard. Published only on loopback; Tailscale Serve
 # keeps proxying https://apollos.tailb76b8b.ts.net -> 127.0.0.1:20128.
 services:
-  omniroute-direct:
-    image: omniroute-direct:prod
-    container_name: omniroute-direct
+  switchyard:
+    image: switchyard:prod
+    container_name: switchyard
     ports:
       - "127.0.0.1:20128:20128"
     environment:
       TZ: Asia/Baghdad
       DIRECT_ALLOWED_HOSTS: apollos.tailb76b8b.ts.net
     volumes:
-      - omniroute-direct-data:/data
+      - switchyard-data:/data
     restart: unless-stopped
 
 volumes:
-  omniroute-direct-data:
+  switchyard-data:
     external: true
