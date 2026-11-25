@@ -10,6 +10,7 @@ import { connectionKey } from "../storage/repo.ts";
 import { codecs } from "../protocols/index.ts";
 import { resolveRoute } from "../pipeline/resolve.ts";
 import { sessionKey } from "../routing/session.ts";
+import { readAppSettings } from "../settings/app.ts";
 import type { AffinityStore } from "../routing/affinity.ts";
 import { executeRequest, type PipelineDeps } from "../pipeline/execute.ts";
 import { createNodeSink } from "../pipeline/sink.ts";
@@ -122,10 +123,11 @@ async function handleClientRequest(
 		} catch {
 			sk = null;
 		}
+		const settings = readAppSettings(deps.repo);
 		route = resolveRoute(parseRoute(model), protocol, deps.repo, {
-			sessionKey: sk,
+			sessionKey: settings.affinityMinutes === 0 ? null : sk,
 			affinity: deps.affinity,
-			quota: deps.quotaStore ?? undefined,
+			quota: settings.quotaAwareRouting ? (deps.quotaStore ?? undefined) : undefined,
 			now: deps.now(),
 		});
 	} catch (e) {

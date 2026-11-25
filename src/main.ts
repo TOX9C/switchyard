@@ -7,7 +7,8 @@ import { closeDispatchers, dispatcherFor, resolveRepoProxy } from "./net/proxy.t
 import { createOAuthService } from "./oauth/service.ts";
 import { createProductionAdapters, seedBuiltinModels } from "./providers/registry.ts";
 import { createReasoningCache } from "./reasoning/cache.ts";
-import { AFFINITY_TTL_MS, createAffinityStore } from "./routing/affinity.ts";
+import { createAffinityStore } from "./routing/affinity.ts";
+import { readAppSettings } from "./settings/app.ts";
 import { createAccountChecker, createAccountHooks } from "./accounts/health.ts";
 import { createQuotaFetcher } from "./quota/fetch.ts";
 import { createQuotaStore } from "./quota/store.ts";
@@ -69,6 +70,7 @@ export async function main(): Promise<void> {
 		oauth,
 		quota: quotaFetcher,
 		now: Date.now,
+		autoDisable: () => readAppSettings(repo).autoDisableAccounts,
 	});
 	const accountHooks = createAccountHooks({
 		checker: accountChecker,
@@ -87,7 +89,11 @@ export async function main(): Promise<void> {
 		allowedHosts,
 		oauth,
 		reasoning: createReasoningCache({ maxEntries: 500, ttlMs: 3_600_000, now: Date.now }),
-		affinity: createAffinityStore({ ttlMs: AFFINITY_TTL_MS, maxEntries: 10_000, now: Date.now }),
+		affinity: createAffinityStore({
+			ttlMs: () => readAppSettings(repo).affinityMinutes * 60_000,
+			maxEntries: 10_000,
+			now: Date.now,
+		}),
 		quotaStore,
 		quotaFetcher,
 		accountChecker,
@@ -97,7 +103,7 @@ export async function main(): Promise<void> {
 
 	await app.listen({ port, host });
 	console.log(`omniroute-direct listening on http://${host}:${port}`);
-	void accountChecker.checkAll().catch(() => {});
+	if (readAppSettings(repo).startupChecks) void accountChecker.checkAll().catch(() => {});
 
 	let closing = false;
 	const shutdown = () => {

@@ -9,7 +9,8 @@ export const AFFINITY_TTL_MS = 5 * 60_000;
 // the map is capped at maxEntries by dropping expired entries first, then the
 // oldest inserted.
 export function createAffinityStore(opts: {
-	ttlMs: number;
+	// A function lets the Settings screen change the time without a restart.
+	ttlMs: number | (() => number);
 	maxEntries: number;
 	now: () => number;
 }): AffinityStore {
@@ -40,7 +41,7 @@ export function createAffinityStore(opts: {
 		},
 		bind(key, connectionId) {
 			map.delete(key);
-			map.set(key, { connectionId, expiresAt: opts.now() + opts.ttlMs });
+			map.set(key, { connectionId, expiresAt: opts.now() + (typeof opts.ttlMs === "function" ? opts.ttlMs() : opts.ttlMs) });
 			evict();
 		},
 	};

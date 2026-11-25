@@ -248,3 +248,22 @@ test("checker: an account with no Antigravity project is disabled with that reas
 		env.cleanup();
 	}
 });
+
+test("checker: with auto-disable off a broken account is reported but stays in use", async () => {
+	const env = makeRepoEnv();
+	try {
+		seedOAuth(env);
+		const checker = createAccountChecker({
+			repo: env.repo,
+			adapters: { forProvider: () => adapterWith(async () => ["m1"]) },
+			dispatcher: () => undefined,
+			oauth: oauthThrow(new DirectError(502, "UPSTREAM_ERROR", "x", { upstreamStatus: 401 })),
+			now: () => 5_000,
+			autoDisable: () => false,
+		});
+		assert.equal(await checker.check("antigravity", "main"), "unhealthy");
+		assert.equal(getAccountHealth(env.repo, "antigravity/main"), null);
+	} finally {
+		env.cleanup();
+	}
+});

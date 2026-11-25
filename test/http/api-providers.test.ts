@@ -735,3 +735,16 @@ test("provider list shows connection credential counts", async (t) => {
 	assert.equal(acme.connections[0]!.credentialCount, 2);
 	assert.equal(acme.connections[0]!.enabledCredentialCount, 1);
 });
+
+test("new connections use the default key strategy from settings", async (t) => {
+	const env = await makeHttpEnv({
+		seed: (repo) => repo.putSetting("app.settings", { defaultKeyStrategy: "least-used" }),
+	});
+	t.after(() => env.cleanup());
+	await createProvider(env.base);
+	const conn = await postJson(env.base, "/api/providers/acme/connections", { id: "main" });
+	assert.equal(conn.status, 201);
+	const body = (await conn.json()) as { keyPolicy: { strategy: string; cooldownMs: number } };
+	assert.equal(body.keyPolicy.strategy, "least-used");
+	assert.equal(body.keyPolicy.cooldownMs, DEFAULT_KEY_POLICY.cooldownMs);
+});

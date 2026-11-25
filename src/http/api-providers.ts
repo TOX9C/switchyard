@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
+import { readAppSettings } from "../settings/app.ts";
 import { DirectError } from "../domain/errors.ts";
 import type { Connection, ProviderDefinition, UpstreamProtocol } from "../domain/types.ts";
 import { executeRequest } from "../pipeline/execute.ts";
@@ -141,7 +142,10 @@ export function registerProvidersApi(app: FastifyInstance, deps: ServerDeps): vo
 			if (!l.ok) return sendError(reply, 400, "INVALID_REQUEST", l.message);
 			label = l.value;
 		}
-		const kp = parseKeyPolicy(body.keyPolicy, DEFAULT_KEY_POLICY);
+		const kp = parseKeyPolicy(body.keyPolicy, {
+			...DEFAULT_KEY_POLICY,
+			strategy: readAppSettings(repo).defaultKeyStrategy,
+		});
 		if (!kp.ok) return sendError(reply, 400, "INVALID_REQUEST", kp.message);
 		let proxy: Connection["proxy"] = "inherit";
 		if (body.proxy !== undefined) {

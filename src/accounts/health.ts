@@ -98,6 +98,9 @@ export type AccountCheckerDeps = {
 	oauth?: OAuthService;
 	quota?: QuotaFetcher;
 	now: () => number;
+	// Settings switch: when it returns false, broken accounts are reported
+	// but not turned off. Defaults to on.
+	autoDisable?: () => boolean;
 };
 
 export type AccountChecker = {
@@ -178,6 +181,11 @@ function listingVerdict(e: unknown): { unhealthy: boolean; reason: string } {
 }
 
 export function createAccountChecker(deps: AccountCheckerDeps): AccountChecker {
+	const disable = (connKey: string, reason: string, now: number) => {
+		if (deps.autoDisable === undefined || deps.autoDisable()) {
+			markUnhealthy(deps.repo, connKey, reason, now);
+		}
+	};
 	const checkDetail = async (
 		providerId: string,
 		connectionId: string,
@@ -197,7 +205,7 @@ export function createAccountChecker(deps: AccountCheckerDeps): AccountChecker {
 			.find((c) => c.enabled);
 		if (cred === undefined) {
 			const reason = "no enabled credential";
-			markUnhealthy(deps.repo, connKey, reason, deps.now());
+			disable(connKey, reason, deps.now());
 			return detail("unhealthy");
 		}
 
@@ -207,7 +215,7 @@ export function createAccountChecker(deps: AccountCheckerDeps): AccountChecker {
 			const v = renewalVerdict(e);
 			const err = e instanceof DirectError ? e : null;
 			if (!v.unhealthy) return detail("unknown", err);
-			markUnhealthy(deps.repo, connKey, v.reason, deps.now());
+			disable(connKey, v.reason, deps.now());
 			return detail("unhealthy", err);
 		}
 
@@ -232,11 +240,11 @@ export function createAccountChecker(deps: AccountCheckerDeps): AccountChecker {
 			const v = listingVerdict(e);
 			const err = e instanceof DirectError ? e : null;
 			if (!v.unhealthy) return detail("unknown", err);
-			markUnhealthy(deps.repo, connKey, v.reason, deps.now());
+			disable(connKey, v.reason, deps.now());
 			return detail("unhealthy", err);
 		}
 		if (ids.length === 0) {
-			markUnhealthy(deps.repo, connKey, "upstream returned an empty model list", deps.now());
+			disable(connKey, "upstream returned an empty model list", deps.now());
 			return detail("unhealthy");
 		}
 

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { UsageDelta } from "../../src/domain/types.ts";
 import { makeHttpEnv } from "./helpers.ts";
+import { addConnection, addProvider } from "../pipeline/helpers.ts";
 
 // Fixed clock: 2026-11-24T12:00:00Z is 15:00 in Asia/Baghdad (UTC+3), so the
 // local day is 2026-11-24 and the local month starts 2026-11-01.
@@ -161,4 +162,33 @@ test("hourly usage defaults to today and rejects a bad day", async (t) => {
 	const other = (await (await fetch(`${env.base}/api/usage/hourly?day=2026-11-23`)).json()) as { hours: Array<{ requests: number }> };
 	assert.equal(other.hours[3]?.requests, 1);
 	assert.equal((await fetch(`${env.base}/api/usage/hourly?day=nope`)).status, 400);
+});
+
+test("settings API reads, patches, validates, and clears turned-off accounts when auto-disable goes off", async (t) => {
+	const env = await makeHttpEnv({
+		seed: (repo) => {
+			addProvider(repo, { id: "antigravity" });
+			addConnection(repo, { id: "a1", providerId: "antigravity" });
+			repo.putSetting("account.disabled.antigravity/a1", { reason: "x", at: 1, dismissed: false });
+		},
+	});
+	t.after(() => env.cleanup());
+	const get = (await (await fetch(`${env.base}/api/settings`)).json()) as { affinityMinutes: number };
+	assert.equal(get.affinityMinutes, 5);
+	const put = await fetch(`${env.base}/api/settings`, {
+		method: "PUT",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ affinityMinutes: 15, autoDisableAccounts: false }),
+	});
+	assert.equal(put.status, 200);
+	const body = (await put.json()) as { affinityMinutes: number; autoDisableAccounts: boolean };
+	assert.equal(body.affinityMinutes, 15);
+	assert.equal(body.autoDisableAccounts, false);
+	assert.equal(env.repo.getSetting("account.disabled.antigravity/a1"), null);
+	const bad = await fetch(`${env.base}/api/settings`, {
+		method: "PUT",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ affinityMinutes: -1 }),
+	});
+	assert.equal(bad.status, 400);
 });
