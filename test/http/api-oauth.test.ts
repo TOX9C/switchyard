@@ -8,6 +8,7 @@ function stubOAuth(over: Partial<OAuthService> = {}): OAuthService {
 	return {
 		accessToken: async () => "tok",
 		projectId: () => null,
+		ensureProjectId: async () => null,
 		beginLogin: (providerId, connectionId) => ({
 			authorizeUrl: `https://auth.example/authorize?provider=${providerId}&connection=${connectionId}`,
 			state: "state-123",

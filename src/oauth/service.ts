@@ -57,6 +57,9 @@ export interface OAuthService {
 	accessToken(connection: Connection, credential: Credential): Promise<string>;
 	// Antigravity project id from the sealed credential; null for claude-code.
 	projectId(connection: Connection, credential: Credential): string | null;
+	// Like projectId, but an Antigravity credential with no project runs
+	// project discovery once and seals the result. Null for claude-code.
+	ensureProjectId(connection: Connection, credential: Credential): Promise<string | null>;
 	beginLogin(
 		providerId: OAuthProviderId,
 		connectionId: string,
@@ -101,6 +104,7 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
 	const endpoints = resolvedEndpoints(deps.endpoints);
 	const pending = new Map<string, PendingLogin>();
 	const inflight = new Map<string, Promise<string>>();
+	const projectInflight = new Map<string, Promise<string>>();
 
 	const httpFor =
 		(connection: Connection): OAuthHttp =>
@@ -196,6 +200,29 @@ export function createOAuthService(deps: OAuthDeps): OAuthService {
 
 		projectId(_connection, credential) {
 			return readSealed(credential).projectId;
+		},
+
+		async ensureProjectId(connection, credential) {
+			if (connection.providerId !== "antigravity") return null;
+			const current = readSealed(credential).projectId;
+			if (current !== null && current !== "") return current;
+			const key = credentialKey(credential.connectionId, credential.id);
+			let flight = projectInflight.get(key);
+			if (flight === undefined) {
+				flight = (async () => {
+					const accessToken = await this.accessToken(connection, credential);
+					const projectId = await discoverAntigravityProject(
+						httpFor(connection),
+						endpoints.antigravity,
+						{ accessToken, label: label(connection) },
+					);
+					// Re-read so a refresh that happened meanwhile is kept.
+					writeSealed(credential, { ...readSealed(credential), projectId });
+					return projectId;
+				})().finally(() => projectInflight.delete(key));
+				projectInflight.set(key, flight);
+			}
+			return flight;
 		},
 
 		beginLogin(providerId, connectionId) {

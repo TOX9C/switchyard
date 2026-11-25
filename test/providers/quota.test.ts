@@ -14,6 +14,7 @@ import { startMockUpstream, type MockUpstream } from "../pipeline/helpers.ts";
 const OAUTH_STUB: OAuthService = {
 	accessToken: () => Promise.resolve("quota-access-token"),
 	projectId: () => "proj-9",
+	ensureProjectId: async () => "proj-9",
 	beginLogin: () => ({ authorizeUrl: "", state: "" }),
 	completeLogin: () => Promise.resolve({ providerId: "", connectionId: "" }),
 };

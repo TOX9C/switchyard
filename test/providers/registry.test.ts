@@ -18,6 +18,7 @@ import type { OAuthService } from "../../src/oauth/service.ts";
 const OAUTH_STUB: OAuthService = {
 	accessToken: () => Promise.resolve("oauth-token"),
 	projectId: () => "proj-1",
+	ensureProjectId: async () => "proj-1",
 	beginLogin: () => ({ authorizeUrl: "", state: "" }),
 	completeLogin: () => Promise.resolve({ providerId: "", connectionId: "" }),
 };

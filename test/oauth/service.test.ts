@@ -550,3 +550,36 @@ test("antigravity login uses PKCE", async () => {
 		await up.close();
 	}
 });
+
+test("ensureProjectId discovers and seals a missing antigravity project", async () => {
+	const state = makeState();
+	state.loadCodeAssistBody = { cloudaicompanionProject: "proj-found" };
+	const up = await startOAuthMock(state);
+	const env = makeRepoEnv();
+	try {
+		const conn = addOAuthConnection(env, "antigravity", "ag1");
+		const cred = oauthCredential(env, conn, {
+			accessToken: "a",
+			refreshToken: "r",
+			expiresAt: 9e15,
+			projectId: "",
+		});
+		const svc = makeService(env, up);
+		assert.equal(await svc.ensureProjectId(conn, cred), "proj-found");
+		// Sealed now, so the plain read sees it without another discovery.
+		assert.equal(svc.projectId(conn, cred), "proj-found");
+		state.loadCodeAssistBody = { cloudaicompanionProject: "proj-other" };
+		assert.equal(await svc.ensureProjectId(conn, cred), "proj-found");
+		const cc = addOAuthConnection(env, "claude-code", "cc1");
+		const ccred = oauthCredential(env, cc, {
+			accessToken: "a",
+			refreshToken: "r",
+			expiresAt: 9e15,
+			projectId: null,
+		});
+		assert.equal(await svc.ensureProjectId(cc, ccred), null);
+	} finally {
+		env.cleanup();
+		await up.close();
+	}
+});

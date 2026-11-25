@@ -15,6 +15,7 @@ import { DirectError } from "../../src/domain/errors.ts";
 const OAUTH_STUB: OAuthService = {
 	accessToken: () => Promise.resolve("ag-access-token"),
 	projectId: () => "proj-9",
+	ensureProjectId: async () => "proj-9",
 	beginLogin: () => ({ authorizeUrl: "", state: "" }),
 	completeLogin: () => Promise.resolve({ providerId: "", connectionId: "" }),
 };
@@ -119,6 +120,7 @@ test("antigravity non-stream url and missing project error", async () => {
 	const noProject = createAntigravityAdapter({
 		...OAUTH_STUB,
 		projectId: () => null,
+		ensureProjectId: async () => null,
 	});
 	await assert.rejects(
 		noProject.prepareRequest({

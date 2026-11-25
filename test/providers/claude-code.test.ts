@@ -12,6 +12,7 @@ const SENTINEL = "You are Claude Code, Anthropic's official CLI for Claude.";
 const OAUTH_STUB: OAuthService = {
 	accessToken: () => Promise.resolve("oauth-access-token"),
 	projectId: () => null,
+	ensureProjectId: async () => null,
 	beginLogin: () => ({ authorizeUrl: "", state: "" }),
 	completeLogin: () => Promise.resolve({ providerId: "", connectionId: "" }),
 };

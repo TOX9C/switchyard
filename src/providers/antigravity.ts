@@ -58,7 +58,7 @@ export function createAntigravityAdapter(oauth: OAuthService): ProviderAdapter {
 	}): Promise<{ accessToken: string; projectId: string }> => {
 		if (a.connection !== undefined && a.credential !== undefined) {
 			const accessToken = await oauth.accessToken(a.connection, a.credential);
-			const projectId = oauth.projectId(a.connection, a.credential) ?? "";
+			const projectId = (await oauth.ensureProjectId(a.connection, a.credential)) ?? "";
 			if (projectId === "") {
 				throw new DirectError(
 					400,
@@ -93,7 +93,7 @@ export function createAntigravityAdapter(oauth: OAuthService): ProviderAdapter {
 	return {
 		async prepareRequest(a): Promise<PreparedRequest> {
 			const token = await oauth.accessToken(a.route.connection, a.credential);
-			const projectId = oauth.projectId(a.route.connection, a.credential);
+			const projectId = await oauth.ensureProjectId(a.route.connection, a.credential);
 			if (projectId === null || projectId === "") {
 				throw new DirectError(
 					502,
@@ -148,7 +148,7 @@ export function createAntigravityAdapter(oauth: OAuthService): ProviderAdapter {
 		// quotaInfo in the fetchAvailableModels payload.
 		async fetchQuota(a): Promise<QuotaWindow[]> {
 			const accessToken = await oauth.accessToken(a.connection, a.credential);
-			const projectId = oauth.projectId(a.connection, a.credential);
+			const projectId = await oauth.ensureProjectId(a.connection, a.credential);
 			if (projectId === null || projectId === "") {
 				throw new DirectError(
 					400,

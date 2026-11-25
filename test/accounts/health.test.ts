@@ -21,6 +21,7 @@ function oauthOk(): OAuthService {
 	return {
 		accessToken: () => Promise.resolve("tok"),
 		projectId: () => "proj",
+		ensureProjectId: async () => "proj",
 		beginLogin: () => ({ authorizeUrl: "", state: "" }),
 		completeLogin: () => Promise.resolve({ providerId: "", connectionId: "" }),
 	};
@@ -30,6 +31,7 @@ function oauthThrow(e: unknown): OAuthService {
 	return {
 		accessToken: () => Promise.reject(e),
 		projectId: () => "proj",
+		ensureProjectId: async () => "proj",
 		beginLogin: () => ({ authorizeUrl: "", state: "" }),
 		completeLogin: () => Promise.resolve({ providerId: "", connectionId: "" }),
 	};
@@ -210,6 +212,7 @@ test("checkAll visits every OAuth connection and survives failures", async () =>
 					: Promise.resolve("tok");
 			},
 			projectId: () => "proj",
+			ensureProjectId: async () => "proj",
 			beginLogin: () => ({ authorizeUrl: "", state: "" }),
 			completeLogin: () => Promise.resolve({ providerId: "", connectionId: "" }),
 		};

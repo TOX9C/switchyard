@@ -77,6 +77,7 @@ test("opencode adds fingerprint headers without logging them", async () => {
 		const OAUTH_STUB: OAuthService = {
 			accessToken: () => Promise.resolve("unused"),
 			projectId: () => null,
+			ensureProjectId: async () => null,
 			beginLogin: () => ({ authorizeUrl: "", state: "" }),
 			completeLogin: () => Promise.resolve({ providerId: "", connectionId: "" }),
 		};
