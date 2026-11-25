@@ -5,6 +5,7 @@ import { DirectError } from "../../src/domain/errors.ts";
 import { connectionKey } from "../../src/storage/repo.ts";
 import { resolveRoute } from "../../src/pipeline/resolve.ts";
 import { createAffinityStore } from "../../src/routing/affinity.ts";
+import { createQuotaStore } from "../../src/quota/store.ts";
 import {
 	addConnection,
 	addCredential,
@@ -332,6 +333,40 @@ test("resolveRoute: a single-connection provider records no affinity", () => {
 			affinity,
 		});
 		assert.equal(r.affinityKey, null);
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("resolveRoute: soonest-reset order puts the account that resets first in front", () => {
+	const env = makeRepoEnv();
+	try {
+		addProvider(env.repo, { id: "antigravity" });
+		addConnection(env.repo, { id: "a", providerId: "antigravity" });
+		addConnection(env.repo, { id: "b", providerId: "antigravity" });
+		const quota = createQuotaStore();
+		const w = (resetAt: number) => [
+			{ scope: "family:gemini", label: "Weekly", fractionLeft: 0.6, resetAt, kind: "limit" as const },
+		];
+		quota.put({ connectionKey: "antigravity/a", fetchedAt: 0, windows: w(90_000), error: null });
+		quota.put({ connectionKey: "antigravity/b", fetchedAt: 0, windows: w(10_000), error: null });
+		const affinity = createAffinityStore({ ttlMs: 60_000, maxEntries: 10, now: () => 0 });
+		const soon = resolveRoute(parseRoute("agy/gemini-3-flash"), "openai-chat", env.repo, {
+			sessionKey: null,
+			affinity,
+			quota,
+			now: 1_000,
+			accountOrder: "soonest-reset",
+		});
+		assert.deepEqual(soon.pool.map((c) => c.id), ["b", "a"]);
+		const lru = resolveRoute(parseRoute("agy/gemini-3-flash"), "openai-chat", env.repo, {
+			sessionKey: null,
+			affinity,
+			quota,
+			now: 1_000,
+			accountOrder: "least-recent",
+		});
+		assert.deepEqual(lru.pool.map((c) => c.id), ["a", "b"]);
 	} finally {
 		env.cleanup();
 	}

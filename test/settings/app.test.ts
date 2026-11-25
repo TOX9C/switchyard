@@ -17,6 +17,8 @@ test("app settings default when nothing is stored", () => {
 		assert.equal(DEFAULT_APP_SETTINGS.quotaAwareRouting, true);
 		assert.equal(DEFAULT_APP_SETTINGS.autoDisableAccounts, true);
 		assert.equal(DEFAULT_APP_SETTINGS.startupChecks, true);
+		assert.equal(DEFAULT_APP_SETTINGS.accountOrder, "soonest-reset");
+		assert.equal(DEFAULT_APP_SETTINGS.quotaSampleMinutes, 30);
 	} finally {
 		env.cleanup();
 	}
@@ -62,4 +64,12 @@ test("affinity store reads its time-to-live on every bind", () => {
 	now = 2_000;
 	assert.equal(store.get("a"), "c1");
 	assert.equal(store.get("b"), null);
+});
+
+test("account order and quota sampling validate", () => {
+	assert.equal(parseAppSettingsPatch({ accountOrder: "least-recent" }).ok, true);
+	assert.equal(parseAppSettingsPatch({ accountOrder: "random" }).ok, false);
+	assert.equal(parseAppSettingsPatch({ quotaSampleMinutes: 0 }).ok, true);
+	assert.equal(parseAppSettingsPatch({ quotaSampleMinutes: 3 }).ok, false);
+	assert.equal(parseAppSettingsPatch({ quotaSampleMinutes: 1441 }).ok, false);
 });

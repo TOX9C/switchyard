@@ -56,3 +56,18 @@ test("orderPool: bound connection stays first even when most recently used", () 
 	});
 	assert.deepEqual(ids(pool), ["bound", "fresh", "other"]);
 });
+
+test("orderPool: soonest reset first, unknown resets after, bound and exhausted rules unchanged", () => {
+	const conns = ["a", "b", "c", "d"].map((id) => conn(id));
+	const reset: Record<string, number | null> = { a: 5_000, b: 1_000, c: null, d: 3_000 };
+	const order = (boundId: string | null, exhausted: string[] = []) =>
+		orderPool(conns, {
+			boundId,
+			lastUsedAt: () => null,
+			resetAt: (c) => reset[c.id] ?? null,
+			exhausted: (c) => exhausted.includes(c.id),
+		}).map((c) => c.id);
+	assert.deepEqual(order(null), ["b", "d", "a", "c"]);
+	assert.deepEqual(order("a"), ["a", "b", "d", "c"]);
+	assert.deepEqual(order(null, ["b"]), ["d", "a", "c", "b"]);
+});

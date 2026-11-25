@@ -10,6 +10,9 @@ export function orderPool(
 		boundId: string | null;
 		lastUsedAt: (c: Connection) => number | null;
 		exhausted?: (c: Connection) => boolean;
+		// When given, live connections whose quota resets soonest go first
+		// (left-over quota is lost at reset); unknown resets go after, by age.
+		resetAt?: (c: Connection) => number | null;
 	},
 ): Connection[] {
 	const isExhausted = opts.exhausted ?? (() => false);
@@ -28,7 +31,17 @@ export function orderPool(
 		opts.boundId === null
 			? undefined
 			: live.find((c) => c.id === opts.boundId);
-	const rest = live.filter((c) => c !== bound).sort(byAge);
+	const resetOf = opts.resetAt;
+	const bySoonestReset = (a: Connection, b: Connection): number => {
+		if (resetOf === undefined) return byAge(a, b);
+		const ra = resetOf(a);
+		const rb = resetOf(b);
+		if (ra !== null && rb !== null && ra !== rb) return ra - rb;
+		if (ra !== null && rb === null) return -1;
+		if (ra === null && rb !== null) return 1;
+		return byAge(a, b);
+	};
+	const rest = live.filter((c) => c !== bound).sort(bySoonestReset);
 	const ordered = bound === undefined ? rest : [bound, ...rest];
 	return [...ordered, ...spent];
 }

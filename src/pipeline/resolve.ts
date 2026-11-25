@@ -11,7 +11,7 @@ import { connectionKey, credentialKey, type Repo } from "../storage/repo.ts";
 import { orderPool } from "../routing/pool.ts";
 import type { AffinityStore } from "../routing/affinity.ts";
 import { getAccountHealth } from "../accounts/health.ts";
-import { isExhausted } from "../quota/store.ts";
+import { isExhausted, nextResetFor } from "../quota/store.ts";
 import type { QuotaSnapshot } from "../quota/types.ts";
 
 export type ResolvedRoute = Route & {
@@ -88,6 +88,12 @@ export function resolveRoute(
 		affinity: AffinityStore;
 		quota?: { get(connKey: string): QuotaSnapshot | null };
 		now?: number;
+		// How new conversations pick an account: soonest quota reset first,
+		// or least recently used.
+		accountOrder?: "soonest-reset" | "least-recent";
+		// Off: quota data still orders by reset, but exhausted accounts are
+		// not pushed back.
+		quotaAwareRouting?: boolean;
 	},
 ): ResolvedRoute {
 	const providerId = PROVIDER_ALIASES[parsed.providerId] ?? parsed.providerId;
@@ -163,8 +169,12 @@ export function resolveRoute(
 	const pool = orderPool(candidates, {
 		boundId,
 		lastUsedAt: (c) => lastUsedAt(repo, provider.id, c),
+		resetAt:
+			quota === undefined || opts?.accountOrder !== "soonest-reset"
+				? undefined
+				: (c) => nextResetFor(quota.get(connectionKey(provider.id, c.id)), parsed.model, now),
 		exhausted:
-			quota === undefined
+			quota === undefined || opts?.quotaAwareRouting === false
 				? undefined
 				: (c) =>
 						isExhausted(

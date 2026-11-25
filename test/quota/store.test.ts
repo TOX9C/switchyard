@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createQuotaStore, isExhausted } from "../../src/quota/store.ts";
+import { createQuotaStore, isExhausted, nextResetFor } from "../../src/quota/store.ts";
 import type { QuotaSnapshot, QuotaWindow } from "../../src/quota/types.ts";
 
 function snap(windows: QuotaWindow[], fetchedAt = 0): QuotaSnapshot {
@@ -71,4 +71,17 @@ test("isExhausted: a family limit covers the models of that family only", () => 
 	assert.equal(isExhausted(c, "claude-opus-4-6-thinking", 1000), true);
 	assert.equal(isExhausted(c, "gpt-oss-120b-medium", 1000), true);
 	assert.equal(isExhausted(c, "gemini-3-flash", 1000), false);
+});
+
+test("nextResetFor prefers covering limits, then the model's own window, and ignores past resets", () => {
+	const s = snap([
+		win({ scope: "family:gemini", label: "Weekly", kind: "limit", fractionLeft: 0.5, resetAt: 9_000 }),
+		win({ scope: "gemini-3-flash", kind: "model", fractionLeft: 0.5, resetAt: 4_000 }),
+		win({ scope: "claude-x", kind: "model", fractionLeft: 1, resetAt: 2_000 }),
+		win({ scope: "family:claude-gpt", label: "Weekly", kind: "limit", fractionLeft: 1, resetAt: 500 }),
+	]);
+	assert.equal(nextResetFor(s, "gemini-3-flash", 1_000), 9_000);
+	assert.equal(nextResetFor(s, "claude-x", 1_000), 2_000);
+	assert.equal(nextResetFor(s, "unknown-model", 1_000), null);
+	assert.equal(nextResetFor(null, "m", 0), null);
 });

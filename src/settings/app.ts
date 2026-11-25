@@ -15,6 +15,12 @@ export type AppSettings = {
 	autoDisableAccounts: boolean;
 	// Check every OAuth account when Direct starts.
 	startupChecks: boolean;
+	// New conversations go to the account whose quota resets soonest, or to
+	// the least recently used one.
+	accountOrder: "soonest-reset" | "least-recent";
+	// Minutes between background quota samples for the Quotas history
+	// charts; 0 turns sampling off (quotas then refresh only on demand).
+	quotaSampleMinutes: number;
 };
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -23,6 +29,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 	defaultKeyStrategy: DEFAULT_KEY_POLICY.strategy,
 	autoDisableAccounts: true,
 	startupChecks: true,
+	accountOrder: "soonest-reset",
+	quotaSampleMinutes: 30,
 };
 
 const KEY = "app.settings";
@@ -44,6 +52,8 @@ const CHECKS: Record<keyof AppSettings, Check> = {
 	defaultKeyStrategy: (v) => typeof v === "string" && (STRATEGIES as readonly string[]).includes(v),
 	autoDisableAccounts: (v) => typeof v === "boolean",
 	startupChecks: (v) => typeof v === "boolean",
+	accountOrder: (v) => v === "soonest-reset" || v === "least-recent",
+	quotaSampleMinutes: (v) => typeof v === "number" && Number.isInteger(v) && (v === 0 || (v >= 5 && v <= 1440)),
 };
 
 const FIELDS = Object.keys(CHECKS) as Array<keyof AppSettings>;

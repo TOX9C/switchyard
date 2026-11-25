@@ -51,3 +51,16 @@ function scopeCovers(scope: string, model: string): boolean {
 	if (scope.startsWith("family:")) return scope.slice(7) === modelFamily(model);
 	return false;
 }
+
+// Earliest upcoming reset of the quota that governs `model` on one account:
+// covering limits (weekly, session, 5-hour) first, else the model's own
+// window. Null when nothing covering it reports a future reset.
+export function nextResetFor(s: QuotaSnapshot | null, model: string, now: number): number | null {
+	if (s === null) return null;
+	const covering = s.windows.filter((w) => scopeCovers(w.scope, model) && w.resetAt !== null && w.resetAt > now);
+	const limits = covering.filter((w) => w.kind === "limit" || (w.kind === undefined && w.scope === "*"));
+	const pick = limits.length > 0 ? limits : covering;
+	let soonest: number | null = null;
+	for (const w of pick) if (soonest === null || (w.resetAt as number) < soonest) soonest = w.resetAt;
+	return soonest;
+}

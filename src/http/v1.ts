@@ -127,7 +127,9 @@ async function handleClientRequest(
 		route = resolveRoute(parseRoute(model), protocol, deps.repo, {
 			sessionKey: settings.affinityMinutes === 0 ? null : sk,
 			affinity: deps.affinity,
-			quota: settings.quotaAwareRouting ? (deps.quotaStore ?? undefined) : undefined,
+			quota: deps.quotaStore ?? undefined,
+			quotaAwareRouting: settings.quotaAwareRouting,
+			accountOrder: settings.accountOrder,
 			now: deps.now(),
 		});
 	} catch (e) {
