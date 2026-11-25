@@ -8,6 +8,7 @@ import { registerProvidersApi } from "./api-providers.ts";
 import { registerUsageApi } from "./api-usage.ts";
 import { registerProxyApi } from "./api-proxy.ts";
 import { registerOAuthApi } from "./api-oauth.ts";
+import { registerQuotaApi } from "./api-quota.ts";
 import { installGuards } from "./guards.ts";
 import { registerV1, type ServerDeps } from "./v1.ts";
 
@@ -147,6 +148,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 	registerUsageApi(app, deps);
 	registerProxyApi(app, deps);
 	registerOAuthApi(app, deps);
+	registerQuotaApi(app, deps);
 	registerOverviewAndLogs(app, deps);
 
 	const uiDir = resolve(

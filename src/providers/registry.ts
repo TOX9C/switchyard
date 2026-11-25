@@ -6,6 +6,7 @@ import { createCompatibleAdapter } from "./compatible.ts";
 import { createNvidiaAdapter } from "./nvidia.ts";
 import {
 	createOpencodeAdapter,
+	fetchOpencodeGoQuota,
 	newOpencodeRequestId,
 	newOpencodeSessionId,
 	type OpencodeAdapterDeps,
@@ -58,6 +59,9 @@ export function createAdapterRegistry(deps: AdapterRegistryDeps): AdapterRegistr
 	const nvidia = createNvidiaAdapter();
 	const compatible = createCompatibleAdapter();
 	const opencode = createOpencodeAdapter(deps);
+	// Only OpenCode Go exposes a usage endpoint; Zen shares the adapter but
+	// has no fetchQuota.
+	const opencodeGo: typeof opencode = { ...opencode, fetchQuota: fetchOpencodeGoQuota };
 	const claudeCode = createClaudeCodeAdapter(deps.oauth);
 	const antigravity = createAntigravityAdapter(deps.oauth);
 	return {
@@ -67,6 +71,7 @@ export function createAdapterRegistry(deps: AdapterRegistryDeps): AdapterRegistr
 				case "nvidia":
 					return nvidia;
 				case "opencode-go":
+					return opencodeGo;
 				case "opencode-zen":
 					return opencode;
 				case "claude-code":

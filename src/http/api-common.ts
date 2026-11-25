@@ -11,6 +11,7 @@ import {
 	credentialKey,
 	type Repo,
 } from "../storage/repo.ts";
+import { getAccountHealth } from "../accounts/health.ts";
 import type { ServerDeps } from "./v1.ts";
 import { isRecord, sendError } from "./validate.ts";
 
@@ -25,7 +26,9 @@ export function providerView(repo: Repo, p: ProviderDefinition) {
 		...p,
 		builtin: p.kind === "builtin",
 		connections: repo.listConnections(p.id).map((c) => {
-			const creds = repo.listCredentials(connectionKey(p.id, c.id));
+			const connKey = connectionKey(p.id, c.id);
+			const creds = repo.listCredentials(connKey);
+			const health = getAccountHealth(repo, connKey);
 			return {
 				id: c.id,
 				label: c.label,
@@ -33,6 +36,7 @@ export function providerView(repo: Repo, p: ProviderDefinition) {
 				proxy: c.proxy,
 				credentialCount: creds.length,
 				enabledCredentialCount: creds.filter((x) => x.enabled).length,
+				disabled: health === null ? null : { reason: health.reason, at: health.at },
 			};
 		}),
 	};
@@ -82,6 +86,8 @@ export function pipelineDeps(deps: ServerDeps): PipelineDeps {
 		tz: deps.tz,
 		usage: (d: UsageDelta, failed: boolean) => deps.repo.addUsage(d, failed),
 		affinity: deps.affinity,
+		onAccountAuthFailed: deps.onAccountAuthFailed,
+		onRateLimited: deps.onRateLimited,
 	};
 }
 

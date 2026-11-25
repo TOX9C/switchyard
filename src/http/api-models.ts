@@ -3,6 +3,11 @@ import { DirectError } from "../domain/errors.ts";
 import type { ProviderModel, UpstreamProtocol } from "../domain/types.ts";
 import { connectionKey, credentialKey } from "../storage/repo.ts";
 import {
+	getAccountHealth,
+	OAUTH_PROVIDER_IDS,
+	storeModelList,
+} from "../accounts/health.ts";
+import {
 	findConnection,
 	findProvider,
 	modelConnKey,
@@ -131,6 +136,29 @@ export function registerModelsApi(app: FastifyInstance, deps: ServerDeps): void 
 					"connection has no enabled credentials",
 				);
 			}
+
+			// OAuth providers go through the account checker: it renews the
+			// sign-in, lists models, stores them, and updates account health.
+			if (OAUTH_PROVIDER_IDS.has(pid) && deps.accountChecker !== undefined) {
+				const d = await deps.accountChecker.checkDetail(pid, conn.id);
+				if (d.result === "healthy") {
+					return { added: d.added ?? 0, total: d.total ?? 0 };
+				}
+				if (d.error !== null) {
+					return sendError(reply, d.error.status, d.error.code, d.error.message);
+				}
+				if (d.result === "unhealthy") {
+					const h = getAccountHealth(repo, connKey);
+					return sendError(
+						reply,
+						503,
+						"ACCOUNT_DISABLED",
+						`${pid}@${conn.id} is disabled${h === null ? "" : `: ${h.reason}`}`,
+					);
+				}
+				return sendError(reply, 502, "UPSTREAM_ERROR", "account check failed");
+			}
+
 			const ac = new AbortController();
 			reply.raw.on("close", () => ac.abort());
 			let ids: string[];
@@ -141,6 +169,8 @@ export function registerModelsApi(app: FastifyInstance, deps: ServerDeps): void 
 					secret: () => repo.readSecret(credentialKey(connKey, cred.id)),
 					dispatcher: deps.dispatcher(conn),
 					signal: ac.signal,
+					connection: conn,
+					credential: cred,
 				});
 			} catch (e) {
 				if (e instanceof DirectError) {
@@ -149,27 +179,7 @@ export function registerModelsApi(app: FastifyInstance, deps: ServerDeps): void 
 				}
 				return sendError(reply, 502, "UPSTREAM_ERROR", "model listing failed");
 			}
-			const unique = [...new Set(ids)];
-			const existing = new Set(
-				repo
-					.listModels(pid)
-					.filter((m) => m.connectionId === connKey)
-					.map((m) => m.model),
-			);
-			let added = 0;
-			for (const id of unique) {
-				if (!existing.has(id)) added++;
-				repo.upsertModel({
-					providerId: pid,
-					connectionId: connKey,
-					model: id,
-					upstreamProtocol: null,
-					upstreamBaseUrl: null,
-					source: "upstream",
-					enabled: true,
-				});
-			}
-			return { added, total: unique.length };
+			return storeModelList(repo, pid, connKey, ids);
 		},
 	);
 }

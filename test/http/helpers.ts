@@ -51,6 +51,13 @@ export type HttpEnvOptions = {
 	now?: () => number;
 	tz?: string;
 	oauth?: OAuthService;
+	// Extra ServerDeps fields (quota store/fetcher, account checker, pipeline
+	// hooks) built once the repo and adapters exist.
+	extras?: (ctx: {
+		repo: Repo;
+		adapters: AdapterRegistry;
+		now: () => number;
+	}) => Partial<ServerDeps>;
 };
 
 export async function makeHttpEnv(over: HttpEnvOptions = {}): Promise<HttpEnv> {
@@ -60,10 +67,11 @@ export async function makeHttpEnv(over: HttpEnvOptions = {}): Promise<HttpEnv> {
 	over.seed?.(repo);
 	const logs = createLogStore(200);
 	const now = over.now ?? (() => Date.now());
+	const adapters = over.adapters ?? { forProvider: () => createGenericAdapter() };
 	const deps: ServerDeps = {
 		repo,
 		logs,
-		adapters: over.adapters ?? { forProvider: () => createGenericAdapter() },
+		adapters,
 		dispatcher: () => undefined,
 		now,
 		random: () => Math.random(),
@@ -73,6 +81,7 @@ export async function makeHttpEnv(over: HttpEnvOptions = {}): Promise<HttpEnv> {
 		uiDir: over.uiDir,
 		oauth: over.oauth,
 		affinity: createAffinityStore({ ttlMs: AFFINITY_TTL_MS, maxEntries: 10_000, now }),
+		...over.extras?.({ repo, adapters, now }),
 	};
 	const app = buildServer(deps);
 	await app.listen({ port: 0, host: "127.0.0.1" });

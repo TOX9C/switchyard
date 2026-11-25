@@ -1,10 +1,12 @@
 import type { Dispatcher } from "undici";
 import type {
 	ClientProtocol,
+	Connection,
 	Credential,
 	ProviderDefinition,
 	UpstreamProtocol,
 } from "../domain/types.ts";
+import type { QuotaWindow } from "../quota/types.ts";
 import {
 	codecs,
 	translateChat,
@@ -36,13 +38,28 @@ export interface ProviderAdapter {
 	}): Promise<PreparedRequest>;
 	// Optional live model listing for compatible providers. Returns upstream
 	// model ids verbatim; the API layer turns them into route strings.
+	// OAuth adapters use `connection`/`credential` to renew the sign-in before
+	// listing; without them they fall back to the sealed secret payload.
 	listModels?(a: {
 		provider: ProviderDefinition;
 		baseUrl: string;
 		secret: () => string;
 		dispatcher: Dispatcher | undefined;
 		signal: AbortSignal;
+		connection?: Connection;
+		credential?: Credential;
 	}): Promise<string[]>;
+	// Optional on-demand quota read. Only invoked when the UI asks or after a
+	// rate limit; never on an idle timer.
+	fetchQuota?(a: {
+		provider: ProviderDefinition;
+		connection: Connection;
+		credential: Credential;
+		baseUrl: string;
+		secret: () => string;
+		dispatcher: Dispatcher | undefined;
+		signal: AbortSignal;
+	}): Promise<QuotaWindow[]>;
 }
 
 export type AdapterRegistry = { forProvider(p: ProviderDefinition): ProviderAdapter };

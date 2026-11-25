@@ -1,12 +1,18 @@
 import type { Connection } from "../domain/types.ts";
 
-// Orders pool candidates: the affinity-bound connection first (when present),
-// the rest by least-recently-used. Never-used connections (null) come first;
-// ties break by connection id ascending.
+// Orders pool candidates: non-exhausted connections first (the affinity-bound
+// connection leads only when it is not exhausted), then exhausted ones by
+// least-recently-used as a last resort — quota data can be stale. Within each
+// group never-used connections (null) come first and ties break by id.
 export function orderPool(
 	connections: readonly Connection[],
-	opts: { boundId: string | null; lastUsedAt: (c: Connection) => number | null },
+	opts: {
+		boundId: string | null;
+		lastUsedAt: (c: Connection) => number | null;
+		exhausted?: (c: Connection) => boolean;
+	},
 ): Connection[] {
+	const isExhausted = opts.exhausted ?? (() => false);
 	const byAge = (a: Connection, b: Connection): number => {
 		const la = opts.lastUsedAt(a);
 		const lb = opts.lastUsedAt(b);
@@ -16,8 +22,13 @@ export function orderPool(
 		if (la !== lb) return la - lb;
 		return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 	};
+	const live = connections.filter((c) => !isExhausted(c));
+	const spent = connections.filter(isExhausted).sort(byAge);
 	const bound =
-		opts.boundId === null ? undefined : connections.find((c) => c.id === opts.boundId);
-	const rest = connections.filter((c) => c !== bound).sort(byAge);
-	return bound === undefined ? rest : [bound, ...rest];
+		opts.boundId === null
+			? undefined
+			: live.find((c) => c.id === opts.boundId);
+	const rest = live.filter((c) => c !== bound).sort(byAge);
+	const ordered = bound === undefined ? rest : [bound, ...rest];
+	return [...ordered, ...spent];
 }

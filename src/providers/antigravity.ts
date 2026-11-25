@@ -1,17 +1,95 @@
 import { randomUUID } from "node:crypto";
-import { fetch } from "undici";
+import { fetch, type Dispatcher } from "undici";
 import { DirectError } from "../domain/errors.ts";
+import type { Connection, Credential, ProviderDefinition } from "../domain/types.ts";
 import type { OAuthService } from "../oauth/service.ts";
 import type { ProviderAdapter, PreparedRequest } from "./adapter.ts";
 import { codecs } from "../protocols/index.ts";
 import { antigravityCodec, stableSessionId } from "../protocols/antigravity.ts";
 import { replayIntoChat } from "../reasoning/replay.ts";
 import { ANTIGRAVITY_USER_AGENT } from "../oauth/public-clients.ts";
-import { rec } from "../protocols/util.ts";
+import type { QuotaWindow } from "../quota/types.ts";
+import { num, rec, str } from "../protocols/util.ts";
 
 // OAuth adapter for antigravity. Ignores a.secret: tokens and the project id
 // come from OAuthService. The model string goes upstream verbatim.
 export function createAntigravityAdapter(oauth: OAuthService): ProviderAdapter {
+	const fetchAvailableModels = async (a: {
+		baseUrl: string;
+		accessToken: string;
+		projectId: string;
+		dispatcher: Dispatcher | undefined;
+		signal: AbortSignal;
+		providerId: string;
+		op?: string;
+	}): Promise<Record<string, unknown>> => {
+		const base = a.baseUrl.replace(/\/+$/, "");
+		const res = await fetch(`${base}/v1internal:fetchAvailableModels`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				authorization: `Bearer ${a.accessToken}`,
+				"user-agent": ANTIGRAVITY_USER_AGENT,
+			},
+			body: JSON.stringify({ project: a.projectId }),
+			dispatcher: a.dispatcher,
+			signal: a.signal,
+		});
+		if (!res.ok) {
+			throw new DirectError(
+				502,
+				"UPSTREAM_ERROR",
+				`${a.providerId}: ${a.op ?? "model listing"} failed (HTTP ${res.status})`,
+				{ providerId: a.providerId, upstreamStatus: res.status },
+			);
+		}
+		return rec(rec(await res.json()).models);
+	};
+
+	// listModels needs a token + project. With connection/credential (health
+	// checks, the models refresh route) they come from OAuthService so an
+	// expired access token is renewed first; otherwise the sealed secret JSON
+	// is used as-is for backwards compatibility.
+	const credentialsFor = async (a: {
+		provider: ProviderDefinition;
+		secret: () => string;
+		connection?: Connection;
+		credential?: Credential;
+	}): Promise<{ accessToken: string; projectId: string }> => {
+		if (a.connection !== undefined && a.credential !== undefined) {
+			const accessToken = await oauth.accessToken(a.connection, a.credential);
+			const projectId = oauth.projectId(a.connection, a.credential) ?? "";
+			if (projectId === "") {
+				throw new DirectError(
+					400,
+					"UPSTREAM_ERROR",
+					`${a.provider.id}: no Antigravity project`,
+				);
+			}
+			return { accessToken, projectId };
+		}
+		let sealed: { accessToken?: unknown; projectId?: unknown };
+		try {
+			sealed = JSON.parse(a.secret()) as typeof sealed;
+		} catch {
+			throw new DirectError(
+				502,
+				"UPSTREAM_ERROR",
+				`${a.provider.id}: OAuth credential is unreadable`,
+			);
+		}
+		const accessToken = typeof sealed.accessToken === "string" ? sealed.accessToken : "";
+		const projectId = typeof sealed.projectId === "string" ? sealed.projectId : "";
+		if (accessToken === "" || projectId === "") {
+			throw new DirectError(
+				502,
+				"UPSTREAM_ERROR",
+				`${a.provider.id}: OAuth credential is missing tokens or project`,
+			);
+		}
+		return { accessToken, projectId };
+	};
+
 	return {
 		async prepareRequest(a): Promise<PreparedRequest> {
 			const token = await oauth.accessToken(a.route.connection, a.credential);
@@ -53,50 +131,55 @@ export function createAntigravityAdapter(oauth: OAuthService): ProviderAdapter {
 			};
 		},
 
-		// Live model list is per account: POST fetchAvailableModels with the
-		// sealed project id. The listModels hook only receives secret(), which
-		// for OAuth credentials is the sealed JSON blob.
 		async listModels(a): Promise<string[]> {
-			let sealed: { accessToken?: unknown; projectId?: unknown };
-			try {
-				sealed = JSON.parse(a.secret()) as typeof sealed;
-			} catch {
-				throw new DirectError(
-					502,
-					"UPSTREAM_ERROR",
-					`${a.provider.id}: OAuth credential is unreadable`,
-				);
-			}
-			const accessToken = typeof sealed.accessToken === "string" ? sealed.accessToken : "";
-			const projectId = typeof sealed.projectId === "string" ? sealed.projectId : "";
-			if (accessToken === "" || projectId === "") {
-				throw new DirectError(
-					502,
-					"UPSTREAM_ERROR",
-					`${a.provider.id}: OAuth credential is missing tokens or project`,
-				);
-			}
-			const base = a.baseUrl.replace(/\/+$/, "");
-			const res = await fetch(`${base}/v1internal:fetchAvailableModels`, {
-				method: "POST",
-				headers: {
-					"content-type": "application/json",
-					authorization: `Bearer ${accessToken}`,
-					"user-agent": ANTIGRAVITY_USER_AGENT,
-				},
-				body: JSON.stringify({ project: projectId }),
+			const creds = await credentialsFor(a);
+			const models = await fetchAvailableModels({
+				baseUrl: a.baseUrl,
+				accessToken: creds.accessToken,
+				projectId: creds.projectId,
 				dispatcher: a.dispatcher,
 				signal: a.signal,
+				providerId: a.provider.id,
 			});
-			if (!res.ok) {
+			return Object.keys(models);
+		},
+
+		// Per-account per-model quota: one window per model that reports
+		// quotaInfo in the fetchAvailableModels payload.
+		async fetchQuota(a): Promise<QuotaWindow[]> {
+			const accessToken = await oauth.accessToken(a.connection, a.credential);
+			const projectId = oauth.projectId(a.connection, a.credential);
+			if (projectId === null || projectId === "") {
 				throw new DirectError(
-					502,
+					400,
 					"UPSTREAM_ERROR",
-					`${a.provider.id}: model listing failed (HTTP ${res.status})`,
+					`${a.provider.id}: no Antigravity project`,
 				);
 			}
-			const data = rec(await res.json());
-			return Object.keys(rec(data.models));
+			const models = await fetchAvailableModels({
+				baseUrl: a.baseUrl,
+				accessToken,
+				projectId,
+				dispatcher: a.dispatcher,
+				signal: a.signal,
+				providerId: a.provider.id,
+				op: "quota fetch",
+			});
+			const windows: QuotaWindow[] = [];
+			for (const [modelId, info] of Object.entries(models)) {
+				const quotaInfo = rec(rec(info).quotaInfo);
+				const remaining = num(quotaInfo.remainingFraction);
+				if (remaining === null) continue;
+				const resetTime = str(quotaInfo.resetTime);
+				const parsed = resetTime === "" ? NaN : Date.parse(resetTime);
+				windows.push({
+					scope: modelId,
+					label: modelId,
+					fractionLeft: Math.min(Math.max(remaining, 0), 1),
+					resetAt: Number.isNaN(parsed) ? null : parsed,
+				});
+			}
+			return windows;
 		},
 	};
 }

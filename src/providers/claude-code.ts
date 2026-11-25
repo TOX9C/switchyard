@@ -1,7 +1,10 @@
+import { fetch } from "undici";
+import { DirectError } from "../domain/errors.ts";
 import type { ProviderAdapter, PreparedRequest } from "./adapter.ts";
 import { translateUpstreamRequest } from "./adapter.ts";
 import type { OAuthService } from "../oauth/service.ts";
-import { rec, type Rec } from "../protocols/util.ts";
+import type { QuotaWindow } from "../quota/types.ts";
+import { num, rec, str, type Rec } from "../protocols/util.ts";
 
 // Claude Code wire identity, pinned to the captured CLI values used by
 // OmniRoute (src/shared/constants/claudeCodeClient.ts + anthropicHeaders.ts).
@@ -135,6 +138,51 @@ export function createClaudeCodeAdapter(oauth: OAuthService): ProviderAdapter {
 				headers: claudeHeaders(token),
 				body: JSON.stringify(translated),
 			};
+		},
+
+		// 5-hour / 7-day utilization windows from the OAuth usage endpoint.
+		// Each top-level object with a numeric `utilization` percent becomes
+		// one "*" window; null entries are skipped.
+		async fetchQuota(a): Promise<QuotaWindow[]> {
+			const token = await oauth.accessToken(a.connection, a.credential);
+			const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
+				headers: {
+					authorization: `Bearer ${token}`,
+					"anthropic-beta": "oauth-2025-04-20",
+					accept: "application/json",
+				},
+				dispatcher: a.dispatcher,
+				signal: a.signal,
+			});
+			if (!res.ok) {
+				throw new DirectError(
+					502,
+					"UPSTREAM_ERROR",
+					`${a.provider.id}: quota fetch failed (HTTP ${res.status})`,
+					{ providerId: a.provider.id, upstreamStatus: res.status },
+				);
+			}
+			const LABELS: Record<string, string> = {
+				five_hour: "5-hour",
+				seven_day: "7-day",
+				seven_day_opus: "7-day Opus",
+			};
+			const data = rec(await res.json());
+			const windows: QuotaWindow[] = [];
+			for (const [key, value] of Object.entries(data)) {
+				const o = rec(value);
+				const utilization = num(o.utilization);
+				if (utilization === null) continue;
+				const resetsAt = str(o.resets_at);
+				const parsed = resetsAt === "" ? NaN : Date.parse(resetsAt);
+				windows.push({
+					scope: "*",
+					label: LABELS[key] ?? key.replace(/_/g, " "),
+					fractionLeft: Math.min(Math.max(1 - utilization / 100, 0), 1),
+					resetAt: Number.isNaN(parsed) ? null : parsed,
+				});
+			}
+			return windows;
 		},
 	};
 }

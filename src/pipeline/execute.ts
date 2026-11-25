@@ -29,6 +29,7 @@ import { upstreamForConnection, type ResolvedRoute } from "./resolve.ts";
 import type { AffinityStore } from "../routing/affinity.ts";
 import { routeLabel, writeClientError, readBodyPrefix } from "./errors.ts";
 import { sanitizeMessage } from "./sanitize.ts";
+import { OAUTH_PROVIDER_IDS } from "../accounts/health.ts";
 import { runUpstreamStream } from "./stream.ts";
 import type { ClientSink } from "./sink.ts";
 
@@ -44,6 +45,10 @@ export type PipelineDeps = {
 	usage: (d: UsageDelta, failed: boolean) => void;
 	reasoning?: ReasoningCache;
 	affinity?: AffinityStore;
+	// Fire-and-forget account signals; they must never delay or change the
+	// response. auth-failed only fires for OAuth provider connections.
+	onAccountAuthFailed?: (providerId: string, connectionId: string) => void;
+	onRateLimited?: (providerId: string, connectionId: string) => void;
 };
 
 export type PipelineRequest = {
@@ -572,6 +577,11 @@ export async function executeRequest(
 		lastOutcome = res.outcome;
 		lastHttpStatus = res.httpStatus;
 		if (res.kind === "retry") lastReason = res.message ?? null;
+		if (res.outcome.kind === "auth-failed" && OAUTH_PROVIDER_IDS.has(route.providerId)) {
+			deps.onAccountAuthFailed?.(route.providerId, pm.conn.id);
+		} else if (res.outcome.kind === "rate-limited") {
+			deps.onRateLimited?.(route.providerId, pm.conn.id);
+		}
 		publishAttempts();
 
 		if (res.kind === "abort") {

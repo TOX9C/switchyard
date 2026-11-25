@@ -8,6 +8,9 @@ import { createOAuthService } from "./oauth/service.ts";
 import { createProductionAdapters, seedBuiltinModels } from "./providers/registry.ts";
 import { createReasoningCache } from "./reasoning/cache.ts";
 import { AFFINITY_TTL_MS, createAffinityStore } from "./routing/affinity.ts";
+import { createAccountChecker, createAccountHooks } from "./accounts/health.ts";
+import { createQuotaFetcher } from "./quota/fetch.ts";
+import { createQuotaStore } from "./quota/store.ts";
 import { openDb } from "./storage/db.ts";
 import { loadSecretBox } from "./storage/secrets.ts";
 import { createRepo } from "./storage/repo.ts";
@@ -49,6 +52,28 @@ export async function main(): Promise<void> {
 	const dispatcher = (c: Connection) => dispatcherFor(resolveRepoProxy(repo, c));
 	const oauth = createOAuthService({ repo, now: Date.now, dispatcher });
 	const adapters = createProductionAdapters(oauth);
+	const quotaStore = createQuotaStore();
+	const quotaFetcher = createQuotaFetcher({
+		repo,
+		adapters,
+		dispatcher,
+		oauth,
+		store: quotaStore,
+		now: Date.now,
+		minIntervalMs: 60_000,
+	});
+	const accountChecker = createAccountChecker({
+		repo,
+		adapters,
+		dispatcher,
+		oauth,
+		quota: quotaFetcher,
+		now: Date.now,
+	});
+	const accountHooks = createAccountHooks({
+		checker: accountChecker,
+		fetcher: quotaFetcher,
+	});
 
 	const app = buildServer({
 		repo,
@@ -63,10 +88,16 @@ export async function main(): Promise<void> {
 		oauth,
 		reasoning: createReasoningCache({ maxEntries: 500, ttlMs: 3_600_000, now: Date.now }),
 		affinity: createAffinityStore({ ttlMs: AFFINITY_TTL_MS, maxEntries: 10_000, now: Date.now }),
+		quotaStore,
+		quotaFetcher,
+		accountChecker,
+		onAccountAuthFailed: accountHooks.onAccountAuthFailed,
+		onRateLimited: accountHooks.onRateLimited,
 	});
 
 	await app.listen({ port, host });
 	console.log(`omniroute-direct listening on http://${host}:${port}`);
+	void accountChecker.checkAll().catch(() => {});
 
 	let closing = false;
 	const shutdown = () => {

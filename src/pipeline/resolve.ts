@@ -10,6 +10,9 @@ import type { ParsedRoute } from "../domain/route.ts";
 import { connectionKey, credentialKey, type Repo } from "../storage/repo.ts";
 import { orderPool } from "../routing/pool.ts";
 import type { AffinityStore } from "../routing/affinity.ts";
+import { getAccountHealth } from "../accounts/health.ts";
+import { isExhausted } from "../quota/store.ts";
+import type { QuotaSnapshot } from "../quota/types.ts";
 
 export type ResolvedRoute = Route & {
 	connection: Connection;
@@ -51,6 +54,7 @@ export function upstreamForConnection(
 // serve anything.
 function canServe(repo: Repo, provider: ProviderDefinition, conn: Connection, model: string): boolean {
 	const connKey = connectionKey(provider.id, conn.id);
+	if (getAccountHealth(repo, connKey) !== null) return false;
 	const creds = repo.listCredentials(connKey);
 	if (creds.length > 0 && creds.every((c) => !c.enabled)) return false;
 	const all = repo.listModels(provider.id);
@@ -79,7 +83,12 @@ export function resolveRoute(
 	parsed: ParsedRoute,
 	clientProtocol: ClientProtocol,
 	repo: Repo,
-	opts?: { sessionKey: string | null; affinity: AffinityStore },
+	opts?: {
+		sessionKey: string | null;
+		affinity: AffinityStore;
+		quota?: { get(connKey: string): QuotaSnapshot | null };
+		now?: number;
+	},
 ): ResolvedRoute {
 	const providerId = PROVIDER_ALIASES[parsed.providerId] ?? parsed.providerId;
 	const provider = repo.listProviders().find((p) => p.id === providerId);
@@ -101,6 +110,18 @@ export function resolveRoute(
 				{ providerId: provider.id, connectionId: parsed.connectionId },
 			);
 		}
+		const health = getAccountHealth(
+			repo,
+			connectionKey(provider.id, connection.id),
+		);
+		if (health !== null) {
+			throw new DirectError(
+				503,
+				"ACCOUNT_DISABLED",
+				`${provider.id}@${connection.id} is disabled: ${health.reason}`,
+				{ providerId: provider.id, connectionId: connection.id },
+			);
+		}
 		candidates = [connection];
 	} else if (connections.length === 0) {
 		throw new DirectError(
@@ -112,6 +133,18 @@ export function resolveRoute(
 	} else {
 		candidates = connections.filter((c) => canServe(repo, provider, c, parsed.model));
 		if (candidates.length === 0) {
+			const allDisabled = connections.every(
+				(c) =>
+					getAccountHealth(repo, connectionKey(provider.id, c.id)) !== null,
+			);
+			if (allDisabled) {
+				throw new DirectError(
+					503,
+					"ACCOUNT_DISABLED",
+					`Provider "${provider.id}": all accounts are disabled`,
+					{ providerId: provider.id, model: parsed.model },
+				);
+			}
 			throw new DirectError(
 				404,
 				"CONNECTION_NOT_FOUND",
@@ -125,9 +158,20 @@ export function resolveRoute(
 	const affinityKey =
 		sessionKey === null || candidates.length < 2 ? null : `${provider.id}:${sessionKey}`;
 	const boundId = affinityKey === null ? null : (opts?.affinity.get(affinityKey) ?? null);
+	const now = opts?.now ?? Date.now();
+	const quota = opts?.quota;
 	const pool = orderPool(candidates, {
 		boundId,
 		lastUsedAt: (c) => lastUsedAt(repo, provider.id, c),
+		exhausted:
+			quota === undefined
+				? undefined
+				: (c) =>
+						isExhausted(
+							quota.get(connectionKey(provider.id, c.id)),
+							parsed.model,
+							now,
+						),
 	});
 	const connection = pool[0]!;
 	const up = upstreamForConnection(repo, provider, connection, parsed.model);

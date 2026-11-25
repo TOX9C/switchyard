@@ -17,6 +17,9 @@ import type { LogStore } from "../logs/store.ts";
 import type { OAuthService } from "../oauth/service.ts";
 import type { ReasoningCache } from "../reasoning/cache.ts";
 import type { UsageDelta } from "../domain/types.ts";
+import type { QuotaStore } from "../quota/store.ts";
+import type { QuotaFetcher } from "../quota/fetch.ts";
+import type { AccountChecker } from "../accounts/health.ts";
 
 export type ServerDeps = {
 	repo: Repo;
@@ -32,6 +35,11 @@ export type ServerDeps = {
 	oauth?: OAuthService;
 	reasoning?: ReasoningCache;
 	affinity: AffinityStore;
+	quotaStore?: QuotaStore;
+	quotaFetcher?: QuotaFetcher;
+	accountChecker?: AccountChecker;
+	onAccountAuthFailed?: (providerId: string, connectionId: string) => void;
+	onRateLimited?: (providerId: string, connectionId: string) => void;
 };
 
 const CLIENT_ROUTES: Record<string, ClientProtocol> = {
@@ -68,6 +76,8 @@ function pipelineDeps(deps: ServerDeps): PipelineDeps {
 		usage: (d: UsageDelta, failed: boolean) => deps.repo.addUsage(d, failed),
 		reasoning: deps.reasoning,
 		affinity: deps.affinity,
+		onAccountAuthFailed: deps.onAccountAuthFailed,
+		onRateLimited: deps.onRateLimited,
 	};
 }
 
@@ -115,6 +125,8 @@ async function handleClientRequest(
 		route = resolveRoute(parseRoute(model), protocol, deps.repo, {
 			sessionKey: sk,
 			affinity: deps.affinity,
+			quota: deps.quotaStore ?? undefined,
+			now: deps.now(),
 		});
 	} catch (e) {
 		if (e instanceof DirectError) {

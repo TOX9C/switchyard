@@ -59,7 +59,17 @@ export function registerOAuthApi(app: FastifyInstance, deps: ServerDeps): void {
 		try {
 			const state = bodyField(request.body, "state");
 			const callback = bodyField(request.body, "callback");
-			return reply.send(await oauth.completeLogin(state, callback));
+			const result = await oauth.completeLogin(state, callback);
+			// Verify the fresh sign-in right away; a failed check must not
+			// change the login response.
+			if (deps.accountChecker !== undefined) {
+				try {
+					await deps.accountChecker.check(result.providerId, result.connectionId);
+				} catch {
+					// Health check failures never fail the login.
+				}
+			}
+			return reply.send(result);
 		} catch (e) {
 			return sendError(reply, e);
 		}
