@@ -84,11 +84,104 @@ test("antigravity fetchQuota maps quotaInfo per model and skips models without i
 			label: "gemini-3-flash",
 			fractionLeft: 0.25,
 			resetAt: Date.parse("2026-11-25T12:00:00Z"),
+			kind: "model",
+			group: "Gemini Models",
 		});
 		assert.equal(windows[1]?.scope, "gemini-2.5");
 		assert.equal(windows[1]?.fractionLeft, 0);
 		assert.equal(windows[1]?.resetAt, null);
-		assert.equal(mock.hitCount("quota-access-token"), 1);
+		assert.equal(mock.hitCount("quota-access-token"), 2);
+	} finally {
+		await mock.close();
+	}
+});
+
+test("antigravity fetchQuota adds group limits from the quota summary", async () => {
+	const mock = await startMockUpstream();
+	try {
+		mock.setScript("quota-access-token", (req, res) => {
+			res.writeHead(200, { "content-type": "application/json" });
+			if (String(req.url).includes("retrieveUserQuotaSummary")) {
+				res.end(
+					JSON.stringify({
+						groups: [
+							{
+								displayName: "Gemini Models",
+								buckets: [
+									{ bucketId: "gemini-weekly", displayName: "Weekly Limit Remaining", window: "weekly", resetTime: "2026-12-02T01:00:00Z", remainingFraction: 0.5 },
+									{ bucketId: "gemini-session", displayName: "Session Limit Remaining", window: "session", resetTime: "2026-11-25T06:00:00Z", remainingFraction: 0 },
+								],
+							},
+							{
+								displayName: "Claude and GPT models",
+								buckets: [{ bucketId: "3p-weekly", window: "weekly", remainingFraction: 1 }],
+							},
+						],
+					}),
+				);
+				return;
+			}
+			res.end(
+				JSON.stringify({
+					models: {
+						"claude-sonnet-4-6": { quotaInfo: { remainingFraction: 1 } },
+						"gpt-oss-120b-medium": { quotaInfo: { remainingFraction: 1 } },
+					},
+				}),
+			);
+		});
+		const adapter = createAntigravityAdapter(OAUTH_STUB);
+		const windows = await adapter.fetchQuota!({
+			provider: builtin("antigravity"),
+			connection: CONN,
+			credential: CRED,
+			baseUrl: mock.url,
+			secret: () => "unused",
+			dispatcher: undefined,
+			signal: new AbortController().signal,
+		});
+		const limits = windows.filter((w) => w.kind === "limit");
+		assert.deepEqual(
+			limits.map((w) => [w.scope, w.label, w.group, w.fractionLeft]),
+			[
+				["family:gemini", "Weekly", "Gemini Models", 0.5],
+				["family:gemini", "Session", "Gemini Models", 0],
+				["family:claude-gpt", "Weekly", "Claude and GPT models", 1],
+			],
+		);
+		assert.equal(limits[0]?.resetAt, Date.parse("2026-12-02T01:00:00Z"));
+		assert.deepEqual(
+			windows.filter((w) => w.kind === "model").map((w) => w.group),
+			["Claude and GPT models", "Claude and GPT models"],
+		);
+	} finally {
+		await mock.close();
+	}
+});
+
+test("antigravity fetchQuota keeps model quotas when the summary call fails", async () => {
+	const mock = await startMockUpstream();
+	try {
+		mock.setScript("quota-access-token", (req, res) => {
+			if (String(req.url).includes("retrieveUserQuotaSummary")) {
+				res.writeHead(500);
+				res.end();
+				return;
+			}
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify({ models: { "gemini-3-flash": { quotaInfo: { remainingFraction: 1 } } } }));
+		});
+		const adapter = createAntigravityAdapter(OAUTH_STUB);
+		const windows = await adapter.fetchQuota!({
+			provider: builtin("antigravity"),
+			connection: CONN,
+			credential: CRED,
+			baseUrl: mock.url,
+			secret: () => "unused",
+			dispatcher: undefined,
+			signal: new AbortController().signal,
+		});
+		assert.deepEqual(windows.map((w) => w.scope), ["gemini-3-flash"]);
 	} finally {
 		await mock.close();
 	}
@@ -124,6 +217,8 @@ test("claude-code fetchQuota maps five_hour and seven_day windows", async () => 
 			label: "5-hour",
 			fractionLeft: 0.6,
 			resetAt: Date.parse("2026-11-25T18:00:00Z"),
+			kind: "limit",
+			group: "Claude",
 		});
 		assert.equal(windows[1]?.label, "7-day");
 		assert.ok(Math.abs((windows[1]?.fractionLeft ?? 0) - 0.195) < 1e-9);
@@ -160,6 +255,8 @@ test("opencode-go fetchQuota maps usage windows and surfaces entitlement errors"
 			label: "requests",
 			fractionLeft: 0.7,
 			resetAt: Date.parse("2026-11-26T00:00:00Z"),
+			kind: "limit",
+			group: "OpenCode Go",
 		});
 		assert.equal(windows[1]?.label, "weekly");
 		assert.equal(windows[1]?.fractionLeft, 0);

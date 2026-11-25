@@ -32,8 +32,22 @@ export function isExhausted(
 	if (s === null) return false;
 	return s.windows.some(
 		(w) =>
-			(w.scope === model || w.scope === "*") &&
+			scopeCovers(w.scope, model) &&
 			w.fractionLeft <= 0 &&
 			(w.resetAt === null || w.resetAt > now),
 	);
+}
+
+// Model families used by Antigravity's group limits ("family:<name>").
+export function modelFamily(model: string): string {
+	const m = model.toLowerCase();
+	if (m.startsWith("gemini")) return "gemini";
+	if (m.startsWith("claude") || m.startsWith("gpt")) return "claude-gpt";
+	return "other";
+}
+
+function scopeCovers(scope: string, model: string): boolean {
+	if (scope === "*" || scope === model) return true;
+	if (scope.startsWith("family:")) return scope.slice(7) === modelFamily(model);
+	return false;
 }

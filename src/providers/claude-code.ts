@@ -177,6 +177,8 @@ export function createClaudeCodeAdapter(oauth: OAuthService): ProviderAdapter {
 				const parsed = resetsAt === "" ? NaN : Date.parse(resetsAt);
 				windows.push({
 					scope: "*",
+				kind: "limit",
+				group: "Claude",
 					label: LABELS[key] ?? key.replace(/_/g, " "),
 					fractionLeft: Math.min(Math.max(1 - utilization / 100, 0), 1),
 					resetAt: Number.isNaN(parsed) ? null : parsed,

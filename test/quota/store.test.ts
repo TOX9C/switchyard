@@ -62,3 +62,13 @@ test("quota store keeps snapshots by connection key", () => {
 	assert.equal(store.get("p/c")?.fetchedAt, 43);
 	assert.equal(store.all().length, 1);
 });
+
+test("isExhausted: a family limit covers the models of that family only", () => {
+	const s = snap([win({ scope: "family:gemini", label: "Weekly", fractionLeft: 0 })]);
+	assert.equal(isExhausted(s, "gemini-3.8-flash-high", 1000), true);
+	assert.equal(isExhausted(s, "claude-sonnet-4-6", 1000), false);
+	const c = snap([win({ scope: "family:claude-gpt", label: "Weekly", fractionLeft: 0 })]);
+	assert.equal(isExhausted(c, "claude-opus-4-6-thinking", 1000), true);
+	assert.equal(isExhausted(c, "gpt-oss-120b-medium", 1000), true);
+	assert.equal(isExhausted(c, "gemini-3-flash", 1000), false);
+});

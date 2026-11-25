@@ -9,7 +9,71 @@ import { antigravityCodec, stableSessionId } from "../protocols/antigravity.ts";
 import { replayIntoChat } from "../reasoning/replay.ts";
 import { ANTIGRAVITY_USER_AGENT } from "../oauth/public-clients.ts";
 import type { QuotaWindow } from "../quota/types.ts";
+import { modelFamily } from "../quota/store.ts";
 import { num, rec, str } from "../protocols/util.ts";
+
+const FAMILY_GROUP: Readonly<Record<string, string>> = {
+	gemini: "Gemini Models",
+	"claude-gpt": "Claude and GPT models",
+};
+
+function groupFamily(displayName: string): string {
+	const d = displayName.toLowerCase();
+	if (d.includes("gemini")) return "gemini";
+	if (d.includes("claude") || d.includes("gpt")) return "claude-gpt";
+	return d.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "other";
+}
+
+function windowLabel(bucket: Record<string, unknown>): string {
+	const w = str(bucket.window);
+	if (w !== "") return w.charAt(0).toUpperCase() + w.slice(1);
+	return str(bucket.displayName).replace(/\s*limit remaining$/i, "") || "Limit";
+}
+
+// Weekly / session limits per model group, from retrieveUserQuotaSummary.
+async function fetchGroupLimits(
+	baseUrl: string,
+	accessToken: string,
+	projectId: string,
+	dispatcher: Dispatcher | undefined,
+	signal: AbortSignal,
+): Promise<QuotaWindow[]> {
+	const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/v1internal:retrieveUserQuotaSummary`, {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			authorization: `Bearer ${accessToken}`,
+			"user-agent": ANTIGRAVITY_USER_AGENT,
+		},
+		body: JSON.stringify({ project: projectId }),
+		dispatcher,
+		signal,
+	});
+	if (!res.ok) return [];
+	const body = rec(await res.json());
+	const groups = Array.isArray(body.groups) ? body.groups : [];
+	const out: QuotaWindow[] = [];
+	for (const g of groups) {
+		const group = rec(g);
+		const name = str(group.displayName) || "Models";
+		const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+		for (const b of buckets) {
+			const bucket = rec(b);
+			const remaining = num(bucket.remainingFraction);
+			if (remaining === null) continue;
+			const reset = Date.parse(str(bucket.resetTime));
+			out.push({
+				scope: `family:${groupFamily(name)}`,
+				label: windowLabel(bucket),
+				fractionLeft: Math.min(Math.max(remaining, 0), 1),
+				resetAt: Number.isNaN(reset) ? null : reset,
+				kind: "limit",
+				group: name,
+			});
+		}
+	}
+	return out;
+}
 
 // OAuth adapter for antigravity. Ignores a.secret: tokens and the project id
 // come from OAuthService. The model string goes upstream verbatim.
@@ -177,9 +241,19 @@ export function createAntigravityAdapter(oauth: OAuthService): ProviderAdapter {
 					label: modelId,
 					fractionLeft: Math.min(Math.max(remaining, 0), 1),
 					resetAt: Number.isNaN(parsed) ? null : parsed,
+					kind: "model",
+					group: FAMILY_GROUP[modelFamily(modelId)] ?? "Other models",
 				});
 			}
-			return windows;
+			// Group limits (weekly / session) come from a second call. Its
+			// failure must not hide the per-model quotas above.
+			let limits: QuotaWindow[] = [];
+			try {
+				limits = await fetchGroupLimits(a.baseUrl, accessToken, projectId, a.dispatcher, a.signal);
+			} catch {
+				limits = [];
+			}
+			return [...limits, ...windows];
 		},
 	};
 }

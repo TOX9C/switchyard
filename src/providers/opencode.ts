@@ -96,6 +96,8 @@ export async function fetchOpencodeGoQuota(a: {
 		const parsed = Date.parse(resetsAt);
 		windows.push({
 			scope: "*",
+			kind: "limit",
+			group: "OpenCode Go",
 			label: key,
 			fractionLeft:
 				status === "rate-limited"
