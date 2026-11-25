@@ -121,7 +121,9 @@ export function Overview() {
 	return (
 		<div class="ov">
 			<div class="ov-main">
-				<h1 class="sr-only">Overview</h1>
+				<div class="page-head">
+					<h1>Dashboard</h1>
+				</div>
 				<ErrorNote error={error} />
 				{notes.map((n) => (
 					<div class="alert" role="status" key={n.id}>

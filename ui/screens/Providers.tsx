@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { apiGet, apiSend } from "../api.ts";
 import { Chevron, Chip, ErrorNote, ExternalIcon, WarnIcon } from "../components.tsx";
+import { ProviderMark } from "../icons.tsx";
 import type {
 	CredentialView,
 	OAuthBegin,
@@ -110,6 +111,7 @@ export function Providers() {
 						<div key={p.id} class={`prov${isOpen ? " prov-open" : ""}`}>
 							<button class="prov-row" onClick={() => toggle(p.id)} aria-expanded={isOpen}>
 								<Chevron open={isOpen} />
+								<ProviderMark id={p.id} size={16} />
 								<span class="prov-name">{p.name}</span>
 								<span class="chips">
 									<Chip>{OAUTH_PROVIDERS.has(p.id) ? "sign-in" : p.builtin === false ? "compatible" : "API key"}</Chip>

@@ -1,12 +1,24 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { apiGet } from "../api.ts";
-import { Chevron, Chip, ErrorNote } from "../components.tsx";
-import { shownLabel, useDisplay } from "../display.ts";
-import { AccountChips, QuotaAccountDetail, headlineWindow } from "../Quota.tsx";
-import { relativeTime, toneFor, type Tone } from "../quota.ts";
-import type { ProviderView, QuotaAccount } from "../types.ts";
-
-type Status = "all" | "low" | "off";
+import { Chip, ErrorNote } from "../components.tsx";
+import { readDisplay, shownLabel, useDisplay, writeDisplay } from "../display.ts";
+import {
+	IconAll,
+	IconChevronDown,
+	IconChevronLeft,
+	IconChevronRight,
+	IconEye,
+	IconEyeOff,
+	IconRefresh,
+	IconUsers,
+	ProviderMark,
+	providerColor,
+} from "../icons.tsx";
+import { PoolChart } from "../PoolChart.tsx";
+import { formatDate, formatIn, formatWhen } from "../poolmath.ts";
+import { QuotaAccountDetail } from "../Quota.tsx";
+import { formatReset, percent, toneFor } from "../quota.ts";
+import type { PoolView, PoolsResponse, QuotaAccount } from "../types.ts";
 
 export const PROVIDER_NAMES: Readonly<Record<string, string>> = {
 	antigravity: "Antigravity",
@@ -14,168 +26,315 @@ export const PROVIDER_NAMES: Readonly<Record<string, string>> = {
 	"opencode-go": "OpenCode Go",
 	"opencode-zen": "OpenCode Zen",
 	nvidia: "NVIDIA",
+	amd: "amd",
 };
 
 export const providerName = (id: string) => PROVIDER_NAMES[id] ?? id;
 
-type Row = { a: QuotaAccount; key: string; off: string | null; tone: Tone; state: string };
+const DAY = 86_400_000;
+const SPAN_DAYS = 14;
+const BACK_DAYS = 3;
 
-function rowFor(a: QuotaAccount, off: string | null): Row {
-	const head = headlineWindow(a);
-	const broken = a.error !== null && a.windows.length === 0;
-	const tone: Tone = off !== null || broken ? "bad" : toneFor(head?.fractionLeft ?? null, false);
-	const state = off !== null ? "turned off" : broken ? "error" : tone === "bad" ? "empty" : tone === "low" ? "low" : "connected";
-	return { a, key: `${a.providerId}/${a.connectionId}`, off, tone, state };
+type Mode = "remaining" | "drain";
+type Future = "same" | "none" | "double";
+
+const FUTURE_LABEL: Record<Future, string> = { same: "Same as now", none: "No usage", double: "Double" };
+
+function windowFor(offsetWeeks: number, now: number): { from: number; to: number } {
+	const start = new Date(now);
+	start.setHours(0, 0, 0, 0);
+	const from = start.getTime() - BACK_DAYS * DAY + offsetWeeks * 7 * DAY;
+	return { from, to: from + SPAN_DAYS * DAY };
+}
+
+function Stat(props: { label: string; children: preact.ComponentChildren }) {
+	return (
+		<div class="pstat">
+			<span class="pstat-label">{props.label}</span>
+			<span class="pstat-value">{props.children}</span>
+		</div>
+	);
+}
+
+function PoolCard(props: {
+	pool: PoolView;
+	from: number;
+	to: number;
+	now: number;
+	mode: Mode;
+	burnHours: number;
+	showAccounts: boolean;
+	quota: Map<string, QuotaAccount>;
+}) {
+	const { pool, now } = props;
+	const prefs = useDisplay();
+	const [open, setOpen] = useState<string | null>(null);
+	const color = providerColor(pool.providerId === "antigravity" && pool.id.endsWith("claude-gpt") ? "claude-code" : pool.providerId);
+	const firstEmpty = pool.firstEmpty;
+	const firstAccount = firstEmpty === null ? undefined : pool.accounts.find((a) => a.connectionKey === firstEmpty.connectionKey);
+	const masked = prefs.maskEmails;
+
+	return (
+		<section class="pool card">
+			<div class="pool-head">
+				<div class="pool-title">
+					<ProviderMark id={pool.providerId} size={16} />
+					<span class="pool-name">{pool.label}</span>
+					<span class="muted">
+						{pool.accountCount} {pool.accountCount === 1 ? "account" : "accounts"}
+					</span>
+				</div>
+			</div>
+			<div class="pool-top">
+				<div class="pool-big">
+					<span class="big-num">{Math.round(pool.remaining)}%</span>
+					<span class="muted">of {pool.capacity}%</span>
+				</div>
+				<div class="pool-stats">
+					<Stat label="Pool empty">
+						{pool.poolEmptyAt === null ? (
+							<span class="muted-strong">Not by {formatDate(now + 30 * DAY)}</span>
+						) : (
+							formatWhen(pool.poolEmptyAt)
+						)}
+					</Stat>
+					<Stat label="First empty">
+						{firstEmpty === null ? (
+							<span class="muted-strong">None in 30 days</span>
+						) : (
+							<>
+								{pool.accountCount > 1 && firstAccount !== undefined && (
+									<span class={`who${masked ? " blurred" : ""}`} title={masked ? undefined : firstAccount.label}>
+										{shownLabel(firstAccount.label, prefs)}
+									</span>
+								)}{" "}
+								{formatIn(firstEmpty.at - now)}
+							</>
+						)}
+					</Stat>
+					<Stat label="Next reset">
+						{pool.nextReset === null ? (
+							<span class="muted-strong">Unknown</span>
+						) : (
+							<>
+								{pool.nextReset.add >= 1 ? `+${Math.round(pool.nextReset.add)}% ` : "Resets "}
+								{formatWhen(pool.nextReset.at)}
+							</>
+						)}
+					</Stat>
+					<Stat label={`Burn, last ${props.burnHours}h`}>
+						{pool.burnPerHour === null ? <span class="muted-strong">Not enough history</span> : `${pool.burnPerHour.toFixed(1)}%/h`}
+					</Stat>
+				</div>
+			</div>
+			<PoolChart pool={pool} from={props.from} to={props.to} now={now} mode={props.mode} color={color} />
+			<div class="legend">
+				<span class="legend-title">Pool</span>
+				<span class="legend-item">
+					<i class="lg-solid" style={{ background: color }} /> Recorded
+				</span>
+				<span class="legend-item">
+					<i class="lg-dash" style={{ color }} /> Projected
+				</span>
+			</div>
+			{props.showAccounts && (
+				<div class="pool-accounts">
+					{pool.accounts
+						.slice()
+						.sort((a, b) => a.fraction - b.fraction)
+						.map((a) => {
+							const q = props.quota.get(a.connectionKey);
+							const isOpen = open === a.connectionKey;
+							return (
+								<div class={`pa${isOpen ? " open" : ""}`} key={a.connectionKey}>
+									<button class="pa-row" onClick={() => setOpen(isOpen ? null : a.connectionKey)} aria-expanded={isOpen}>
+										<IconChevronDown size={14} />
+										<span class="pa-name" title={masked ? undefined : a.label}>
+											{shownLabel(a.label, prefs)}
+										</span>
+										<span class="pa-bar">
+											<span class={`pa-fill tone-${toneFor(a.fraction, false)}`} style={{ width: `${a.fraction * 100}%`, background: color }} />
+										</span>
+										<span class="pa-pct">{percent(a.fraction)}</span>
+										<span class="pa-meta muted">{formatReset(a.resetAt, now) || "no reset reported"}</span>
+										<span class="pa-meta muted">{a.burnPerHour === null ? "—" : `${a.burnPerHour.toFixed(1)}%/h`}</span>
+									</button>
+									{isOpen && q !== undefined && (
+										<div class="pa-body">
+											<QuotaAccountDetail account={q} now={now} />
+										</div>
+									)}
+								</div>
+							);
+						})}
+				</div>
+			)}
+		</section>
+	);
 }
 
 export function Quotas() {
 	const prefs = useDisplay();
+	const [data, setData] = useState<PoolsResponse | null>(null);
 	const [accounts, setAccounts] = useState<QuotaAccount[] | null>(null);
-	const [disabled, setDisabled] = useState<Map<string, string>>(new Map());
 	const [error, setError] = useState<unknown>(null);
 	const [busy, setBusy] = useState(false);
-	const [query, setQuery] = useState("");
-	const [status, setStatus] = useState<Status>("all");
-	const [provider, setProvider] = useState("all");
-	const [open, setOpen] = useState<Set<string>>(new Set());
+	const [tab, setTab] = useState("all");
+	const [mode, setMode] = useState<Mode>("remaining");
+	const [burn, setBurn] = useState(3);
+	const [future, setFuture] = useState<Future>("same");
+	const [showAccounts, setShowAccounts] = useState(false);
+	const [offset, setOffset] = useState(0);
+	const [nonce, setNonce] = useState(0);
 
-	const load = async () => {
-		setBusy(true);
-		setError(null);
-		try {
-			const [q, ps] = await Promise.all([
-				apiGet<{ accounts: QuotaAccount[] }>("/api/quota"),
-				apiGet<ProviderView[]>("/api/providers"),
-			]);
-			const off = new Map<string, string>();
-			for (const p of ps) for (const c of p.connections) if (c.disabled) off.set(`${p.id}/${c.id}`, c.disabled.reason);
-			setDisabled(off);
-			setAccounts(q.accounts);
-		} catch (e) {
-			setError(e);
-		} finally {
-			setBusy(false);
-		}
-	};
+	const { from, to } = windowFor(offset, Date.now());
 
 	useEffect(() => {
-		void load();
-	}, []);
+		let gone = false;
+		setBusy(true);
+		setError(null);
+		Promise.all([
+			apiGet<PoolsResponse>(`/api/quota/pools?from=${from}&to=${to}&burn=${burn}&future=${future}`),
+			apiGet<{ accounts: QuotaAccount[] }>("/api/quota"),
+		])
+			.then(([p, q]) => {
+				if (gone) return;
+				setData(p);
+				setAccounts(q.accounts);
+			})
+			.catch((e) => !gone && setError(e))
+			.finally(() => !gone && setBusy(false));
+		return () => {
+			gone = true;
+		};
+	}, [from, to, burn, future, nonce]);
 
-	const now = Date.now();
-	const rows = (accounts ?? []).map((a) => rowFor(a, disabled.get(`${a.providerId}/${a.connectionId}`) ?? null));
-	const providers = [...new Set(rows.map((r) => r.a.providerId))];
-	const q = query.trim().toLowerCase();
-	const shown = rows
-		.filter((r) => provider === "all" || r.a.providerId === provider)
-		.filter((r) => status === "all" || (status === "off" ? r.tone === "bad" : r.tone === "low" || r.tone === "bad"))
-		.filter((r) => q === "" || r.a.label.toLowerCase().includes(q) || r.a.providerId.includes(q))
-		.sort(
-			(x, y) =>
-				(headlineWindow(x.a)?.fractionLeft ?? 2) - (headlineWindow(y.a)?.fractionLeft ?? 2) ||
-				x.a.label.localeCompare(y.a.label),
-		);
-	const counts = {
-		low: rows.filter((r) => r.tone === "low" || r.tone === "bad").length,
-		off: rows.filter((r) => r.tone === "bad").length,
-	};
-	const allOpen = shown.length > 0 && shown.every((r) => open.has(r.key));
-	const toggle = (k: string) =>
-		setOpen((prev) => {
-			const next = new Set(prev);
-			if (next.has(k)) next.delete(k);
-			else next.add(k);
-			return next;
-		});
+	const quotaByKey = useMemo(
+		() => new Map((accounts ?? []).map((a) => [`${a.providerId}/${a.connectionId}`, a])),
+		[accounts],
+	);
+	const providers = useMemo(() => {
+		const counts = new Map<string, number>();
+		for (const a of accounts ?? []) counts.set(a.providerId, (counts.get(a.providerId) ?? 0) + 1);
+		return [...counts.entries()];
+	}, [accounts]);
+	const loaded = (accounts ?? []).filter((a) => a.error === null && a.windows.length > 0).length;
+	const failed = (accounts ?? []).filter((a) => a.error !== null && (tab === "all" || a.providerId === tab));
+	const pools = (data?.pools ?? []).filter((p) => tab === "all" || p.providerId === tab);
+	const now = data?.now ?? Date.now();
+	const minOffset = -3;
+	const maxOffset = 6;
 
 	return (
-		<div>
+		<div class="page">
 			<div class="page-head">
-				<h1>Quotas</h1>
-				<button class="ghost" disabled={busy} onClick={() => void load()}>
-					{busy ? "Refreshing…" : "Refresh all"}
-				</button>
+				<div class="title-row">
+					<h1>Quota Management</h1>
+					<span class="muted">
+						{accounts === null ? "…" : `${accounts.length} credentials · ${loaded} loaded`}
+					</span>
+				</div>
+				<div class="row">
+					<button class="btn-soft" onClick={() => writeDisplay({ ...readDisplay(), maskEmails: !prefs.maskEmails })}>
+						{prefs.maskEmails ? <IconEye /> : <IconEyeOff />}
+						{prefs.maskEmails ? "Show emails" : "Hide emails"}
+					</button>
+					<button class="btn-primary" disabled={busy} onClick={() => setNonce((n) => n + 1)}>
+						<IconRefresh />
+						{busy ? "Refreshing…" : "Refresh all credentials"}
+					</button>
+				</div>
 			</div>
 			<ErrorNote error={error} />
 
-			<div class="toolbar">
-				<span class="muted num">{rows.length} accounts</span>
-				<input
-					class="search"
-					type="search"
-					placeholder="Search accounts…"
-					value={query}
-					onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-				/>
+			<div class="tabs" role="tablist" aria-label="Provider">
+				<button role="tab" aria-selected={tab === "all"} class={tab === "all" ? "on" : ""} onClick={() => setTab("all")}>
+					<IconAll size={15} /> All <span class="count">{accounts?.length ?? 0}</span>
+				</button>
+				{providers.map(([id, n]) => (
+					<button role="tab" key={id} aria-selected={tab === id} class={tab === id ? "on" : ""} onClick={() => setTab(id)}>
+						<ProviderMark id={id} size={15} /> {providerName(id)} <span class="count">{n}</span>
+					</button>
+				))}
+			</div>
+
+			<div class="controls">
 				<div class="seg">
-					{(
-						[
-							["all", "All", rows.length],
-							["low", "Attention", counts.low],
-							["off", "Off", counts.off],
-						] as const
-					).map(([v, l, n]) => (
-						<button key={v} class={status === v ? "on" : ""} aria-pressed={status === v} onClick={() => setStatus(v)}>
-							{l} <span class="num muted">{n}</span>
+					<button class={mode === "remaining" ? "on" : ""} onClick={() => setMode("remaining")}>
+						Remaining
+					</button>
+					<button class={mode === "drain" ? "on" : ""} onClick={() => setMode("drain")}>
+						Drain rate
+					</button>
+				</div>
+				<div class="seg labeled">
+					<span class="seg-label">Burn rate</span>
+					{[1, 3, 6].map((h) => (
+						<button key={h} class={burn === h ? "on" : ""} onClick={() => setBurn(h)}>
+							{h}h
 						</button>
 					))}
 				</div>
-				{providers.length > 1 && (
-					<div class="seg">
-						{["all", ...providers].map((p) => (
-							<button key={p} class={provider === p ? "on" : ""} aria-pressed={provider === p} onClick={() => setProvider(p)}>
-								{p === "all" ? "Every provider" : providerName(p)}
-							</button>
+				<label class="seg labeled select-wrap">
+					<span class="seg-label">Future usage</span>
+					<select value={future} onChange={(e) => setFuture((e.target as HTMLSelectElement).value as Future)}>
+						{(Object.keys(FUTURE_LABEL) as Future[]).map((f) => (
+							<option key={f} value={f}>
+								{FUTURE_LABEL[f]}
+							</option>
 						))}
-					</div>
-				)}
-				<button
-					class="ghost tb-end"
-					onClick={() => setOpen(allOpen ? new Set() : new Set(shown.map((r) => r.key)))}
-				>
-					{allOpen ? "Collapse all" : "Expand all"}
+					</select>
+				</label>
+				<button class={`btn-soft${showAccounts ? " on" : ""}`} aria-pressed={showAccounts} onClick={() => setShowAccounts((v) => !v)}>
+					<IconUsers size={15} /> Accounts
 				</button>
+				<div class="range">
+					<span class="muted">
+						{formatDate(from)} to {formatDate(to - DAY)}
+					</span>
+					<button class="icon-btn" disabled={offset <= minOffset} onClick={() => setOffset((o) => o - 1)} aria-label="Earlier">
+						<IconChevronLeft />
+					</button>
+					<button class="btn-soft" disabled={offset === 0} onClick={() => setOffset(0)}>
+						Today
+					</button>
+					<button class="icon-btn" disabled={offset >= maxOffset} onClick={() => setOffset((o) => o + 1)} aria-label="Later">
+						<IconChevronRight />
+					</button>
+				</div>
 			</div>
 
-			{accounts === null ? (
-				<div class="empty">{busy ? "Asking every account for its quota…" : ""}</div>
-			) : shown.length === 0 ? (
-				<div class="empty">No accounts match.</div>
-			) : (
-				<div class="list">
-					{shown.map((r) => {
-						const isOpen = open.has(r.key);
-						return (
-							<div class={`acct${isOpen ? " acct-open" : ""}`} key={r.key}>
-								<button class="acct-row" aria-expanded={isOpen} onClick={() => toggle(r.key)}>
-									<Chevron open={isOpen} />
-									<span class="acct-main">
-										<span class="acct-top">
-											<span class="acct-name">{shownLabel(r.a.label, prefs)}</span>
-											<Chip tone={r.tone}>{r.state}</Chip>
-											<Chip>{providerName(r.a.providerId)}</Chip>
-										</span>
-										<span class="acct-sub">
-											{r.off !== null ? (
-												<span class="muted fs-12 clamp-1">{r.off}</span>
-											) : r.a.error !== null && r.a.windows.length === 0 ? (
-												<span class="muted fs-12 clamp-1">{r.a.error}</span>
-											) : (
-												<AccountChips account={r.a} />
-											)}
-										</span>
-									</span>
-									<span class="muted fs-12 num acct-time">{relativeTime(r.a.fetchedAt, now)}</span>
-								</button>
-								{isOpen && (
-									<div class="acct-body">
-										<QuotaAccountDetail account={r.a} now={now} />
-									</div>
-								)}
-							</div>
-						);
-					})}
-				</div>
+			{data === null && busy && <div class="card empty-card">Reading every account's quota…</div>}
+			{data !== null && pools.length === 0 && <div class="card empty-card">No quota reported for this provider.</div>}
+			{pools.map((p) => (
+				<PoolCard
+					key={p.id}
+					pool={p}
+					from={data?.from ?? from}
+					to={data?.to ?? to}
+					now={now}
+					mode={mode}
+					burnHours={burn}
+					showAccounts={showAccounts}
+					quota={quotaByKey}
+				/>
+			))}
+
+			{failed.length > 0 && (
+				<section class="card">
+					<div class="card-head">
+						<span class="card-title">Not loaded</span>
+						<span class="muted">{failed.length}</span>
+					</div>
+					{failed.map((a) => (
+						<div class="failed-row" key={`${a.providerId}/${a.connectionId}`}>
+							<ProviderMark id={a.providerId} size={14} />
+							<span class="failed-name">{shownLabel(a.label, prefs)}</span>
+							<Chip tone="bad">error</Chip>
+							<span class="muted failed-why">{a.error}</span>
+						</div>
+					))}
+				</section>
 			)}
 		</div>
 	);

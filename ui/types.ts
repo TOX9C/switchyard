@@ -176,6 +176,8 @@ export type AppSettings = {
 	defaultKeyStrategy: KeyStrategy;
 	autoDisableAccounts: boolean;
 	startupChecks: boolean;
+	accountOrder: "soonest-reset" | "least-recent";
+	quotaSampleMinutes: number;
 };
 
 export type UsageStats = {
@@ -194,3 +196,31 @@ export type UsageAccountNode = { connectionId: string; label: string; stats: Usa
 export type UsageModelNode = { model: string; stats: UsageStats; accounts: UsageAccountNode[] };
 export type UsageProviderNode = { id: string; label: string; stats: UsageStats; models: UsageModelNode[] };
 export type UsageTree = { total: UsageStats; providers: UsageProviderNode[] };
+
+export type PoolAccountView = {
+	connectionKey: string;
+	label: string;
+	fraction: number;
+	resetAt: number | null;
+	periodMs: number | null;
+	burnPerHour: number | null;
+};
+
+export type PoolView = {
+	id: string;
+	label: string;
+	providerId: string;
+	accountCount: number;
+	capacity: number;
+	remaining: number;
+	burnPerHour: number | null;
+	poolEmptyAt: number | null;
+	firstEmpty: { at: number; connectionKey: string } | null;
+	nextReset: { at: number; add: number } | null;
+	recorded: Array<[number, number]>;
+	projected: Array<[number, number]>;
+	resets: Array<{ at: number; add: number }>;
+	accounts: PoolAccountView[];
+};
+
+export type PoolsResponse = { now: number; from: number; to: number; pools: PoolView[] };

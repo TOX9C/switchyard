@@ -48,12 +48,14 @@ export function Settings() {
 	const [error, setError] = useState<unknown>(null);
 	const [saved, setSaved] = useState<string | null>(null);
 	const [minutes, setMinutes] = useState("");
+	const [sample, setSample] = useState("");
 
 	useEffect(() => {
 		apiGet<AppSettings>("/api/settings")
 			.then((v) => {
 				setS(v);
 				setMinutes(String(v.affinityMinutes));
+				setSample(String(v.quotaSampleMinutes));
 			})
 			.catch(setError);
 		apiGet<{ notifications: Notification[] }>("/api/notifications")
@@ -67,6 +69,7 @@ export function Settings() {
 			const next = await apiSend<AppSettings>("PUT", "/api/settings", patch);
 			setS(next);
 			setMinutes(String(next.affinityMinutes));
+			setSample(String(next.quotaSampleMinutes));
 			setSaved(what);
 			if (patch.autoDisableAccounts === false) setNotes([]);
 		} catch (e) {
@@ -81,6 +84,16 @@ export function Settings() {
 			return;
 		}
 		if (n !== s.affinityMinutes) void save({ affinityMinutes: n }, "Stickiness");
+	};
+
+	const commitSample = () => {
+		const n = Number(sample);
+		const valid = Number.isInteger(n) && (n === 0 || (n >= 5 && n <= 1440));
+		if (s === null || !valid) {
+			setSample(String(s?.quotaSampleMinutes ?? ""));
+			return;
+		}
+		if (n !== s.quotaSampleMinutes) void save({ quotaSampleMinutes: n }, "Quota history");
 	};
 
 	return (
@@ -121,6 +134,43 @@ export function Settings() {
 							hint="Accounts with no quota left for the requested model go to the back of the line until they reset."
 						>
 							<Toggle label="Quota-aware rotation" on={s.quotaAwareRouting} onChange={(v) => void save({ quotaAwareRouting: v }, "Rotation")} />
+						</Setting>
+						<Setting
+							title="Account order"
+							hint="Which account a new conversation starts on. Soonest reset first spends quota that would otherwise be lost when it resets; least recent spreads conversations evenly."
+						>
+							<select
+								value={s.accountOrder}
+								onChange={(e) =>
+									void save(
+										{ accountOrder: (e.target as HTMLSelectElement).value as AppSettings["accountOrder"] },
+										"Account order",
+									)
+								}
+								aria-label="Account order"
+							>
+								<option value="soonest-reset">Soonest reset first</option>
+								<option value="least-recent">Least recently used</option>
+							</select>
+						</Setting>
+						<Setting
+							title="Quota history"
+							hint="How often Direct reads every account's quota in the background so Quota Management can draw history and burn rate. 0 turns it off; quotas then refresh only when you open the screen."
+						>
+							<span class="row">
+								<input
+									class="num-input iw-64"
+									type="number"
+									min={0}
+									max={1440}
+									value={sample}
+									onInput={(e) => setSample((e.target as HTMLInputElement).value)}
+									onBlur={commitSample}
+									onKeyDown={(e) => e.key === "Enter" && commitSample()}
+									aria-label="Quota history minutes"
+								/>
+								<span class="muted fs-12">min</span>
+							</span>
 						</Setting>
 						<Setting title="Default key strategy" hint="Used for connections you add from now on. Existing connections keep theirs.">
 							<select

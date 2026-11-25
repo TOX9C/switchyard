@@ -60,7 +60,9 @@ test("buildPool: recorded line carries each account forward; burn comes from dro
 	});
 	assert.equal(p.capacity, 200);
 	assert.equal(p.remaining, 150);
-	assert.deepEqual(p.recorded.slice(0, 3), [[6 * H, 80], [7 * H, 180], [8 * H, 165]]);
+	// b is not sampled until 7h; it counts at its first known value (1.0)
+	// from the start, so the pool line never dips while accounts load.
+	assert.deepEqual(p.recorded.slice(0, 3), [[6 * H, 180], [7 * H, 180], [8 * H, 165]]);
 	// Window 7h..10h: a starts at 0.8 (carried from 6h), drops to 0.65 and
 	// 0.5, so 0.3 over 3h = 10 points/h; b stays full.
 	assert.ok(Math.abs((p.burnPerHour ?? 0) - 10) < 1e-9);
@@ -143,4 +145,27 @@ test("buildPool: far ranges and tiny periods stay bounded", () => {
 	});
 	assert.ok(Date.now() - started < 2_000);
 	assert.ok(p.projected.length <= 20_001);
+});
+
+test("buildPool: samples seconds apart merge into one point; a no-op reset is not reported first", () => {
+	const p = buildPool({
+		id: "x",
+		label: "X",
+		providerId: "p",
+		accounts: [
+			{ connectionKey: "p/a", label: "a", fraction: 1, resetAt: 2 * H, periodMs: 7 * D },
+			{ connectionKey: "p/b", label: "b", fraction: 0.5, resetAt: 5 * H, periodMs: 7 * D },
+		],
+		samples: [
+			{ connectionKey: "p/a", at: H, fraction: 1 },
+			{ connectionKey: "p/b", at: H + 300, fraction: 0.5 },
+		],
+		now: H + 1_000,
+		from: 0,
+		to: 10 * H,
+		burnMs: 3 * H,
+		futureFactor: 0,
+	});
+	assert.deepEqual(p.recorded, [[H + 300, 150], [H + 1_000, 150]]);
+	assert.deepEqual(p.nextReset, { at: 5 * H, add: 50 });
 });
