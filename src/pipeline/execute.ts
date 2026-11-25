@@ -380,6 +380,7 @@ export async function executeRequest(
 				model: route.model,
 				now: deps.now,
 				secrets,
+				hideUsageChunk: route.clientProtocol === "openai-chat" && !clientAskedForUsage(req.body),
 			});
 			switch (sr.kind) {
 				case "success":
@@ -702,4 +703,10 @@ export function timingFor(
 		genMs: measured && outputTokens !== null && outputTokens > 0 ? Math.max(0, finishedMs - firstTokenAt) : null,
 		genOutputTokens: measured && outputTokens !== null && outputTokens > 0 ? outputTokens : null,
 	};
+}
+
+function clientAskedForUsage(body: unknown): boolean {
+	if (typeof body !== "object" || body === null) return false;
+	const opts = (body as { stream_options?: unknown }).stream_options;
+	return typeof opts === "object" && opts !== null && (opts as { include_usage?: unknown }).include_usage === true;
 }

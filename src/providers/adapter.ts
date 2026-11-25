@@ -124,6 +124,13 @@ export function createGenericAdapter(): ProviderAdapter {
 
 			if (isJsonProtocol(up)) {
 				body = { ...translated, stream: a.stream };
+				// OpenAI-style streams report token usage only when asked;
+				// without it every streamed request would count as unknown.
+				if (up === "openai-chat" && a.stream) {
+					const prior = translated.stream_options;
+					const opts = typeof prior === "object" && prior !== null ? prior : {};
+					body = { ...(body as Record<string, unknown>), stream_options: { ...opts, include_usage: true } };
+				}
 				if (up === "openai-chat") url = `${base}/chat/completions`;
 				else if (up === "openai-responses") url = `${base}/responses`;
 				else url = `${base}/messages`;

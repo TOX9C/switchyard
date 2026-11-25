@@ -818,3 +818,43 @@ test("403 on the only key keeps it usable and reports the provider reason", asyn
 		await cleanup(f);
 	}
 });
+
+const USAGE_ONLY = `{"id":"chatcmpl-x","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":11}}`;
+
+test("streamed chat requests ask the upstream for usage; the usage-only chunk is hidden unless the client asked", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A", priority: 1 }] });
+	try {
+		const events = [chatChunk("Hi"), `{"id":"chatcmpl-x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`, USAGE_ONLY, "[DONE]"];
+		f.mock.setScript("sec-A", sseScript(events));
+		const plain = run(f, { stream: true });
+		await plain.p;
+		const sent = JSON.parse(f.mock.requests[0]!.body) as { stream_options?: { include_usage?: boolean } };
+		assert.equal(sent.stream_options?.include_usage, true);
+		assert.ok(plain.sink.bodyText.includes("Hi"));
+		assert.ok(!plain.sink.bodyText.includes('"choices":[]'), "usage-only chunk hidden");
+
+		const asked = run(f, {
+			stream: true,
+			body: { model: "m", stream: true, stream_options: { include_usage: true }, messages: [{ role: "user", content: "x" }] },
+		});
+		await asked.p;
+		assert.ok(asked.sink.bodyText.includes('"choices":[]'), "usage-only chunk kept when requested");
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("usage from the usage-only chunk is recorded", async () => {
+	const deltas: UsageDelta[] = [];
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A", priority: 1 }] });
+	try {
+		f.depsEnv.deps.usage = (d) => deltas.push(d);
+		f.mock.setScript("sec-A", sseScript([chatChunk("Hi"), `{"id":"chatcmpl-x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`, USAGE_ONLY, "[DONE]"]));
+		const r = run(f, { stream: true });
+		await r.p;
+		assert.equal(deltas[0]?.inputTokens, 7);
+		assert.equal(deltas[0]?.outputTokens, 11);
+	} finally {
+		await cleanup(f);
+	}
+});

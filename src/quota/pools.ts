@@ -131,15 +131,19 @@ function accountBurn(samples: PoolSample[], current: number, now: number, burnMs
 }
 
 function recordedSeries(accounts: PoolAccount[], samples: PoolSample[], from: number, now: number): Array<[number, number]> {
-	const known = new Map<string, number>();
-	const out: Array<[number, number]> = [];
 	const keys = new Set(accounts.map((a) => a.connectionKey));
 	const sorted = samples.filter((s) => keys.has(s.connectionKey) && s.at <= now).sort((a, b) => a.at - b.at);
+	// Accounts count at their first known value until sampled, so the line
+	// does not dip while one refresh's accounts arrive milliseconds apart.
+	const known = new Map<string, number>();
+	for (const s of sorted) if (!known.has(s.connectionKey)) known.set(s.connectionKey, s.fraction);
+	const out: Array<[number, number]> = [];
 	for (const s of sorted) {
 		known.set(s.connectionKey, s.fraction);
 		if (s.at < from) continue;
 		const value = [...known.values()].reduce((n, f) => n + f * 100, 0);
-		if (out.length > 0 && out.at(-1)![0] === s.at) out[out.length - 1] = [s.at, value];
+		// One refresh round lands within a minute: keep it as one point.
+		if (out.length > 0 && s.at - out.at(-1)![0] < MIN) out[out.length - 1] = [s.at, value];
 		else out.push([s.at, value]);
 	}
 	const current = accounts.reduce((n, a) => n + a.fraction * 100, 0);
@@ -183,6 +187,9 @@ export function buildPool(input: {
 	let poolEmptyAt: number | null = null;
 	let firstEmpty: PoolView["firstEmpty"] = null;
 	let firstReset: { at: number; add: number } | null = null;
+	// A reset that adds nothing (account already full) is reported only when
+	// no later reset adds quota.
+	let fallbackReset = false;
 
 	let t = now;
 	let steps = 0;
@@ -215,7 +222,10 @@ export function buildPool(input: {
 				}
 			}
 			const event = { at: soonest, add: Math.round(add) };
-			if (firstReset === null) firstReset = event;
+			if (firstReset === null || (firstReset.add < 1 && event.add >= 1 && fallbackReset)) {
+				fallbackReset = firstReset === null && event.add < 1;
+				firstReset = event;
+			}
 			if (soonest < input.to) {
 				resets.push(event);
 				projected.push([soonest, f.reduce((n, x) => n + x * 100, 0)]);

@@ -27,6 +27,19 @@ export interface StreamRunContext {
 	now: () => number;
 	// Exact credential literals to redact from any upstream-derived text.
 	secrets?: readonly string[];
+	// Drop the trailing usage-only chunk (empty choices) on same-protocol
+	// passthrough when the client did not ask for usage itself.
+	hideUsageChunk?: boolean;
+}
+
+function isUsageOnlyChunk(data: string): boolean {
+	if (!data.includes('"usage"') || !data.includes('"choices"')) return false;
+	try {
+		const j = JSON.parse(data) as { choices?: unknown; usage?: unknown };
+		return Array.isArray(j.choices) && j.choices.length === 0 && typeof j.usage === "object" && j.usage !== null;
+	} catch {
+		return false;
+	}
 }
 
 export type StreamRunResult =
@@ -238,7 +251,9 @@ export async function runUpstreamStream(
 			if (u !== null) usage = mergeUsage(usage, u);
 			const r = processChunks(toChat.push(ev));
 			if (r !== null) return r;
-			if (ctx.sameProtocol) writeOut(encodeSse(ev));
+			if (ctx.sameProtocol && !(ctx.hideUsageChunk === true && isUsageOnlyChunk(ev.data))) {
+				writeOut(encodeSse(ev));
+			}
 			// [DONE] is the terminal upstream event: stop reading immediately
 			// even if the upstream keeps the socket open.
 			if (isDone) break;
