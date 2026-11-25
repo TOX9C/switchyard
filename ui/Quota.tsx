@@ -1,105 +1,85 @@
-import { useState } from "preact/hooks";
-import { formatReset, percent, summarize } from "./quota.ts";
+import { Bar, Dot, Eyebrow } from "./components.tsx";
+import { formatReset, groupWindows, limitTitle, percent, toneFor } from "./quota.ts";
 import type { QuotaAccount, QuotaWindow } from "./types.ts";
 
-export function QuotaBar(props: { fractionLeft: number }) {
-	const f = Math.min(1, Math.max(0, props.fractionLeft));
-	const p = Math.round(f * 100);
-	const tone =
-		props.fractionLeft < 0.1
-			? "quota-fill quota-err"
-			: props.fractionLeft < 0.3
-				? "quota-fill quota-warn"
-				: "quota-fill";
-	return (
-		<span class="quota-bar" role="img" aria-label={`${p}% quota remaining`}>
-			<span class={tone} style={{ width: `${p}%` }} />
-		</span>
-	);
-}
-
-function WindowLine(props: { w: QuotaWindow }) {
+// Headline limit: weekly / session / 5-hour. Large % left over a 4px bar.
+function LimitItem(props: { w: QuotaWindow; now: number }) {
 	const { w } = props;
 	return (
-		<div class="quota-win">
-			<span class="quota-win-label mono-inline">{w.label}</span>
-			<QuotaBar fractionLeft={w.fractionLeft} />
-			<span class="num">{percent(w.fractionLeft)}</span>
-			<span class="muted fs-12">{formatReset(w.resetAt, Date.now())}</span>
+		<div class="limit">
+			<div class="limit-head">
+				<span class="limit-title">{limitTitle(w)}</span>
+				<Dot tone={toneFor(w.fractionLeft, false)} />
+			</div>
+			<div class="limit-value num">{percent(w.fractionLeft)}</div>
+			<Bar fraction={w.fractionLeft} size={4} />
+			<div class="limit-reset muted">{formatReset(w.resetAt, props.now) || " "}</div>
 		</div>
 	);
 }
 
-// Compact one-line summary used on Overview: provider, label, lowest window.
-export function QuotaAccountLine(props: { account: QuotaAccount }) {
-	const { account } = props;
-	const s = summarize(account.windows);
-	const modelWindows = account.windows.filter((w) => w.scope !== "*");
-	const modelScopes = new Set(modelWindows.map((w) => w.scope));
-	const fullModels = new Set(
-		modelWindows.filter((w) => w.fractionLeft >= 0.999).map((w) => w.scope),
-	).size;
+function ModelItem(props: { w: QuotaWindow; now: number }) {
+	const { w } = props;
+	const tone = toneFor(w.fractionLeft, false);
 	return (
-		<div class="quota-row">
-			<span class="quota-who">
-				<span class="strong">{account.providerId}</span>{" "}
-				<span class="muted">{account.label}</span>
-			</span>
-			{account.error !== null ? (
-				<span class="muted fs-12 grow">{account.error}</span>
-			) : s.lowest === null ? (
-				<span class="muted fs-12">No quota data.</span>
-			) : (
-				<>
-					<QuotaBar fractionLeft={s.lowest.fractionLeft} />
-					<span class="num">{percent(s.lowest.fractionLeft)}</span>
-					<span class="muted fs-12">
-						{formatReset(s.lowest.resetAt, Date.now())}
-					</span>
-					{modelScopes.size > 0 && (
-						<span class="muted fs-12">
-							{fullModels} of {modelScopes.size} models full
-						</span>
-					)}
-				</>
+		<div class="model">
+			<div class="model-head">
+				<span class="model-name" title={w.label}>
+					{w.label}
+				</span>
+				{tone !== "ok" && <Dot tone={tone} />}
+				<span class="model-pct num">{percent(w.fractionLeft)}</span>
+			</div>
+			<Bar fraction={w.fractionLeft} />
+			<div class="model-reset muted">{formatReset(w.resetAt, props.now)}</div>
+		</div>
+	);
+}
+
+// Every quota an account has: limits first, then model quotas by group.
+export function QuotaAccountDetail(props: { account: QuotaAccount; now?: number }) {
+	const { account } = props;
+	const now = props.now ?? Date.now();
+	const { limits, groups } = groupWindows(account.windows);
+	return (
+		<div class="quota-detail">
+			{account.error !== null && (
+				<div class="quiet-line">
+					<Dot tone="bad" />
+					<span class="muted">{account.error}</span>
+				</div>
+			)}
+			{limits.length > 0 && (
+				<div class="limits">
+					{limits.map((w) => (
+						<LimitItem key={`${w.scope}:${w.label}`} w={w} now={now} />
+					))}
+				</div>
+			)}
+			{groups.map((g) => (
+				<div class="model-group" key={g.name}>
+					<Eyebrow>
+						{g.name} · {g.models.length}
+					</Eyebrow>
+					<div class="model-grid">
+						{g.models.map((w) => (
+							<ModelItem key={w.scope} w={w} now={now} />
+						))}
+					</div>
+				</div>
+			))}
+			{account.error === null && account.windows.length === 0 && (
+				<div class="muted">No quota reported.</div>
 			)}
 		</div>
 	);
 }
 
-// Full per-connection quota list used on Providers.
-export function QuotaAccountDetail(props: { account: QuotaAccount }) {
-	const { account } = props;
-	const [showAll, setShowAll] = useState(false);
-	if (account.error !== null) {
-		return <div class="muted fs-12">{account.error}</div>;
-	}
-	const global = account.windows
-		.filter((w) => w.scope === "*")
-		.sort((a, b) => a.label.localeCompare(b.label));
-	const perModel = account.windows
-		.filter((w) => w.scope !== "*")
-		.sort(
-			(a, b) =>
-				a.fractionLeft - b.fractionLeft || a.label.localeCompare(b.label),
-		);
-	const shown = showAll ? perModel : perModel.slice(0, 5);
-	return (
-		<div>
-			{global.map((w) => (
-				<WindowLine key={`*:${w.label}`} w={w} />
-			))}
-			{shown.map((w) => (
-				<WindowLine key={w.scope} w={w} />
-			))}
-			{perModel.length > 5 && (
-				<button class="mt-8" onClick={() => setShowAll((v) => !v)}>
-					{showAll ? "Show fewer" : `Show all ${perModel.length} models`}
-				</button>
-			)}
-			{account.windows.length === 0 && (
-				<div class="muted fs-12">No quota windows.</div>
-			)}
-		</div>
-	);
+// The single most constrained window, preferring headline limits.
+export function headlineWindow(account: QuotaAccount): QuotaWindow | null {
+	const { limits, groups } = groupWindows(account.windows);
+	const pool = limits.length > 0 ? limits : groups.flatMap((g) => g.models);
+	let low: QuotaWindow | null = null;
+	for (const w of pool) if (low === null || w.fractionLeft < low.fractionLeft) low = w;
+	return low;
 }

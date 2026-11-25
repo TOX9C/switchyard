@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { apiGet, apiSend } from "../api.ts";
-import { ErrorNote, ExternalIcon, WarnIcon } from "../components.tsx";
+import { Dot, ErrorNote, ExternalIcon, WarnIcon } from "../components.tsx";
 import type {
 	CredentialView,
 	OAuthBegin,
@@ -116,7 +116,7 @@ export function Providers() {
 								</span>
 								<span class="prov-status">
 									{att > 0 ? (
-										<span class="status-err">{att} need attention</span>
+										<span class="status"><Dot tone="bad" />{att} need attention</span>
 									) : p.connections.length === 0 ? (
 										<span class="muted">Not set up</span>
 									) : (

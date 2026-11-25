@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 import { apiSend } from "../api.ts";
-import { ErrorNote, Field, WarnIcon } from "../components.tsx";
+import { Dot, ErrorNote, Field } from "../components.tsx";
 import { formatDuration } from "../format.ts";
 import { QuotaAccountDetail } from "../Quota.tsx";
 import type {
@@ -107,23 +107,25 @@ export function ConnectionDetail(props: {
 				</span>
 				<span class="prov-status muted">
 					{c.disabled !== null && (
-						<span class="badge badge-err">Disabled</span>
+						<span class="status">
+							<Dot tone="bad" />
+							off
+						</span>
 					)}{" "}
-					{open ? "Hide" : "Manage"}
+					{open ? "hide" : "manage"}
 				</span>
 			</button>
 			{open && (
 				<div>
 					<ErrorNote error={error} />
 					{c.disabled !== null && (
-						<div class="notice" role="status">
-							<WarnIcon />
+						<div class="quiet-line" role="status">
+							<Dot tone="bad" />
 							<span class="grow">
-								<span class="badge badge-err">Disabled</span>{" "}
-								{c.disabled.reason}
+								Turned off — {c.disabled.reason}
 							</span>
-							<button disabled={checking} onClick={checkAgain}>
-								{checking ? "Checking…" : "Check again"}
+							<button class="text-btn" disabled={checking} onClick={checkAgain}>
+								{checking ? "checking…" : "check again"}
 							</button>
 							{checkMsg !== null && (
 								<span class="muted fs-12">{checkMsg}</span>
@@ -146,7 +148,7 @@ export function ConnectionDetail(props: {
 					<div>
 						<div class="section-head">
 							<h2>Quota</h2>
-							<button onClick={props.onRefreshQuota}>Refresh quota</button>
+							<button class="text-btn" onClick={props.onRefreshQuota}>refresh</button>
 						</div>
 						{props.quotaPending ? (
 							<div class="muted fs-12">Loading quota…</div>

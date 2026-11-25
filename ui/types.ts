@@ -149,6 +149,8 @@ export type QuotaWindow = {
 	label: string;
 	fractionLeft: number;
 	resetAt: number | null;
+	kind?: "limit" | "model";
+	group?: string;
 };
 
 export type QuotaAccount = {

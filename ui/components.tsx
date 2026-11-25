@@ -1,4 +1,5 @@
 import type { ComponentChildren } from "preact";
+import type { Tone } from "./quota.ts";
 
 export function WarnIcon() {
 	return (
@@ -41,7 +42,7 @@ export function ErrorNote(props: { error: unknown }) {
 	const msg = props.error instanceof Error ? props.error.message : String(props.error);
 	return (
 		<div class="notice" role="alert">
-			<WarnIcon />
+			<Dot tone="bad" />
 			<span>{msg}</span>
 		</div>
 	);
@@ -52,10 +53,61 @@ export function Status(props: { status: string; httpStatus: number | null }) {
 		props.status === "error" ||
 		props.status === "cancelled" ||
 		(props.httpStatus !== null && props.httpStatus >= 400);
+	const tone: Tone = props.status === "running" ? "idle" : bad ? "bad" : "ok";
 	return (
-		<span class={bad ? "status-err" : "status-ok num"}>
+		<span class="status num">
+			<Dot tone={tone} />
 			{props.httpStatus !== null ? props.httpStatus : props.status}
 		</span>
+	);
+}
+
+// The only place colour may appear: a small status dot.
+export function Dot(props: { tone: Tone; label?: string }) {
+	return (
+		<span
+			class={`dot dot-${props.tone}`}
+			role={props.label === undefined ? undefined : "img"}
+			aria-label={props.label}
+			aria-hidden={props.label === undefined ? "true" : undefined}
+		/>
+	);
+}
+
+// Quota bar: full = 100% left.
+export function Bar(props: { fraction: number; size?: 2 | 4 }) {
+	const p = Math.round(Math.min(1, Math.max(0, props.fraction)) * 100);
+	return (
+		<span
+			class={`bar bar-${props.size ?? 2}`}
+			role="img"
+			aria-label={`${p}% left`}
+		>
+			<span class="bar-fill" style={{ width: `${p}%` }} />
+		</span>
+	);
+}
+
+export function Eyebrow(props: { children: ComponentChildren }) {
+	return <div class="eyebrow">{props.children}</div>;
+}
+
+// Signature element: a hexagon outline in a soft white glow. `level` (0..1)
+// sets the glow's brightness, so fewer ready accounts means a dimmer glow.
+export function Beacon(props: { level: number }) {
+	const level = Math.min(1, Math.max(0, props.level));
+	return (
+		<div class="beacon" aria-hidden="true">
+			<div class="beacon-glow" style={{ opacity: 0.25 + 0.75 * level }} />
+			<svg class="beacon-hex" viewBox="0 0 100 100" width="64" height="64">
+				<polygon
+					points="50,4 90,27 90,73 50,96 10,73 10,27"
+					fill="#000"
+					stroke="#FAFAFA"
+					stroke-width="1.5"
+				/>
+			</svg>
+		</div>
 	);
 }
 

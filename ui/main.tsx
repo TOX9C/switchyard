@@ -6,10 +6,12 @@ import { Providers } from "./screens/Providers.tsx";
 import { Usage } from "./screens/Usage.tsx";
 import { Logs } from "./screens/Logs.tsx";
 import { Proxy } from "./screens/Proxy.tsx";
+import { Quotas } from "./screens/Quotas.tsx";
 
 const ROUTES = [
 	["overview", "Overview"],
 	["providers", "Providers"],
+	["quotas", "Quotas"],
 	["usage", "Usage"],
 	["logs", "Logs"],
 	["proxy", "Proxy"],
@@ -33,8 +35,11 @@ function App() {
 	return (
 		<div>
 			<header class="topnav">
-				<a class="brand" href="#/overview">
-					OmniRoute Direct
+				<a class="brand" href="#/overview" aria-label="OmniRoute Direct">
+					<svg viewBox="0 0 100 100" width="14" height="14" aria-hidden="true">
+						<polygon points="50,4 90,27 90,73 50,96 10,73 10,27" fill="none" stroke="currentColor" stroke-width="9" />
+					</svg>
+					direct
 				</a>
 				<nav>
 					{ROUTES.map(([r, label]) => (
@@ -52,6 +57,7 @@ function App() {
 			<main>
 				{route === "overview" && <Overview />}
 				{route === "providers" && <Providers />}
+				{route === "quotas" && <Quotas />}
 				{route === "usage" && <Usage />}
 				{route === "logs" && <Logs />}
 				{route === "proxy" && <Proxy />}
