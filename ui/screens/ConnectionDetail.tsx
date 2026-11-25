@@ -1,13 +1,15 @@
 import { useState } from "preact/hooks";
 import { apiSend } from "../api.ts";
-import { ErrorNote, Field } from "../components.tsx";
+import { ErrorNote, Field, WarnIcon } from "../components.tsx";
 import { formatDuration } from "../format.ts";
+import { QuotaAccountDetail } from "../Quota.tsx";
 import type {
 	ConnectionView,
 	CredentialView,
 	KeyPolicy,
 	ProviderModel,
 	ProviderView,
+	QuotaAccount,
 } from "../types.ts";
 import { connKey } from "./Providers.tsx";
 import { CredentialsTable, type RunFn } from "./CredentialsTable.tsx";
@@ -40,12 +42,17 @@ export function ConnectionDetail(props: {
 	connection: ConnectionView;
 	credentials: CredentialView[];
 	models: ProviderModel[];
+	quotaAccount: QuotaAccount | null;
+	quotaPending: boolean;
+	onRefreshQuota: () => void;
 	onChanged: () => void;
 }) {
 	const { provider: p, connection: c } = props;
 	const base = `/api/providers/${p.id}/connections/${c.id}`;
 	const [error, setError] = useState<unknown>(null);
 	const [open, setOpen] = useState(false);
+	const [checking, setChecking] = useState(false);
+	const [checkMsg, setCheckMsg] = useState<string | null>(null);
 
 	const run: RunFn = async (fn) => {
 		setError(null);
@@ -70,6 +77,23 @@ export function ConnectionDetail(props: {
 		return k.state.status;
 	};
 
+	const checkAgain = async () => {
+		setChecking(true);
+		setCheckMsg(null);
+		try {
+			const r = await apiSend<{
+				result: string;
+				disabled: { reason: string; at: number } | null;
+			}>("POST", `${base}/check`);
+			setCheckMsg(r.disabled === null ? "Working again" : "Still disabled");
+			props.onChanged();
+		} catch (e) {
+			setError(e);
+		} finally {
+			setChecking(false);
+		}
+	};
+
 	const connModels = props.models.filter(
 		(m) => m.connectionId === connKey(p.id, c.id) || m.connectionId === null,
 	);
@@ -81,11 +105,31 @@ export function ConnectionDetail(props: {
 				<span class="prov-meta">
 					{c.label} · proxy {c.proxy} · {c.enabledCredentialCount}/{c.credentialCount} keys enabled
 				</span>
-				<span class="prov-status muted">{open ? "Hide" : "Manage"}</span>
+				<span class="prov-status muted">
+					{c.disabled !== null && (
+						<span class="badge badge-err">Disabled</span>
+					)}{" "}
+					{open ? "Hide" : "Manage"}
+				</span>
 			</button>
 			{open && (
 				<div>
 					<ErrorNote error={error} />
+					{c.disabled !== null && (
+						<div class="notice" role="status">
+							<WarnIcon />
+							<span class="grow">
+								<span class="badge badge-err">Disabled</span>{" "}
+								{c.disabled.reason}
+							</span>
+							<button disabled={checking} onClick={checkAgain}>
+								{checking ? "Checking…" : "Check again"}
+							</button>
+							{checkMsg !== null && (
+								<span class="muted fs-12">{checkMsg}</span>
+							)}
+						</div>
+					)}
 					<KeyPolicyForm policy={c.keyPolicy} onChange={putPolicy} />
 					<CredentialsTable
 						base={base}
@@ -99,6 +143,19 @@ export function ConnectionDetail(props: {
 						models={connModels}
 						run={run}
 					/>
+					<div>
+						<div class="section-head">
+							<h2>Quota</h2>
+							<button onClick={props.onRefreshQuota}>Refresh quota</button>
+						</div>
+						{props.quotaPending ? (
+							<div class="muted fs-12">Loading quota…</div>
+						) : props.quotaAccount === null ? (
+							<div class="empty">No quota data.</div>
+						) : (
+							<QuotaAccountDetail account={props.quotaAccount} />
+						)}
+					</div>
 					<TestConnection base={base} run={run} />
 				</div>
 			)}

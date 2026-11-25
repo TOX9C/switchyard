@@ -6,6 +6,7 @@ import type {
 	OAuthBegin,
 	ProviderModel,
 	ProviderView,
+	QuotaAccount,
 } from "../types.ts";
 import { ConnectionDetail } from "./ConnectionDetail.tsx";
 
@@ -26,6 +27,8 @@ export function Providers() {
 	const [creds, setCreds] = useState<Record<string, CredentialView[]>>({});
 	const [models, setModels] = useState<Record<string, ProviderModel[]>>({});
 	const [error, setError] = useState<unknown>(null);
+	const [quota, setQuota] = useState<QuotaAccount[] | null>(null);
+	const [quotaError, setQuotaError] = useState<unknown>(null);
 	const [open, setOpen] = useState<Set<string>>(new Set());
 	const [showAdd, setShowAdd] = useState(false);
 
@@ -55,8 +58,19 @@ export function Providers() {
 		}
 	};
 
+	const fetchQuota = () => {
+		setQuotaError(null);
+		apiGet<{ accounts: QuotaAccount[] }>("/api/quota")
+			.then((r) => setQuota(r.accounts))
+			.catch((e) => {
+				setQuota([]);
+				setQuotaError(e);
+			});
+	};
+
 	useEffect(() => {
 		void load();
+		fetchQuota();
 	}, []);
 
 	const toggle = (pid: string) => {
@@ -69,7 +83,9 @@ export function Providers() {
 	};
 
 	const attentionCount = (p: ProviderView): number =>
-		p.connections.filter((c) => c.enabledCredentialCount === 0).length;
+		p.connections.filter(
+			(c) => c.enabledCredentialCount === 0 || c.disabled !== null,
+		).length;
 
 	return (
 		<div>
@@ -80,6 +96,7 @@ export function Providers() {
 				</button>
 			</div>
 			<ErrorNote error={error} />
+			<ErrorNote error={quotaError} />
 			{showAdd && <AddProviderForm onDone={() => { setShowAdd(false); void load(); }} />}
 			{providers === null ? (
 				<div class="empty">Loading…</div>
@@ -122,6 +139,15 @@ export function Providers() {
 											connection={c}
 											credentials={creds[connKey(p.id, c.id)] ?? []}
 											models={models[p.id] ?? []}
+											quotaAccount={
+												quota?.find(
+													(a) =>
+														a.providerId === p.id &&
+														a.connectionId === c.id,
+												) ?? null
+											}
+											quotaPending={quota === null}
+											onRefreshQuota={fetchQuota}
 											onChanged={() => void load()}
 										/>
 									))}

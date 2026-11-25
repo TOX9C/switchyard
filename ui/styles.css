@@ -4,6 +4,8 @@
 	--muted: #8a8a86;
 	--accent: #ffffff;
 	--line: #232325;
+	--err: #e5534b;
+	--warn: #d9a13b;
 	--mono: ui-monospace, "SF Mono", Menlo, monospace;
 	--sans: "Avenir Next", "Futura", "Century Gothic", system-ui, sans-serif;
 }
@@ -506,4 +508,60 @@ code,
 
 input[type="checkbox"] {
 	accent-color: #ffffff;
+}
+
+/* ---------- quota ---------- */
+
+.quota-bar {
+	display: inline-block;
+	width: 120px;
+	height: 6px;
+	background: var(--line);
+	vertical-align: middle;
+}
+
+.quota-fill {
+	display: block;
+	height: 100%;
+	background: var(--accent);
+}
+
+.quota-err {
+	background: var(--err);
+}
+
+.quota-warn {
+	background: var(--warn);
+}
+
+.quota-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	padding: 6px 0;
+	border-bottom: 1px solid var(--line);
+	font-size: 13px;
+}
+
+.quota-who {
+	min-width: 160px;
+}
+
+.quota-win {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	padding: 3px 0;
+	font-size: 13px;
+}
+
+.quota-win-label {
+	min-width: 110px;
+}
+
+.badge-err {
+	color: var(--err);
+	border-color: var(--err);
 }

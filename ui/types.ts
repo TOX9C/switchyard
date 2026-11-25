@@ -32,6 +32,7 @@ export type ConnectionView = {
 	proxy: string;
 	credentialCount: number;
 	enabledCredentialCount: number;
+	disabled: { reason: string; at: number } | null;
 };
 
 export type ProviderView = ProviderDefinition & { connections: ConnectionView[] };
@@ -132,3 +133,29 @@ export type ProxyTestResult = {
 };
 
 export type OAuthBegin = { authorizeUrl: string; state: string };
+
+export type Notification = {
+	id: string;
+	providerId: string;
+	connectionId: string;
+	label: string;
+	reason: string;
+	at: number;
+	dismissed: boolean;
+};
+
+export type QuotaWindow = {
+	scope: string;
+	label: string;
+	fractionLeft: number;
+	resetAt: number | null;
+};
+
+export type QuotaAccount = {
+	providerId: string;
+	connectionId: string;
+	label: string;
+	fetchedAt: number;
+	windows: QuotaWindow[];
+	error: string | null;
+};
