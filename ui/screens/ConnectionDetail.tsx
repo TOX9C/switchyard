@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import { apiSend } from "../api.ts";
-import { Dot, ErrorNote, Field } from "../components.tsx";
+import { Chip, Dot, ErrorNote, Field } from "../components.tsx";
+import { shownLabel, useDisplay } from "../display.ts";
 import { formatDuration } from "../format.ts";
 import { QuotaAccountDetail } from "../Quota.tsx";
 import type {
@@ -48,6 +49,7 @@ export function ConnectionDetail(props: {
 	onChanged: () => void;
 }) {
 	const { provider: p, connection: c } = props;
+	const prefs = useDisplay();
 	const base = `/api/providers/${p.id}/connections/${c.id}`;
 	const [error, setError] = useState<unknown>(null);
 	const [open, setOpen] = useState(false);
@@ -98,26 +100,50 @@ export function ConnectionDetail(props: {
 		(m) => m.connectionId === connKey(p.id, c.id) || m.connectionId === null,
 	);
 
+	const keys = props.credentials.filter((k) => k.enabled);
+	const now = Date.now();
+	const ready = keys.filter(
+		(k) => k.state.status !== "invalid" && !(k.state.cooldownUntil !== null && k.state.cooldownUntil > now),
+	).length;
+	const tone = c.disabled !== null ? "bad" : keys.length > 0 && ready === 0 ? "bad" : ready < keys.length ? "low" : "ok";
+	const state = c.disabled !== null ? "turned off" : keys.length === 0 ? "no keys" : ready === 0 ? "no key ready" : "ready";
+
 	return (
-		<div class="conn-block">
-			<button class="prov-row prov-row-sm" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-				<span class="conn-label mono-inline">{c.id}</span>
-				<span class="prov-meta">
-					{c.label} · proxy {c.proxy} · {c.enabledCredentialCount}/{c.credentialCount} keys enabled
+		<div class="conn">
+			<div class="conn-row">
+				<Dot tone={tone} />
+				<span class="conn-name" title={c.label}>
+					{shownLabel(c.label, prefs)}
 				</span>
-				<span class="prov-status muted">
-					{c.disabled !== null && (
-						<span class="status">
-							<Dot tone="bad" />
-							off
-						</span>
-					)}{" "}
-					{open ? "hide" : "manage"}
+				<span class="chips">
+					<Chip tone={tone}>{state}</Chip>
+					{keys.length > 1 && (
+						<Chip>
+							{ready}/{keys.length} keys
+						</Chip>
+					)}
+					{keys.length > 1 && <Chip>{STRATEGIES.find(([v]) => v === c.keyPolicy.strategy)?.[1] ?? c.keyPolicy.strategy}</Chip>}
+					{c.proxy !== "inherit" && <Chip>proxy {c.proxy}</Chip>}
 				</span>
-			</button>
+				<button class="ghost sm" onClick={() => setOpen(true)}>
+					Manage
+				</button>
+			</div>
+			{c.disabled !== null && <div class="conn-reason muted fs-12">{c.disabled.reason}</div>}
 			{open && (
-				<div>
-					<ErrorNote error={error} />
+				<>
+					<div class="scrim" onClick={() => setOpen(false)} />
+					<div class="panel" role="dialog" aria-label={`${p.name} ${c.label}`}>
+						<div class="panel-head">
+							<div>
+								<div class="eyebrow">{p.name}</div>
+								<div class="panel-title">{shownLabel(c.label, prefs)}</div>
+							</div>
+							<button class="ghost sm" onClick={() => setOpen(false)}>
+								Close
+							</button>
+						</div>
+						<ErrorNote error={error} />
 					{c.disabled !== null && (
 						<div class="quiet-line" role="status">
 							<Dot tone="bad" />
@@ -159,7 +185,8 @@ export function ConnectionDetail(props: {
 						)}
 					</div>
 					<TestConnection base={base} run={run} />
-				</div>
+					</div>
+				</>
 			)}
 		</div>
 	);

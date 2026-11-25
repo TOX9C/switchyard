@@ -100,7 +100,7 @@ export function Proxy() {
 
 	return (
 		<div>
-			<h1>Proxy</h1>
+			<h2 class="set-title">Proxy</h2>
 			<ErrorNote error={error} />
 			{notice !== null && <div class="muted py-6">{notice}</div>}
 

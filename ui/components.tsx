@@ -74,12 +74,14 @@ export function Dot(props: { tone: Tone; label?: string }) {
 	);
 }
 
+const toneForBar = (f: number): Tone => (f <= 0 ? "bad" : f < 0.15 ? "low" : "ok");
+
 // Quota bar: full = 100% left.
 export function Bar(props: { fraction: number; size?: 2 | 4 }) {
 	const p = Math.round(Math.min(1, Math.max(0, props.fraction)) * 100);
 	return (
 		<span
-			class={`bar bar-${props.size ?? 2}`}
+			class={`bar bar-${props.size ?? 2} bar-${toneForBar(props.fraction)}`}
 			role="img"
 			aria-label={`${p}% left`}
 		>
@@ -131,4 +133,30 @@ export function providerModel(e: {
 	const p =
 		e.providerId + (e.connectionId ? `@${e.connectionId}` : "");
 	return `${p} / ${e.model}`;
+}
+
+// Coloured status/value chip (green ok, amber low, red bad, grey idle).
+export function Chip(props: { tone?: Tone; children: ComponentChildren; title?: string }) {
+	return (
+		<span class={`chip chip-${props.tone ?? "idle"}`} title={props.title}>
+			{props.children}
+		</span>
+	);
+}
+
+export function Chevron(props: { open: boolean }) {
+	return (
+		<svg
+			class={`chev${props.open ? " chev-open" : ""}`}
+			width="12"
+			height="12"
+			viewBox="0 0 16 16"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="1.8"
+			aria-hidden="true"
+		>
+			<path d="M6 3 L11 8 L6 13" />
+		</svg>
+	);
 }

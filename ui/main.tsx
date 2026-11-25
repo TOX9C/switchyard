@@ -5,7 +5,7 @@ import { Overview } from "./screens/Overview.tsx";
 import { Providers } from "./screens/Providers.tsx";
 import { Usage } from "./screens/Usage.tsx";
 import { Logs } from "./screens/Logs.tsx";
-import { Proxy } from "./screens/Proxy.tsx";
+import { Settings } from "./screens/Settings.tsx";
 import { Quotas } from "./screens/Quotas.tsx";
 
 const ROUTES = [
@@ -14,13 +14,14 @@ const ROUTES = [
 	["quotas", "Quotas"],
 	["usage", "Usage"],
 	["logs", "Logs"],
-	["proxy", "Proxy"],
+	["settings", "Settings"],
 ] as const;
 
 type Route = (typeof ROUTES)[number][0];
 
 function currentRoute(): Route {
 	const h = location.hash.replace(/^#\/?/, "").split("?")[0];
+	if (h === "proxy") return "settings";
 	return (ROUTES.some(([r]) => r === h) ? h : "overview") as Route;
 }
 
@@ -60,7 +61,7 @@ function App() {
 				{route === "quotas" && <Quotas />}
 				{route === "usage" && <Usage />}
 				{route === "logs" && <Logs />}
-				{route === "proxy" && <Proxy />}
+				{route === "settings" && <Settings />}
 			</main>
 		</div>
 	);

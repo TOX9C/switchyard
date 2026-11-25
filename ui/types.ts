@@ -161,3 +161,19 @@ export type QuotaAccount = {
 	windows: QuotaWindow[];
 	error: string | null;
 };
+
+export type HourlyUsage = {
+	hour: number;
+	requests: number;
+	errors: number;
+	inputTokens: number;
+	outputTokens: number;
+};
+
+export type AppSettings = {
+	affinityMinutes: number;
+	quotaAwareRouting: boolean;
+	defaultKeyStrategy: KeyStrategy;
+	autoDisableAccounts: boolean;
+	startupChecks: boolean;
+};

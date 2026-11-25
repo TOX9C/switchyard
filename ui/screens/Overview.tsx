@@ -1,127 +1,98 @@
 import { useEffect, useState } from "preact/hooks";
 import { apiGet, apiSend } from "../api.ts";
-import { Bar, Beacon, Dot, ErrorNote, Eyebrow, Status, providerModel } from "../components.tsx";
-import { formatLatency, formatTime, formatTokens } from "../format.ts";
+import { Chip, Dot, ErrorNote, Status, providerModel } from "../components.tsx";
+import { formatCount, shownLabel, useDisplay } from "../display.ts";
+import { formatLatency, formatTime } from "../format.ts";
 import { onTerminalLog, subscribeLogs } from "../logs.ts";
 import { headlineWindow } from "../Quota.tsx";
-import { formatReset, limitTitle, percent, toneFor, type Tone } from "../quota.ts";
+import { percent, toneFor, type Tone } from "../quota.ts";
+import { TrafficChart } from "../Traffic.tsx";
 import type {
 	CredentialView,
+	HourlyUsage,
 	LogEntry,
 	Notification,
 	Overview as OverviewData,
 	ProviderView,
 	QuotaAccount,
-	UsageRow,
 } from "../types.ts";
+import { providerName } from "./Quotas.tsx";
 
 const REFRESH_MIN_MS = 2000;
+const RECENT = 8;
 
-type Keys = { total: number; ready: number; cooling: number; invalid: number };
-
-type Tile = {
-	key: string; // provider/connection
+type Account = {
+	key: string;
 	providerId: string;
-	providerName: string;
-	connectionId: string;
 	label: string;
 	disabled: string | null;
-	keys: Keys | null;
+	keys: { total: number; ready: number };
 };
 
-function keyCounts(creds: CredentialView[], now: number): Keys {
-	let ready = 0;
-	let cooling = 0;
-	let invalid = 0;
-	for (const k of creds) {
-		if (!k.enabled) continue;
-		if (k.state.status === "invalid") invalid++;
-		else if (k.state.cooldownUntil !== null && k.state.cooldownUntil > now) cooling++;
-		else ready++;
-	}
-	return { total: creds.filter((k) => k.enabled).length, ready, cooling, invalid };
-}
-
-async function loadTiles(): Promise<Tile[]> {
+async function loadAccounts(): Promise<Account[]> {
 	const providers = await apiGet<ProviderView[]>("/api/providers");
 	const now = Date.now();
-	const tiles = providers.flatMap((p) =>
-		p.connections.map((c) => ({ p, c })),
-	);
+	const pairs = providers.flatMap((p) => p.connections.map((c) => ({ p, c })));
 	return Promise.all(
-		tiles.map(async ({ p, c }) => {
+		pairs.map(async ({ p, c }) => {
 			const creds = await apiGet<CredentialView[]>(
 				`/api/providers/${p.id}/connections/${c.id}/credentials`,
 			).catch(() => [] as CredentialView[]);
+			const enabled = creds.filter((k) => k.enabled);
+			const ready = enabled.filter(
+				(k) => k.state.status !== "invalid" && !(k.state.cooldownUntil !== null && k.state.cooldownUntil > now),
+			).length;
 			return {
 				key: `${p.id}/${c.id}`,
 				providerId: p.id,
-				providerName: p.name,
-				connectionId: c.id,
 				label: c.label,
 				disabled: c.disabled?.reason ?? null,
-				keys: keyCounts(creds, now),
+				keys: { total: enabled.length, ready },
 			};
 		}),
 	);
 }
 
-function tileTone(t: Tile, quota: QuotaAccount | undefined): Tone {
-	if (t.disabled !== null) return "bad";
-	if (t.keys !== null && t.keys.total > 0 && t.keys.ready === 0) {
-		return t.keys.cooling > 0 ? "low" : "bad";
-	}
-	if (quota !== undefined) {
-		const head = headlineWindow(quota);
-		if (head !== null) return toneFor(head.fractionLeft, false);
-	}
-	if (t.keys !== null && (t.keys.cooling > 0 || t.keys.invalid > 0)) return "low";
+function accountTone(a: Account, q: QuotaAccount | undefined): Tone {
+	if (a.disabled !== null) return "bad";
+	if (a.keys.total > 0 && a.keys.ready === 0) return "bad";
+	const head = q === undefined ? null : headlineWindow(q);
+	if (head !== null) return toneFor(head.fractionLeft, false);
+	if (a.keys.ready < a.keys.total) return "low";
 	return "ok";
 }
 
 export function Overview() {
+	const prefs = useDisplay();
 	const [data, setData] = useState<OverviewData | null>(null);
-	const [tiles, setTiles] = useState<Tile[] | null>(null);
-	const [usage, setUsage] = useState<Map<string, UsageRow>>(new Map());
-	const [quota, setQuota] = useState<Map<string, QuotaAccount> | null>(null);
+	const [hours, setHours] = useState<HourlyUsage[] | null>(null);
+	const [accounts, setAccounts] = useState<Account[] | null>(null);
+	const [quota, setQuota] = useState<Map<string, QuotaAccount>>(new Map());
 	const [notes, setNotes] = useState<Notification[]>([]);
 	const [recent, setRecent] = useState<LogEntry[]>([]);
 	const [active, setActive] = useState(0);
 	const [error, setError] = useState<unknown>(null);
-	const [checking, setChecking] = useState<string | null>(null);
 	const lastFetch = useState({ t: 0 })[0];
 
 	const loadNumbers = () => {
 		lastFetch.t = Date.now();
 		apiGet<OverviewData>("/api/overview").then(setData).catch(setError);
-		apiGet<{ rows?: UsageRow[] }>("/api/usage?range=today&by=connection")
-			.then((r) => {
-				const m = new Map<string, UsageRow>();
-				for (const row of r.rows ?? []) m.set(row.key.replace("@", "/"), row);
-				setUsage(m);
-			})
-			.catch(() => setUsage(new Map()));
-	};
-
-	const loadAccounts = () => {
-		loadTiles().then(setTiles).catch(setError);
-		apiGet<{ notifications: Notification[] }>("/api/notifications")
-			.then((r) => setNotes(r.notifications.filter((n) => !n.dismissed)))
-			.catch(() => setNotes([]));
+		apiGet<{ hours: HourlyUsage[] }>("/api/usage/hourly")
+			.then((r) => setHours(r.hours))
+			.catch(() => setHours(null));
 	};
 
 	useEffect(() => {
 		loadNumbers();
-		loadAccounts();
+		loadAccounts().then(setAccounts).catch(setError);
+		apiGet<{ notifications: Notification[] }>("/api/notifications")
+			.then((r) => setNotes(r.notifications.filter((n) => !n.dismissed)))
+			.catch(() => setNotes([]));
 		apiGet<{ accounts: QuotaAccount[] }>("/api/quota")
-			.then((r) => {
-				const m = new Map<string, QuotaAccount>();
-				for (const a of r.accounts) m.set(`${a.providerId}/${a.connectionId}`, a);
-				setQuota(m);
-			})
+			.then((r) => setQuota(new Map(r.accounts.map((a) => [`${a.providerId}/${a.connectionId}`, a]))))
 			.catch(() => setQuota(new Map()));
 		const offLogs = subscribeLogs((entries) => {
-			setRecent(entries.slice(0, 10));
+			setRecent(entries.slice(0, RECENT));
 			setActive(entries.filter((e) => e.status === "running").length);
 		});
 		const offTerminal = onTerminalLog(() => {
@@ -138,146 +109,133 @@ export function Overview() {
 		void apiSend("POST", "/api/notifications/dismiss", { id }).catch(() => {});
 	};
 
-	const checkAgain = async (t: Tile) => {
-		setChecking(t.key);
-		try {
-			await apiSend("POST", `/api/providers/${t.providerId}/connections/${t.connectionId}/check`);
-			loadAccounts();
-		} catch (e) {
-			setError(e);
-		} finally {
-			setChecking(null);
-		}
-	};
-
-	const now = Date.now();
-	const tones = (tiles ?? []).map((t) => tileTone(t, quota?.get(t.key)));
-	const ready = tones.filter((t) => t === "ok").length;
-	const total = tones.length;
 	const today = data?.today;
+	const errors = hours?.reduce((s, h) => s + h.errors, 0) ?? null;
+	const done = recent.filter((e) => e.latencyMs !== null);
+	const avgLatency = done.length === 0 ? null : done.reduce((s, e) => s + (e.latencyMs ?? 0), 0) / done.length;
+	const currentHour = new Date().getHours();
+	const byProvider = new Map<string, Account[]>();
+	for (const a of accounts ?? []) byProvider.set(a.providerId, [...(byProvider.get(a.providerId) ?? []), a]);
+	const c = (n: number) => formatCount(n, prefs.compactNumbers);
 
 	return (
-		<div>
-			<section class="hero">
-				<Beacon level={total === 0 ? 1 : ready / total} />
-				<h1 class="hero-title">
-					{tiles === null
-						? "direct"
-						: total === 0
-							? "no accounts yet"
-							: ready === total
-								? `all ${total} accounts ready`
-								: `${ready} of ${total} accounts ready`}
-				</h1>
-				<p class="hero-sub muted num">
-					{today === undefined
-						? " "
-						: `today · ${today.requests.toLocaleString()} requests · ${formatTokens(today.inputTokens + today.outputTokens)} tokens · ${active} active`}
-				</p>
-			</section>
+		<div class="ov">
+			<div class="ov-main">
+				<h1 class="sr-only">Overview</h1>
+				<ErrorNote error={error} />
+				{notes.map((n) => (
+					<div class="alert" role="status" key={n.id}>
+						<Dot tone="bad" />
+						<span class="grow">
+							<strong>{shownLabel(n.label, prefs)}</strong> was turned off: {n.reason}
+						</span>
+						<button class="ghost sm" onClick={() => dismiss(n.id)}>
+							Dismiss
+						</button>
+					</div>
+				))}
 
-			<ErrorNote error={error} />
-
-			{notes.length > 0 && (
-				<div class="notes">
-					{notes.map((n) => (
-						<div class="quiet-line" role="status" key={n.id}>
-							<Dot tone="bad" />
-							<span class="grow">
-								{n.label} turned off — {n.reason}. It turns back on once it works again.
-							</span>
-							<button class="text-btn" onClick={() => dismiss(n.id)}>
-								dismiss
-							</button>
-						</div>
-					))}
+				<div class="stats">
+					<div class="stat">
+						<span class="stat-label">Requests today</span>
+						<span class="stat-value num">{today === undefined ? "–" : c(today.requests)}</span>
+					</div>
+					<div class="stat">
+						<span class="stat-label">Tokens</span>
+						<span class="stat-value num">
+							{today === undefined ? "–" : formatCount(today.inputTokens + today.outputTokens, true)}
+						</span>
+					</div>
+					<div class="stat">
+						<span class="stat-label">Errors</span>
+						<span class={`stat-value num${errors ? " tone-bad" : ""}`}>{errors === null ? "–" : c(errors)}</span>
+					</div>
+					<div class="stat">
+						<span class="stat-label">Active</span>
+						<span class="stat-value num">{active}</span>
+					</div>
+					<div class="stat">
+						<span class="stat-label">Latency (recent)</span>
+						<span class="stat-value num">{avgLatency === null ? "–" : formatLatency(avgLatency)}</span>
+					</div>
 				</div>
-			)}
 
-			<div class="section-label">
-				<Eyebrow>Accounts</Eyebrow>
-				{quota === null && <span class="muted fs-12">reading quotas…</span>}
-			</div>
-			{tiles === null ? (
-				<div class="empty">Loading…</div>
-			) : (
-				<div class="tiles">
-					{tiles.map((t, i) => {
-						const q = quota?.get(t.key);
-						const head = q === undefined ? null : headlineWindow(q);
-						const u = usage.get(t.key);
-						const href = q !== undefined ? "#/quotas" : "#/providers";
-						return (
-							<div class="tile" key={t.key}>
-								<Eyebrow>{t.providerName}</Eyebrow>
-								<a class="tile-name" href={href}>
-									<Dot tone={tones[i] ?? "idle"} />
-									<span>{t.label}</span>
+				<section class="card">
+					<div class="card-head">
+						<span class="card-title">Traffic by hour</span>
+						<span class="muted fs-12">today</span>
+					</div>
+					{hours === null ? (
+						<div class="empty sm">No hourly data yet.</div>
+					) : (
+						<TrafficChart hours={hours} currentHour={currentHour} />
+					)}
+				</section>
+
+				<section class="card">
+					<div class="card-head">
+						<span class="card-title">Recent requests</span>
+						<a class="muted fs-12" href="#/logs">
+							All logs →
+						</a>
+					</div>
+					{recent.length === 0 ? (
+						<div class="empty sm">No requests yet.</div>
+					) : (
+						<div class="feed">
+							{recent.map((e) => (
+								<a class="feed-row" href="#/logs" key={e.requestId}>
+									<span class="num muted">{formatTime(e.startedAt)}</span>
+									<span class="feed-route" title={providerModel(e)}>
+										{e.model}
+										<span class="muted"> · {providerName(e.providerId)}</span>
+									</span>
+									<Status status={e.status} httpStatus={e.httpStatus} />
+									<span class="num muted feed-lat">{formatLatency(e.latencyMs)}</span>
 								</a>
-								<div class="tile-stats num muted">
-									{u === undefined
-										? "no requests today"
-										: `${u.requests.toLocaleString()} req · ${formatTokens(u.inputTokens + u.outputTokens)} tok`}
-								</div>
-								{t.disabled !== null ? (
-									<div class="tile-foot">
-										<div class="muted fs-12 clamp">{t.disabled}</div>
-										<button
-											class="text-btn"
-											disabled={checking === t.key}
-											onClick={() => void checkAgain(t)}
-										>
-											{checking === t.key ? "checking…" : "check again"}
-										</button>
-									</div>
-								) : head !== null ? (
-									<div class="tile-foot">
-										<div class="tile-quota">
-											<span class="muted fs-12">{limitTitle(head)}</span>
-											<span class="num">{percent(head.fractionLeft)}</span>
-										</div>
-										<Bar fraction={head.fractionLeft} size={4} />
-										<div class="muted fs-12">{formatReset(head.resetAt, now) || " "}</div>
-									</div>
-								) : q?.error ? (
-									<div class="tile-foot muted fs-12 clamp">{q.error}</div>
-								) : t.keys !== null && t.keys.total > 0 ? (
-									<div class="tile-foot muted fs-12 num">
-										{t.keys.total === 1
-											? t.keys.ready === 1
-												? "key ready"
-												: t.keys.cooling === 1
-													? "key cooling down"
-													: "key invalid"
-											: `${t.keys.ready} of ${t.keys.total} keys ready${t.keys.cooling > 0 ? ` · ${t.keys.cooling} cooling` : ""}${t.keys.invalid > 0 ? ` · ${t.keys.invalid} invalid` : ""}`}
-									</div>
-								) : null}
-							</div>
-						);
-					})}
-				</div>
-			)}
-
-			<div class="section-label">
-				<Eyebrow>Live</Eyebrow>
-				<span class="muted fs-12 num">{active} active</span>
-			</div>
-			{recent.length === 0 ? (
-				<div class="empty">No requests yet.</div>
-			) : (
-				<div class="feed">
-					{recent.map((e) => (
-						<div class="feed-row" key={e.requestId}>
-							<span class="num muted">{formatTime(e.startedAt)}</span>
-							<span class="feed-route" title={providerModel(e)}>
-								{providerModel(e)}
-							</span>
-							<Status status={e.status} httpStatus={e.httpStatus} />
-							<span class="num muted feed-lat">{formatLatency(e.latencyMs)}</span>
+							))}
 						</div>
-					))}
+					)}
+				</section>
+			</div>
+
+			<aside class="ov-side card">
+				<div class="card-head">
+					<span class="card-title">Accounts</span>
+					<a class="muted fs-12" href="#/quotas">
+						Quotas →
+					</a>
 				</div>
-			)}
+				{accounts === null ? (
+					<div class="empty sm">Loading…</div>
+				) : (
+					[...byProvider.entries()].map(([pid, list]) => (
+						<div class="side-group" key={pid}>
+							<div class="side-provider">{providerName(pid)}</div>
+							{list.map((a) => {
+								const q = quota.get(a.key);
+								const head = q === undefined ? null : headlineWindow(q);
+								const tone = accountTone(a, q);
+								return (
+									<a class="side-row" key={a.key} href={q !== undefined ? "#/quotas" : "#/providers"} title={a.disabled ?? a.label}>
+										<Dot tone={tone} />
+										<span class="side-name">{shownLabel(a.label, prefs)}</span>
+										{a.disabled !== null ? (
+											<Chip tone="bad">off</Chip>
+										) : head !== null ? (
+											<Chip tone={toneFor(head.fractionLeft, false)}>{percent(head.fractionLeft)}</Chip>
+										) : a.keys.total > 1 ? (
+											<span class="muted fs-12 num">
+												{a.keys.ready}/{a.keys.total}
+											</span>
+										) : null}
+									</a>
+								);
+							})}
+						</div>
+					))
+				)}
+			</aside>
 		</div>
 	);
 }

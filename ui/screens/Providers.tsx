@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { apiGet, apiSend } from "../api.ts";
-import { Dot, ErrorNote, ExternalIcon, WarnIcon } from "../components.tsx";
+import { Chevron, Chip, ErrorNote, ExternalIcon, WarnIcon } from "../components.tsx";
 import type {
 	CredentialView,
 	OAuthBegin,
@@ -89,9 +89,9 @@ export function Providers() {
 
 	return (
 		<div>
-			<div class="section-head">
+			<div class="page-head">
 				<h1>Providers</h1>
-				<button onClick={() => setShowAdd((v) => !v)}>
+				<button class="ghost" onClick={() => setShowAdd((v) => !v)}>
 					{showAdd ? "Close" : "Add compatible provider"}
 				</button>
 			</div>
@@ -107,25 +107,29 @@ export function Providers() {
 					const isOpen = open.has(p.id);
 					const att = attentionCount(p);
 					return (
-						<div key={p.id}>
+						<div key={p.id} class={`prov${isOpen ? " prov-open" : ""}`}>
 							<button class="prov-row" onClick={() => toggle(p.id)} aria-expanded={isOpen}>
+								<Chevron open={isOpen} />
 								<span class="prov-name">{p.name}</span>
-								<span class="prov-meta">
-									{p.connections.length} connection
-									{p.connections.length === 1 ? "" : "s"}
-								</span>
-								<span class="prov-status">
-									{att > 0 ? (
-										<span class="status"><Dot tone="bad" />{att} need attention</span>
-									) : p.connections.length === 0 ? (
-										<span class="muted">Not set up</span>
+								<span class="chips">
+									<Chip>{OAUTH_PROVIDERS.has(p.id) ? "sign-in" : p.builtin === false ? "compatible" : "API key"}</Chip>
+									{p.connections.length === 0 ? (
+										<Chip>not set up</Chip>
 									) : (
-										<span class="muted">Ready</span>
+										<>
+											<Chip tone="ok">
+												{p.connections.length - att} ready
+											</Chip>
+											{att > 0 && <Chip tone="bad">{att} need attention</Chip>}
+										</>
 									)}
+								</span>
+								<span class="prov-meta muted fs-12">
+									{p.connections.length > 1 ? `${p.connections.length} accounts` : ""}
 								</span>
 							</button>
 							{isOpen && (
-								<div>
+								<div class="prov-body">
 									{OAUTH_PROVIDERS.has(p.id) && (
 										<OAuthPanel provider={p} onDone={() => void load()} />
 									)}

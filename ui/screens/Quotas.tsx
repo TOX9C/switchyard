@@ -1,28 +1,43 @@
 import { useEffect, useState } from "preact/hooks";
 import { apiGet } from "../api.ts";
-import { Dot, ErrorNote, Eyebrow } from "../components.tsx";
-import { QuotaAccountDetail, headlineWindow } from "../Quota.tsx";
-import { relativeTime, toneFor } from "../quota.ts";
+import { Chevron, Chip, ErrorNote } from "../components.tsx";
+import { shownLabel, useDisplay } from "../display.ts";
+import { AccountChips, QuotaAccountDetail, headlineWindow } from "../Quota.tsx";
+import { relativeTime, toneFor, type Tone } from "../quota.ts";
 import type { ProviderView, QuotaAccount } from "../types.ts";
 
-type Sort = "lowest" | "name";
+type Status = "all" | "low" | "off";
 
-const PROVIDER_NAMES: Readonly<Record<string, string>> = {
+export const PROVIDER_NAMES: Readonly<Record<string, string>> = {
 	antigravity: "Antigravity",
 	"claude-code": "Claude Code",
 	"opencode-go": "OpenCode Go",
 	"opencode-zen": "OpenCode Zen",
+	nvidia: "NVIDIA",
 };
 
-const providerName = (id: string) => PROVIDER_NAMES[id] ?? id;
+export const providerName = (id: string) => PROVIDER_NAMES[id] ?? id;
+
+type Row = { a: QuotaAccount; key: string; off: string | null; tone: Tone; state: string };
+
+function rowFor(a: QuotaAccount, off: string | null): Row {
+	const head = headlineWindow(a);
+	const broken = a.error !== null && a.windows.length === 0;
+	const tone: Tone = off !== null || broken ? "bad" : toneFor(head?.fractionLeft ?? null, false);
+	const state = off !== null ? "turned off" : broken ? "error" : tone === "bad" ? "empty" : tone === "low" ? "low" : "connected";
+	return { a, key: `${a.providerId}/${a.connectionId}`, off, tone, state };
+}
 
 export function Quotas() {
+	const prefs = useDisplay();
 	const [accounts, setAccounts] = useState<QuotaAccount[] | null>(null);
 	const [disabled, setDisabled] = useState<Map<string, string>>(new Map());
 	const [error, setError] = useState<unknown>(null);
 	const [busy, setBusy] = useState(false);
-	const [filter, setFilter] = useState<string>("all");
-	const [sort, setSort] = useState<Sort>("lowest");
+	const [query, setQuery] = useState("");
+	const [status, setStatus] = useState<Status>("all");
+	const [provider, setProvider] = useState("all");
+	const [open, setOpen] = useState<Set<string>>(new Set());
 
 	const load = async () => {
 		setBusy(true);
@@ -32,14 +47,10 @@ export function Quotas() {
 				apiGet<{ accounts: QuotaAccount[] }>("/api/quota"),
 				apiGet<ProviderView[]>("/api/providers"),
 			]);
-			setAccounts(q.accounts);
 			const off = new Map<string, string>();
-			for (const p of ps) {
-				for (const c of p.connections) {
-					if (c.disabled !== null) off.set(`${p.id}/${c.id}`, c.disabled.reason);
-				}
-			}
+			for (const p of ps) for (const c of p.connections) if (c.disabled) off.set(`${p.id}/${c.id}`, c.disabled.reason);
 			setDisabled(off);
+			setAccounts(q.accounts);
 		} catch (e) {
 			setError(e);
 		} finally {
@@ -52,100 +63,120 @@ export function Quotas() {
 	}, []);
 
 	const now = Date.now();
-	const providers = [...new Set((accounts ?? []).map((a) => a.providerId))];
-	const lowest = (a: QuotaAccount) => headlineWindow(a)?.fractionLeft ?? 2;
-	const shown = (accounts ?? [])
-		.filter((a) => filter === "all" || a.providerId === filter)
-		.sort((a, b) =>
-			sort === "name"
-				? a.providerId.localeCompare(b.providerId) || a.label.localeCompare(b.label)
-				: lowest(a) - lowest(b) || a.label.localeCompare(b.label),
+	const rows = (accounts ?? []).map((a) => rowFor(a, disabled.get(`${a.providerId}/${a.connectionId}`) ?? null));
+	const providers = [...new Set(rows.map((r) => r.a.providerId))];
+	const q = query.trim().toLowerCase();
+	const shown = rows
+		.filter((r) => provider === "all" || r.a.providerId === provider)
+		.filter((r) => status === "all" || (status === "off" ? r.tone === "bad" : r.tone === "low" || r.tone === "bad"))
+		.filter((r) => q === "" || r.a.label.toLowerCase().includes(q) || r.a.providerId.includes(q))
+		.sort(
+			(x, y) =>
+				(headlineWindow(x.a)?.fractionLeft ?? 2) - (headlineWindow(y.a)?.fractionLeft ?? 2) ||
+				x.a.label.localeCompare(y.a.label),
 		);
-	const fetchedAt = (accounts ?? []).reduce(
-		(min, a) => (min === 0 || a.fetchedAt < min ? a.fetchedAt : min),
-		0,
-	);
+	const counts = {
+		low: rows.filter((r) => r.tone === "low" || r.tone === "bad").length,
+		off: rows.filter((r) => r.tone === "bad").length,
+	};
+	const allOpen = shown.length > 0 && shown.every((r) => open.has(r.key));
+	const toggle = (k: string) =>
+		setOpen((prev) => {
+			const next = new Set(prev);
+			if (next.has(k)) next.delete(k);
+			else next.add(k);
+			return next;
+		});
 
 	return (
 		<div>
 			<div class="page-head">
-				<div>
-					<h1>quotas</h1>
-					<div class="muted">
-						{accounts === null
-							? busy
-								? "Asking every account…"
-								: ""
-							: `${accounts.length} account${accounts.length === 1 ? "" : "s"} · updated ${relativeTime(fetchedAt, now)}`}
-					</div>
-				</div>
-				<button class="text-btn" disabled={busy} onClick={() => void load()}>
-					{busy ? "refreshing…" : "refresh"}
+				<h1>Quotas</h1>
+				<button class="ghost" disabled={busy} onClick={() => void load()}>
+					{busy ? "Refreshing…" : "Refresh all"}
 				</button>
 			</div>
 			<ErrorNote error={error} />
 
-			{accounts !== null && accounts.length > 0 && (
-				<div class="toolbar">
-					<div class="seg" role="group" aria-label="Provider">
+			<div class="toolbar">
+				<span class="muted num">{rows.length} accounts</span>
+				<input
+					class="search"
+					type="search"
+					placeholder="Search accounts…"
+					value={query}
+					onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+				/>
+				<div class="seg">
+					{(
+						[
+							["all", "All", rows.length],
+							["low", "Low", counts.low],
+							["off", "Off", counts.off],
+						] as const
+					).map(([v, l, n]) => (
+						<button key={v} class={status === v ? "on" : ""} aria-pressed={status === v} onClick={() => setStatus(v)}>
+							{l} <span class="num muted">{n}</span>
+						</button>
+					))}
+				</div>
+				{providers.length > 1 && (
+					<div class="seg">
 						{["all", ...providers].map((p) => (
-							<button
-								key={p}
-								class={filter === p ? "on" : ""}
-								aria-pressed={filter === p}
-								onClick={() => setFilter(p)}
-							>
-								{p === "all" ? "All" : providerName(p)}
+							<button key={p} class={provider === p ? "on" : ""} aria-pressed={provider === p} onClick={() => setProvider(p)}>
+								{p === "all" ? "Every provider" : providerName(p)}
 							</button>
 						))}
 					</div>
-					<div class="seg" role="group" aria-label="Sort">
-						{(["lowest", "name"] as const).map((s) => (
-							<button
-								key={s}
-								class={sort === s ? "on" : ""}
-								aria-pressed={sort === s}
-								onClick={() => setSort(s)}
-							>
-								{s === "lowest" ? "Lowest first" : "Name"}
-							</button>
-						))}
-					</div>
+				)}
+				<button
+					class="ghost tb-end"
+					onClick={() => setOpen(allOpen ? new Set() : new Set(shown.map((r) => r.key)))}
+				>
+					{allOpen ? "Collapse all" : "Expand all"}
+				</button>
+			</div>
+
+			{accounts === null ? (
+				<div class="empty">{busy ? "Asking every account for its quota…" : ""}</div>
+			) : shown.length === 0 ? (
+				<div class="empty">No accounts match.</div>
+			) : (
+				<div class="list">
+					{shown.map((r) => {
+						const isOpen = open.has(r.key);
+						return (
+							<div class={`acct${isOpen ? " acct-open" : ""}`} key={r.key}>
+								<button class="acct-row" aria-expanded={isOpen} onClick={() => toggle(r.key)}>
+									<Chevron open={isOpen} />
+									<span class="acct-main">
+										<span class="acct-top">
+											<span class="acct-name">{shownLabel(r.a.label, prefs)}</span>
+											<Chip tone={r.tone}>{r.state}</Chip>
+											<Chip>{providerName(r.a.providerId)}</Chip>
+										</span>
+										<span class="acct-sub">
+											{r.off !== null ? (
+												<span class="muted fs-12 clamp-1">{r.off}</span>
+											) : r.a.error !== null && r.a.windows.length === 0 ? (
+												<span class="muted fs-12 clamp-1">{r.a.error}</span>
+											) : (
+												<AccountChips account={r.a} />
+											)}
+										</span>
+									</span>
+									<span class="muted fs-12 num acct-time">{relativeTime(r.a.fetchedAt, now)}</span>
+								</button>
+								{isOpen && (
+									<div class="acct-body">
+										<QuotaAccountDetail account={r.a} now={now} />
+									</div>
+								)}
+							</div>
+						);
+					})}
 				</div>
 			)}
-
-			{accounts !== null && accounts.length === 0 && (
-				<div class="empty">No account reports a quota.</div>
-			)}
-
-			{shown.map((a) => {
-				const key = `${a.providerId}/${a.connectionId}`;
-				const off = disabled.get(key);
-				const head = headlineWindow(a);
-				return (
-					<section class="account" key={key}>
-						<div class="account-head">
-							<div>
-								<Eyebrow>{providerName(a.providerId)}</Eyebrow>
-								<div class="account-name">
-									<Dot
-										tone={
-											a.error !== null && a.windows.length === 0
-												? "bad"
-												: toneFor(head?.fractionLeft ?? null, off !== undefined)
-										}
-									/>
-									{a.label}
-								</div>
-							</div>
-							<div class="muted account-meta">
-								{off !== undefined ? `turned off: ${off}` : relativeTime(a.fetchedAt, now)}
-							</div>
-						</div>
-						<QuotaAccountDetail account={a} now={now} />
-					</section>
-				);
-			})}
 		</div>
 	);
 }
