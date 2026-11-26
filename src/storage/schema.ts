@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const TABLES = `
 CREATE TABLE IF NOT EXISTS providers(
@@ -83,6 +83,25 @@ CREATE TABLE IF NOT EXISTS daily_usage(
 	gen_ms_sum INTEGER NOT NULL DEFAULT 0,
 	gen_output_tokens INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY(day, provider_id, connection_id, model, client_protocol)
+);
+
+-- One row per upstream key per day: every attempt that key made, how many
+-- failed, and the tokens and generation time of the ones that succeeded.
+CREATE TABLE IF NOT EXISTS key_usage(
+	day TEXT NOT NULL,
+	provider_id TEXT NOT NULL,
+	connection_id TEXT NOT NULL,
+	credential_id TEXT NOT NULL,
+	connection_label TEXT NOT NULL,
+	credential_label TEXT NOT NULL,
+	attempts INTEGER NOT NULL DEFAULT 0,
+	failures INTEGER NOT NULL DEFAULT 0,
+	input_tokens INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	gen_ms_sum INTEGER NOT NULL DEFAULT 0,
+	gen_output_tokens INTEGER NOT NULL DEFAULT 0,
+	last_used_at INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY(day, provider_id, connection_id, credential_id)
 );
 
 CREATE TABLE IF NOT EXISTS hourly_usage(

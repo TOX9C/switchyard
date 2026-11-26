@@ -4,6 +4,7 @@ import { Chevron, ErrorNote } from "../components.tsx";
 import { formatCount, shownLabel, useDisplay } from "../display.ts";
 import { formatLatency, formatTokens, formatTps } from "../format.ts";
 import { TrafficChart } from "../Traffic.tsx";
+import { KeyUsageSection } from "./KeyUsage.tsx";
 import { filterTree, sortTree, type SortDir, type SortKey } from "../usage.ts";
 import type { HourlyUsage, UsageStats, UsageTree } from "../types.ts";
 
@@ -316,6 +317,8 @@ export function Usage() {
 					})
 				)}
 			</div>
+
+			<KeyUsageSection range={range} />
 		</div>
 	);
 }

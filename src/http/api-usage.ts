@@ -66,6 +66,23 @@ export function registerUsageApi(app: FastifyInstance, deps: ServerDeps): void {
 		return { range, tree: buildUsageTree(deps.repo.usageDetail(range)) };
 	});
 
+	// Every upstream key that made an attempt in the range, busiest first.
+	app.get("/api/usage/keys", async (request, reply) => {
+		const q = isRecord(request.query) ? request.query : {};
+		const raw = q.range ?? "today";
+		if (raw !== "today" && raw !== "month" && raw !== "all") {
+			return sendError(reply, 400, "INVALID_REQUEST", 'range must be "today", "month", or "all"');
+		}
+		const today = localDay(deps.now(), deps.tz);
+		const range =
+			raw === "all"
+				? ("all" as const)
+				: raw === "today"
+					? { fromDay: today, toDay: today }
+					: { fromDay: `${today.slice(0, 7)}-01`, toDay: today };
+		return { range, keys: deps.repo.keyUsage(range) };
+	});
+
 	// Requests per local hour for one day (default today), for the traffic chart.
 	app.get("/api/usage/hourly", async (request, reply) => {
 		const q = isRecord(request.query) ? request.query : {};

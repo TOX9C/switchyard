@@ -7,6 +7,8 @@ import {
 	type ProviderDefinition,
 	type ProviderModel,
 	type HourlyUsage,
+	type KeyUsageDelta,
+	type KeyUsageRow,
 	type UsageDelta,
 } from "../domain/types.ts";
 import {
@@ -74,6 +76,8 @@ export interface Repo {
 	deleteSetting(key: string): void;
 	addUsage(d: UsageDelta, requestFailed: boolean): void;
 	hourlyUsage(day: string): HourlyUsage[];
+	addKeyUsage(d: KeyUsageDelta): void;
+	keyUsage(range: { fromDay: string; toDay: string } | "all"): KeyUsageRow[];
 	addQuotaSamples(connKey: string, at: number, entries: ReadonlyArray<{ poolId: string; fraction: number }>): void;
 	quotaSamples(poolId: string, fromAt: number): Array<{ connectionKey: string; at: number; fraction: number }>;
 	pruneQuotaSamples(beforeAt: number): void;
@@ -327,6 +331,66 @@ export function createRepo(db: DatabaseSync, box: SecretBox): Repo {
 				unknown,
 				...timing(d),
 			);
+		},
+		addKeyUsage(d) {
+			const ok = (v: number | null): v is number => v !== null && Number.isFinite(v) && v > 0;
+			const gen = !d.failed && ok(d.genMs) && ok(d.genOutputTokens);
+			db.prepare(
+				`INSERT INTO key_usage(day, provider_id, connection_id, credential_id, connection_label,
+				 credential_label, attempts, failures, input_tokens, output_tokens, gen_ms_sum,
+				 gen_output_tokens, last_used_at)
+				 VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(day, provider_id, connection_id, credential_id) DO UPDATE SET
+				 connection_label=excluded.connection_label, credential_label=excluded.credential_label,
+				 attempts=attempts+1, failures=failures+excluded.failures,
+				 input_tokens=input_tokens+excluded.input_tokens,
+				 output_tokens=output_tokens+excluded.output_tokens,
+				 gen_ms_sum=gen_ms_sum+excluded.gen_ms_sum,
+				 gen_output_tokens=gen_output_tokens+excluded.gen_output_tokens,
+				 last_used_at=MAX(last_used_at, excluded.last_used_at)`,
+			).run(
+				d.day,
+				d.providerId,
+				d.connectionId,
+				d.credentialId,
+				d.connectionLabel,
+				d.credentialLabel,
+				d.failed ? 1 : 0,
+				d.failed ? 0 : (d.inputTokens ?? 0),
+				d.failed ? 0 : (d.outputTokens ?? 0),
+				gen ? Math.round(d.genMs as number) : 0,
+				gen ? (d.genOutputTokens as number) : 0,
+				Math.round(d.at),
+			);
+		},
+		keyUsage(range) {
+			const { where, params } = rangeClause(range);
+			return all(
+				`SELECT provider_id, connection_id, credential_id, MAX(connection_label) AS connection_label,
+				 MAX(credential_label) AS credential_label, SUM(attempts) AS attempts, SUM(failures) AS failures,
+				 SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+				 SUM(gen_ms_sum) AS gen_ms_sum, SUM(gen_output_tokens) AS gen_output_tokens,
+				 MAX(last_used_at) AS last_used_at
+				 FROM key_usage ${where} GROUP BY provider_id, connection_id, credential_id
+				 ORDER BY SUM(attempts) DESC, credential_id`,
+				...params,
+			).map((r) => {
+				const genMs = num(r.gen_ms_sum);
+				const genOut = num(r.gen_output_tokens);
+				return {
+					providerId: str(r.provider_id),
+					connectionId: str(r.connection_id),
+					connectionLabel: str(r.connection_label),
+					credentialId: str(r.credential_id),
+					credentialLabel: str(r.credential_label),
+					attempts: num(r.attempts),
+					failures: num(r.failures),
+					inputTokens: num(r.input_tokens),
+					outputTokens: num(r.output_tokens),
+					tps: genMs > 0 && genOut > 0 ? genOut / (genMs / 1000) : null,
+					lastUsedAt: num(r.last_used_at),
+				};
+			});
 		},
 		hourlyUsage(day) {
 			const rows = db

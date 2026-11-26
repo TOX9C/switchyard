@@ -243,6 +243,33 @@ export async function executeRequest(
 		writeUsage(true);
 	};
 
+	// Per-key ledger: every attempt counts against the key that made it. A
+	// client cancel is not the key's failure, so it only counts as an attempt.
+	const recordKeyUsage = (cred: Credential, res: AttemptResult) => {
+		const at = deps.now();
+		const ok = res.kind === "ok";
+		const out = ok ? (res.usage?.outputTokens ?? null) : null;
+		const t = ok ? timingFor(startedMs, res.firstTokenAt ?? null, at, out) : null;
+		try {
+			deps.repo.addKeyUsage({
+				day: localDay(at, deps.tz),
+				at,
+				providerId: route.providerId,
+				connectionId: pm.conn.id,
+				connectionLabel: pm.conn.label,
+				credentialId: cred.id,
+				credentialLabel: cred.label,
+				failed: !ok && res.kind !== "abort",
+				inputTokens: ok ? (res.usage?.inputTokens ?? null) : null,
+				outputTokens: out,
+				genMs: t?.genMs ?? null,
+				genOutputTokens: t?.genOutputTokens ?? null,
+			});
+		} catch {
+			// Usage bookkeeping must never fail a request.
+		}
+	};
+
 	const performAttempt = async (
 		cred: Credential,
 		credentialId: string,
@@ -577,6 +604,7 @@ export async function executeRequest(
 			cooldownUntil: newState.cooldownUntil,
 			waitedMs,
 		});
+		recordKeyUsage(cred, res);
 		lastOutcome = res.outcome;
 		lastHttpStatus = res.httpStatus;
 		if (res.kind === "retry") lastReason = res.message ?? null;

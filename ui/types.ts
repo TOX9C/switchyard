@@ -104,6 +104,20 @@ export type LogEntry = {
 	attemptDetails: LogAttempt[];
 };
 
+export type KeyUsage = {
+	providerId: string;
+	connectionId: string;
+	connectionLabel: string;
+	credentialId: string;
+	credentialLabel: string;
+	attempts: number;
+	failures: number;
+	inputTokens: number;
+	outputTokens: number;
+	tps: number | null;
+	lastUsedAt: number;
+};
+
 export type Overview = {
 	today: UsageTotals;
 	providers: number;

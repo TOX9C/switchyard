@@ -59,6 +59,7 @@ export function Logs() {
 							<th>Client</th>
 							<th>Protocol</th>
 							<th>Provider / model</th>
+							<th>Key</th>
 							<th>Status</th>
 							<th class="num">Latency</th>
 							<th class="num">TPS</th>
@@ -81,6 +82,9 @@ export function Logs() {
 								<td data-label="Provider / model" class="mono-inline">
 									{providerModel(e)}
 								</td>
+								<td data-label="Key" class="mono-inline">
+									<KeyCell entry={e} />
+								</td>
 								<td data-label="Status">
 									<Status status={e.status} httpStatus={e.httpStatus} />
 								</td>
@@ -99,6 +103,20 @@ export function Logs() {
 				<LogDetail entry={selected} onClose={() => setSelected(null)} />
 			)}
 		</div>
+	);
+}
+
+// The key that served (or last tried) the request; earlier tries show as +N.
+function KeyCell(props: { entry: LogEntry }) {
+	const labels = props.entry.credentialLabels;
+	const last = labels[labels.length - 1];
+	if (last === undefined) return <span class="muted">—</span>;
+	const earlier = labels.length - 1;
+	return (
+		<span title={earlier > 0 ? `Tried ${labels.join(" → ")}` : undefined}>
+			{last}
+			{earlier > 0 && <span class="muted"> +{earlier}</span>}
+		</span>
 	);
 }
 

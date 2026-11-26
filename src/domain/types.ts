@@ -66,6 +66,37 @@ export type RequestAttempt = {
 	attempt: number;
 };
 
+// One key attempt. failed is true for any attempt the key did not complete;
+// tokens and generation time are set only for a success.
+export type KeyUsageDelta = {
+	day: string;
+	at: number;
+	providerId: string;
+	connectionId: string;
+	connectionLabel: string;
+	credentialId: string;
+	credentialLabel: string;
+	failed: boolean;
+	inputTokens: number | null;
+	outputTokens: number | null;
+	genMs: number | null;
+	genOutputTokens: number | null;
+};
+
+export type KeyUsageRow = {
+	providerId: string;
+	connectionId: string;
+	connectionLabel: string;
+	credentialId: string;
+	credentialLabel: string;
+	attempts: number;
+	failures: number;
+	inputTokens: number;
+	outputTokens: number;
+	tps: number | null;
+	lastUsedAt: number;
+};
+
 export type UsageDelta = {
 	day: string;
 	// Local hour of day (0..23); when present the request also counts in

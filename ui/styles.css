@@ -2914,3 +2914,6 @@ table.tbl th.num {
 .mb-0 {
 	margin-bottom: 0;
 }
+
+/* Per-key ledger on Usage: sits below the provider ledger. */
+.key-usage { margin-top: 20px; }

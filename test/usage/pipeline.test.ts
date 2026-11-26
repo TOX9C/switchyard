@@ -173,3 +173,35 @@ test("log entries never contain body text", async () => {
 		await cleanup(f);
 	}
 });
+
+test("every key attempt lands in the per-key ledger with its own outcome", async () => {
+	const f = await fixture({
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1, label: "key-1" },
+			{ id: "k2", secret: "sec-B", priority: 2, label: "key-2" },
+		],
+	});
+	try {
+		f.mock.setScript("sec-A", jsonScript(429, { error: { message: "slow down" } }, { "retry-after": "30" }));
+		f.mock.setScript("sec-B", jsonScript(200, CHAT_OK));
+		const r = run(f);
+		await r.p;
+		assert.equal(r.sink.status, 200);
+
+		const keys = f.env.repo.keyUsage("all");
+		const k1 = keys.find((k) => k.credentialId === "k1");
+		const k2 = keys.find((k) => k.credentialId === "k2");
+		assert.deepEqual(
+			k1 && { label: k1.credentialLabel, attempts: k1.attempts, failures: k1.failures, out: k1.outputTokens },
+			{ label: "key-1", attempts: 1, failures: 1, out: 0 },
+		);
+		assert.deepEqual(
+			k2 && { label: k2.credentialLabel, attempts: k2.attempts, failures: k2.failures, in: k2.inputTokens, out: k2.outputTokens },
+			{ label: "key-2", attempts: 1, failures: 0, in: 3, out: 2 },
+		);
+		assert.equal(k2?.connectionId, "main");
+		assert.equal(k2?.providerId, "nvidia");
+	} finally {
+		await cleanup(f);
+	}
+});

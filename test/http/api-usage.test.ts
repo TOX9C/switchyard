@@ -215,3 +215,47 @@ test("usage tree ranks providers and models for a range", async (t) => {
 	assert.equal(all.tree.total.requests, 4);
 	assert.equal((await fetch(`${env.base}/api/usage/tree?range=week`)).status, 400);
 });
+
+test("usage keys lists each upstream key for the range, busiest first", async (t) => {
+	const key = (day: string, id: string, failed: boolean, at = NOW) => ({
+		day,
+		at,
+		providerId: "acme",
+		connectionId: "main",
+		connectionLabel: "Main",
+		credentialId: id,
+		credentialLabel: `label-${id}`,
+		failed,
+		inputTokens: failed ? null : 100,
+		outputTokens: failed ? null : 40,
+		genMs: failed ? null : 2000,
+		genOutputTokens: failed ? null : 40,
+	});
+	const env = await makeHttpEnv({
+		now: () => NOW,
+		tz: "Asia/Baghdad",
+		seed: (repo) => {
+			repo.addKeyUsage(key("2026-10-01", "k1", false));
+			repo.addKeyUsage(key("2026-11-24", "k2", false));
+			repo.addKeyUsage(key("2026-11-24", "k2", true));
+			repo.addKeyUsage(key("2026-11-24", "k3", false));
+		},
+	});
+	t.after(() => env.cleanup());
+
+	const res = await fetch(`${env.base}/api/usage/keys?range=today`);
+	assert.equal(res.status, 200);
+	const body = (await res.json()) as {
+		keys: Array<{ credentialLabel: string; attempts: number; failures: number; outputTokens: number; tps: number | null }>;
+	};
+	assert.deepEqual(
+		body.keys.map((k) => [k.credentialLabel, k.attempts, k.failures, k.outputTokens, k.tps]),
+		[
+			["label-k2", 2, 1, 40, 20],
+			["label-k3", 1, 0, 40, 20],
+		],
+	);
+	const all = (await (await fetch(`${env.base}/api/usage/keys?range=all`)).json()) as { keys: unknown[] };
+	assert.equal(all.keys.length, 3);
+	assert.equal((await fetch(`${env.base}/api/usage/keys?range=week`)).status, 400);
+});

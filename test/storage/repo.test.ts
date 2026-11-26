@@ -76,7 +76,7 @@ test("openDb is idempotent", () => {
 		try {
 			const row = second.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
 			assert.ok(row !== undefined);
-			assert.equal(Number(row.value), 4);
+			assert.equal(Number(row.value), 5);
 		} finally {
 			second.close();
 		}
