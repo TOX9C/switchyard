@@ -169,6 +169,14 @@ function buildAssistant(acc: AssistantAcc): ChatRequest {
 	return out;
 }
 
+// undici reports a socket the upstream closed mid-body as a bare
+// "terminated" TypeError; say what actually happened.
+function streamFailureMessage(e: unknown): string {
+	if (!(e instanceof Error)) return "upstream stream failed";
+	if (e.message === "terminated") return "upstream closed the connection mid-stream (terminated)";
+	return e.message;
+}
+
 function mergeUsage(a: Usage | null, b: Usage): Usage {
 	if (a === null) return { ...b };
 	return {
@@ -194,15 +202,22 @@ export async function runUpstreamStream(
 	const acc = newAssistantAcc();
 	let usage: Usage | null = null;
 
+	const flush = (): void => {
+		if (pending.length === 0) return;
+		ctx.sink.start(200, SSE_HEADERS);
+		for (const b of pending) ctx.sink.write(b);
+		pending.length = 0;
+	};
+
+	// Events without content (a role-only opening chunk, say) are held back,
+	// so an upstream that drops before producing anything is still retryable.
 	const writeOut = (bytes: Uint8Array): void => {
 		if (ctx.sink.committed) {
 			ctx.sink.write(bytes);
 			return;
 		}
 		pending.push(bytes);
-		ctx.sink.start(200, SSE_HEADERS);
-		for (const b of pending) ctx.sink.write(b);
-		pending.length = 0;
+		if (st.firstTokenAt !== null || st.sawTerminal) flush();
 	};
 
 	const emitErrorTail = (message: string, code: ErrorCode): void => {
@@ -256,14 +271,14 @@ export async function runUpstreamStream(
 			}
 			// [DONE] is the terminal upstream event: stop reading immediately
 			// even if the upstream keeps the socket open.
-			if (isDone) break;
+			if (isDone) {
+				flush();
+				break;
+			}
 		}
 	} catch (e) {
 		if (ctx.signal.aborted) return { kind: "abort" };
-		const msg = sanitizeMessage(
-			e instanceof Error ? e.message : "upstream stream failed",
-			ctx.secrets,
-		);
+		const msg = sanitizeMessage(streamFailureMessage(e), ctx.secrets);
 		if (ctx.sink.committed) {
 			emitErrorTail(msg, "UPSTREAM_STREAM_ERROR");
 			return {
@@ -300,6 +315,7 @@ export async function runUpstreamStream(
 	if (!ctx.sameProtocol) {
 		for (const e of fromChat.end()) writeOut(encodeSse(e));
 	}
+	flush();
 	ctx.sink.end();
 	return { kind: "success", usage, firstTokenAt: st.firstTokenAt, assistant: buildAssistant(acc) };
 }

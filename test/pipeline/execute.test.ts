@@ -373,6 +373,44 @@ test("no retry after first byte", async () => {
 	}
 });
 
+test("upstream that drops after only a content-free role chunk retries next key", async () => {
+	const f = await fixture({
+		creds: [
+			{ id: "k1", secret: "sec-A", priority: 1 },
+			{ id: "k2", secret: "sec-B", priority: 2 },
+		],
+	});
+	try {
+		const roleOnly =
+			'{"id":"chatcmpl-x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}';
+		f.mock.setScript("sec-A", rawScript([`data: ${roleOnly}\n\n`], { destroyAfter: true }));
+		f.mock.setScript("sec-B", sseScript([chatChunk("B recovered"), chatDoneChunk(), "[DONE]"]));
+		const { sink, p } = run(f, { stream: true });
+		await p;
+		assert.equal(sink.status, 200);
+		assert.ok(sink.bodyText.includes("B recovered"));
+		assert.ok(!sink.bodyText.includes("error"));
+		assert.equal(f.mock.hitCount("sec-B"), 1);
+		assert.equal(lastLog(f)?.status, "success");
+	} finally {
+		await cleanup(f);
+	}
+});
+
+test("mid-stream socket drop reports that the upstream closed the connection", async () => {
+	const f = await fixture({ creds: [{ id: "k1", secret: "sec-A", priority: 1 }] });
+	try {
+		f.mock.setScript("sec-A", rawScript([`data: ${chatChunk("partial")}\n\n`], { destroyAfter: true }));
+		const { sink, p } = run(f, { stream: true });
+		await p;
+		assert.ok(sink.bodyText.includes("partial"));
+		assert.match(sink.bodyText, /upstream closed the connection mid-stream/);
+		assert.match(lastLog(f)?.error?.message ?? "", /upstream closed the connection mid-stream/);
+	} finally {
+		await cleanup(f);
+	}
+});
+
 test("stream that ends without a terminal marker retries before commit", async () => {
 	const f = await fixture({
 		creds: [
