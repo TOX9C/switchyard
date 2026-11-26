@@ -172,7 +172,8 @@ function App() {
 				<div class="side-spacer" />
 				<RouterStatus collapsed={collapsed} />
 				<button class="collapse" onClick={toggle} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
-					{collapsed ? <IconChevronRight size={14} /> : <IconChevronLeft size={14} />}
+					{collapsed ? <IconChevronRight size={17} /> : <IconChevronLeft size={17} />}
+					<span class="nav-label">Collapse</span>
 				</button>
 			</aside>
 			<main class="content" key={route}>
