@@ -139,3 +139,48 @@ test("antigravity request without context fails loudly", () => {
 	const chat: ChatRequest = { model: "x", messages: [{ role: "user", content: "hi" }] };
 	assert.throws(() => upstreamCodecs.antigravity.requestFromChat(chat, "gemini-3-flash"), /context/);
 });
+
+// Antigravity's Gemini models reject thinking levels MINIMAL, XHIGH and NONE
+// with a 400 (measured 2026-11-26); low/medium/high/max are accepted.
+test("antigravity clamps reasoning effort to levels Antigravity accepts", () => {
+	const cases: Array<[string, string]> = [
+		["minimal", "low"],
+		["none", "low"],
+		["xhigh", "high"],
+		["low", "low"],
+		["medium", "medium"],
+		["high", "high"],
+		["max", "max"],
+		["MINIMAL", "low"],
+	];
+	for (const [effort, level] of cases) {
+		const chat: ChatRequest = {
+			model: "m",
+			messages: [{ role: "user", content: "hi" }],
+			reasoning_effort: effort,
+		};
+		const envelope = asRec(
+			upstreamCodecs.antigravity.requestFromChat(chat, "gemini-3.8-flash-high", CTX),
+		);
+		const gc = asRec(asRec(envelope.request).generationConfig);
+		assert.deepEqual(gc.thinkingConfig, { thinkingLevel: level }, effort);
+	}
+});
+
+test("antigravity leaves auto effort and the gemini codec untouched", () => {
+	const chat: ChatRequest = {
+		model: "m",
+		messages: [{ role: "user", content: "hi" }],
+		reasoning_effort: "auto",
+	};
+	const envelope = asRec(upstreamCodecs.antigravity.requestFromChat(chat, "g", CTX));
+	assert.deepEqual(asRec(asRec(envelope.request).generationConfig).thinkingConfig, {
+		thinkingBudget: -1,
+	});
+	const gemini = asRec(
+		upstreamCodecs.gemini.requestFromChat({ ...chat, reasoning_effort: "minimal" }, "g"),
+	);
+	assert.deepEqual(asRec(gemini.generationConfig).thinkingConfig, {
+		thinkingLevel: "minimal",
+	});
+});

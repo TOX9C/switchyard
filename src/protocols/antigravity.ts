@@ -37,6 +37,23 @@ export function antigravityEnvelope(
 	};
 }
 
+// Antigravity's Gemini models answer 400 to thinking levels MINIMAL, XHIGH and
+// NONE but accept low/medium/high/max (measured 2026-11-26), so map each
+// rejected effort to the nearest accepted one. Gemini's own API takes MINIMAL,
+// so this belongs here rather than in the shared Gemini codec.
+const EFFORT_CLAMP: Readonly<Record<string, string>> = {
+	minimal: "low",
+	none: "low",
+	xhigh: "high",
+};
+
+function clampEffort(chat: ChatRequest): ChatRequest {
+	const effort = chat.reasoning_effort;
+	if (typeof effort !== "string") return chat;
+	const clamped = EFFORT_CLAMP[effort.toLowerCase()];
+	return clamped === undefined ? chat : { ...chat, reasoning_effort: clamped };
+}
+
 function unwrapEnvelope(body: unknown): unknown {
 	const b = rec(body);
 	const inner = b.request;
@@ -70,7 +87,7 @@ export const antigravityCodec: ProtocolCodec & {
 		model: string,
 		ctx?: AntigravityContext,
 	): unknown {
-		const geminiRequest = geminiCodec.requestFromChat(chat, model);
+		const geminiRequest = geminiCodec.requestFromChat(clampEffort(chat), model);
 		if (ctx === undefined || ctx.projectId === "") {
 			throw new DirectError(500, "UPSTREAM_ERROR", "Antigravity request needs a context with a project ID");
 		}
