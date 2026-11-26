@@ -296,10 +296,19 @@ test("connections and credentials lifecycle", async (t) => {
 		["k1"],
 	);
 
-	// DELETE connection removes its credentials too
+	// DELETE connection removes credentials and state that must not leak into
+	// a recreated connection with the same ID.
+	env.repo.putSetting("account.disabled.acme/main", {
+		reason: "sign-in expired",
+		at: 1,
+		dismissed: false,
+	});
+	env.repo.putSealedSetting("proxy.cred.conn.acme/main", "user:password");
 	const delConn = await del(env.base, "/api/providers/acme/connections/main");
 	assert.equal(delConn.status, 200);
 	assert.equal(env.repo.listCredentials(connKey).length, 0);
+	assert.equal(env.repo.getSetting("account.disabled.acme/main"), null);
+	assert.equal(env.repo.readSealedSetting("proxy.cred.conn.acme/main"), null);
 	const gone = await fetch(
 		`${env.base}/api/providers/acme/connections/main/credentials`,
 	);
