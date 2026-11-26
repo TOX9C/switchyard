@@ -14,6 +14,7 @@ import { readAppSettings } from "../settings/app.ts";
 import type { AffinityStore } from "../routing/affinity.ts";
 import { executeRequest, type PipelineDeps } from "../pipeline/execute.ts";
 import { createNodeSink } from "../pipeline/sink.ts";
+import type { LogArchive } from "../logs/archive.ts";
 import type { LogStore } from "../logs/store.ts";
 import type { OAuthService } from "../oauth/service.ts";
 import type { ReasoningCache } from "../reasoning/cache.ts";
@@ -25,6 +26,7 @@ import type { AccountChecker } from "../accounts/health.ts";
 export type ServerDeps = {
 	repo: Repo;
 	logs: LogStore;
+	archive?: LogArchive;
 	adapters: AdapterRegistry;
 	dispatcher: (c: Connection) => Dispatcher | undefined;
 	now: () => number;

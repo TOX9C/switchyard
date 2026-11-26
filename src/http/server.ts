@@ -12,6 +12,7 @@ import { registerQuotaApi } from "./api-quota.ts";
 import { registerSettingsApi } from "./api-settings.ts";
 import { installGuards } from "./guards.ts";
 import { registerV1, type ServerDeps } from "./v1.ts";
+import { isRecord, sendError } from "./validate.ts";
 
 export type { ServerDeps } from "./v1.ts";
 
@@ -48,6 +49,45 @@ function registerOverviewAndLogs(app: FastifyInstance, deps: ServerDeps): void {
 			providers: deps.repo.listProviders().length,
 			recent: snap.slice(-10).reverse(),
 		};
+	});
+
+	// Finished requests from the on-disk archive, filtered and sorted.
+	app.get("/api/logs", async (request) => {
+		const q = (isRecord(request.query) ? request.query : {}) as Record<string, unknown>;
+		const s = (k: string) => (typeof q[k] === "string" ? (q[k] as string) : undefined);
+		const n = (k: string) => {
+			const v = Number(s(k));
+			return Number.isFinite(v) ? v : undefined;
+		};
+		const sort = s("sort");
+		if (deps.archive === undefined) return { rows: [], total: 0, stats: { rows: 0, bytes: 0 } };
+		const { rows, total } = deps.archive.list({
+			q: s("q"),
+			status: s("status"),
+			providerId: s("provider"),
+			model: s("model"),
+			key: s("key"),
+			client: s("client"),
+			sort: sort === "latency" || sort === "tps" || sort === "tokens" ? sort : "time",
+			dir: s("dir") === "asc" ? "asc" : "desc",
+			limit: n("limit"),
+			offset: n("offset"),
+		});
+		return { rows, total, stats: deps.archive.stats() };
+	});
+
+	app.get("/api/logs/facets", async () =>
+		deps.archive === undefined ? { providers: [], models: [], keys: [], clients: [] } : deps.archive.facets(),
+	);
+
+	// One request with its conversation. A running request has no body yet.
+	app.get("/api/logs/:requestId", async (request, reply) => {
+		const id = (request.params as { requestId?: string }).requestId ?? "";
+		const saved = deps.archive?.get(id) ?? null;
+		if (saved !== null) return saved;
+		const live = deps.logs.snapshot().find((e) => e.requestId === id);
+		if (live !== undefined) return { entry: live, body: null };
+		return sendError(reply, 404, "NOT_FOUND", "no such request in the logs");
 	});
 
 	app.get("/api/logs/stream", (request, reply) => {

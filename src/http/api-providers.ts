@@ -233,8 +233,8 @@ export function registerProvidersApi(app: FastifyInstance, deps: ServerDeps): vo
 				route,
 				body: {
 					model: body.model,
-					messages: [{ role: "user", content: "ping" }],
-					max_tokens: 1,
+					messages: [{ role: "user", content: "Reply with the word ok." }],
+					max_tokens: 64,
 				},
 				stream: false,
 				signal: ac.signal,

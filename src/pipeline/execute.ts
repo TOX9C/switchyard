@@ -176,6 +176,14 @@ export async function executeRequest(
 		attemptDetails: [],
 	});
 
+	// The conversation for the log viewer, in the chat format every client
+	// protocol converts to. A body that does not convert is kept as sent.
+	try {
+		deps.logs.attach(seq, { request: codecs[route.clientProtocol].requestToChat(req.body) });
+	} catch {
+		deps.logs.attach(seq, { request: req.body });
+	}
+
 	const attempted = new Set<string>();
 	const attemptDetails: AttemptRecord[] = [];
 	const credentialLabels: string[] = [];
@@ -207,6 +215,8 @@ export async function executeRequest(
 			finishedAt: new Date(finishedMs).toISOString(),
 			latencyMs: finishedMs - startedMs,
 			httpStatus: lastHttp,
+			inputTokens: status === "success" ? (usageAcc?.inputTokens ?? null) : null,
+			outputTokens: status === "success" ? (usageAcc?.outputTokens ?? null) : null,
 			tps: computeTps(
 				status === "success" ? (usageAcc?.outputTokens ?? null) : null,
 				startedMs,
@@ -587,6 +597,7 @@ export async function executeRequest(
 		deps.repo.putKeyState(sel.next);
 		attempts++;
 		credentialLabels.push(cred.label);
+		publishAttempts();
 		const waitedMs = waitedForNext;
 		waitedForNext = 0;
 
@@ -639,6 +650,7 @@ export async function executeRequest(
 			}
 			usageAcc = res.usage ?? null;
 			firstTokenAt = res.firstTokenAt ?? null;
+			if (res.assistant !== undefined) deps.logs.attach(seq, { response: res.assistant });
 			finish("success", null);
 			writeUsage(false);
 			return;

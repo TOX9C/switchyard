@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { apiSend } from "../api.ts";
 import { ErrorNote, Toggle } from "../components.tsx";
-import { formatDuration, formatTime } from "../format.ts";
+import { formatDuration } from "../format.ts";
 import type { ProviderModel } from "../types.ts";
 import type { RunFn } from "./CredentialsTable.tsx";
 
@@ -180,80 +180,117 @@ export function ModelsSection(props: {
 	);
 }
 
-export function TestConnection(props: {
-	base: string;
-	run: RunFn;
-}) {
-	const { base, run } = props;
-	const [model, setModel] = useState("");
-	const [result, setResult] = useState<TestResult | null>(null);
-	const [error, setError] = useState<unknown>(null);
-	const [busy, setBusy] = useState(false);
+type TestRow = { state: "idle" | "running" | "done"; result: TestResult | null; error: string | null; ms: number | null };
 
-	const test = async () => {
-		setBusy(true);
-		setError(null);
-		setResult(null);
+// One click tests every exposed model with a tiny prompt; each test is a
+// real request, so it also shows up in Logs under the connection-test client.
+export function TestConnection(props: { base: string; run: RunFn; models: string[] }) {
+	const { base, run, models } = props;
+	const [rows, setRows] = useState<Map<string, TestRow>>(new Map());
+	const [busy, setBusy] = useState(false);
+	const [custom, setCustom] = useState("");
+
+	const testOne = async (model: string) => {
+		setRows((m) => new Map(m).set(model, { state: "running", result: null, error: null, ms: null }));
+		const t0 = performance.now();
 		try {
 			const r = await apiSend<TestResult>("POST", `${base}/test`, { model });
-			setResult(r);
+			setRows((m) => new Map(m).set(model, { state: "done", result: r, error: null, ms: performance.now() - t0 }));
 		} catch (e) {
-			setError(e);
+			const msg = e instanceof Error ? e.message : String(e);
+			setRows((m) => new Map(m).set(model, { state: "done", result: null, error: msg, ms: performance.now() - t0 }));
+		}
+	};
+
+	const testAll = async () => {
+		setBusy(true);
+		try {
+			for (const m of models) await testOne(m);
 		} finally {
 			setBusy(false);
 		}
 		await run(async () => {});
 	};
 
+	const list = [...models, ...[...rows.keys()].filter((m) => !models.includes(m))];
+	const done = [...rows.values()].filter((r) => r.state === "done");
+	const passed = done.filter((r) => r.result?.ok).length;
+
 	return (
 		<div>
-			<h2>Test connection</h2>
-			<div class="row w-560">
-				<input
-					class="grow mono-inline"
-					placeholder="Model id to test"
-					value={model}
-					onInput={(e) => setModel((e.target as HTMLInputElement).value)}
-				/>
-				<button class="primary" disabled={busy || model === ""} onClick={test}>
-					{busy ? "Testing…" : "Test"}
+			<div class="section-head">
+				<h2>Test connection</h2>
+				<button class="primary" disabled={busy || models.length === 0} onClick={testAll}>
+					{busy ? "Testing…" : `Test ${models.length === 1 ? "the exposed model" : `all ${models.length} exposed models`}`}
 				</button>
 			</div>
-			<ErrorNote error={error} />
-			{result !== null && (
-				<div class="mt-8">
-					<div class={result.ok ? "status-ok" : "status-err"}>
-						{result.ok
-							? `ok${result.httpStatus !== null ? ` (${result.httpStatus})` : ""}`
-							: `failed${result.httpStatus !== null ? ` (${result.httpStatus})` : ""}`}
-						{result.error !== null && (
-							<span class="muted">
-								{" "}
-								— {result.error.code}: {result.error.message}
-							</span>
-						)}
-					</div>
-					{result.attempts.length > 0 && (
-						<table class="tbl mt-8">
-							<tbody>
-								{result.attempts.map((a, i) => (
-									<tr key={i}>
-										<td data-label="Key">{a.credentialLabel}</td>
-										<td data-label="Outcome" class="mono-inline">{a.outcome}</td>
-										<td data-label="HTTP" class="num">{a.httpStatus ?? "—"}</td>
-										<td data-label="Cooldown until" class="num">
-											{a.cooldownUntil === null
-												? "—"
-												: formatTime(new Date(a.cooldownUntil).toISOString())}
-										</td>
-										<td data-label="Waited" class="num">{formatDuration(a.waitedMs)}</td>
-									</tr>
-								))}
-							</tbody>
-						</table>
-					)}
+			{done.length > 0 && (
+				<div class={`mb-8 ${passed === done.length ? "status-ok" : "status-err"}`}>
+					{passed} of {done.length} passed
 				</div>
 			)}
+			{list.length === 0 ? (
+				<div class="empty">No exposed models to test. Turn some on in Models above.</div>
+			) : (
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th>Model</th>
+							<th>Result</th>
+							<th>Key</th>
+							<th class="num">Time</th>
+							<th />
+						</tr>
+					</thead>
+					<tbody>
+						{list.map((m) => {
+							const r = rows.get(m);
+							const res = r?.result ?? null;
+							const last = res?.attempts[res.attempts.length - 1];
+							return (
+								<tr key={m}>
+									<td data-label="Model" class="mono-inline">{m}</td>
+									<td data-label="Result">
+										{r === undefined ? (
+											<span class="muted">not tested</span>
+										) : r.state === "running" ? (
+											<span class="run-badge"><span class="run-dot" />testing</span>
+										) : res?.ok ? (
+											<span class="status-ok">ok{res.httpStatus !== null ? ` ${res.httpStatus}` : ""}</span>
+										) : (
+											<span class="status-err" title={res?.error?.message ?? r.error ?? ""}>
+												failed{res?.httpStatus != null ? ` ${res.httpStatus}` : ""}
+												<span class="muted"> {res?.error?.code ?? r.error ?? ""}</span>
+											</span>
+										)}
+									</td>
+									<td data-label="Key" class="mono-inline">
+										{last === undefined ? "—" : last.credentialLabel}
+										{res !== null && res.attempts.length > 1 && <span class="muted"> +{res.attempts.length - 1}</span>}
+									</td>
+									<td data-label="Time" class="num">{r?.ms == null ? "—" : formatDuration(r.ms)}</td>
+									<td class="num">
+										<button class="ghost" disabled={busy || r?.state === "running"} onClick={() => testOne(m)}>
+											Test
+										</button>
+									</td>
+								</tr>
+							);
+						})}
+					</tbody>
+				</table>
+			)}
+			<div class="row w-560 mt-12">
+				<input
+					class="grow mono-inline"
+					placeholder="Test another model id"
+					value={custom}
+					onInput={(e) => setCustom((e.target as HTMLInputElement).value)}
+				/>
+				<button disabled={busy || custom.trim() === ""} onClick={() => testOne(custom.trim())}>
+					Test
+				</button>
+			</div>
 		</div>
 	);
 }

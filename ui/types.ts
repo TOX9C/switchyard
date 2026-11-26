@@ -100,9 +100,20 @@ export type LogEntry = {
 	httpStatus: number | null;
 	latencyMs: number | null;
 	tps: number | null;
+	inputTokens?: number | null;
+	outputTokens?: number | null;
 	error: { code: string; message: string; retryAfterMs?: number } | null;
 	attemptDetails: LogAttempt[];
 };
+
+// A finished request as the archive lists it: the key that served it, no
+// attempt details or conversation.
+export type LogRow = Omit<LogEntry, "attemptDetails" | "credentialLabels"> & {
+	credentialLabel: string | null;
+	bodyBytes: number;
+};
+
+export type LogFacets = { providers: string[]; models: string[]; keys: string[]; clients: string[] };
 
 export type KeyUsage = {
 	providerId: string;

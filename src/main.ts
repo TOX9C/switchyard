@@ -2,6 +2,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Connection } from "./domain/types.ts";
 import { buildServer } from "./http/server.ts";
+import { openLogArchive } from "./logs/archive.ts";
 import { createLogStore } from "./logs/store.ts";
 import { closeDispatchers, dispatcherFor, resolveRepoProxy } from "./net/proxy.ts";
 import { createOAuthService } from "./oauth/service.ts";
@@ -49,7 +50,21 @@ export async function main(): Promise<void> {
 	const db = openDb(join(dataDir, "direct.sqlite"));
 	const repo = createRepo(db, loadSecretBox(dataDir));
 	seedBuiltinModels(repo);
-	const logs = createLogStore(200);
+	// Finished requests and their conversations: 30 days, at most 5 GB.
+	// The router keeps serving without it if the file cannot be opened.
+	let archive: ReturnType<typeof openLogArchive> | undefined;
+	try {
+		archive = openLogArchive(
+			join(dataDir, "logs.sqlite"),
+			{ maxAgeMs: 30 * 86_400_000, maxBytes: 5 * 1024 ** 3 },
+			Date.now,
+		);
+		const saved = archive;
+		setInterval(() => saved.prune(), 3_600_000).unref();
+	} catch (e) {
+		console.error(`request log archive disabled: ${e instanceof Error ? e.message : String(e)}`);
+	}
+	const logs = createLogStore(200, archive === undefined ? undefined : (entry, body) => archive?.write(entry, body));
 
 	const dispatcher = (c: Connection) => dispatcherFor(resolveRepoProxy(repo, c));
 	const oauth = createOAuthService({ repo, now: Date.now, dispatcher });
@@ -81,6 +96,7 @@ export async function main(): Promise<void> {
 	const app = buildServer({
 		repo,
 		logs,
+		archive,
 		adapters,
 		dispatcher,
 		now: Date.now,

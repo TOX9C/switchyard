@@ -153,6 +153,8 @@ export type RequestLog = {
 	httpStatus: number | null;
 	latencyMs: number | null;
 	tps: number | null;
+	inputTokens?: number | null;
+	outputTokens?: number | null;
 	error: { code: string; message: string; retryAfterMs?: number } | null;
 };
 

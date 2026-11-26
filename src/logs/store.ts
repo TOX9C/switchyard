@@ -14,8 +14,13 @@ export type LogEntry = RequestLog & { attemptDetails: AttemptRecord[] };
 
 export type LogEvent = { type: "upsert"; entry: LogEntry };
 
+// The conversation behind a request, kept until the request finishes and is
+// handed to the archive.
+export type LogBodyPart = { request?: unknown; response?: unknown };
+
 export interface LogStore {
 	begin(e: Omit<LogEntry, "sequence">): number;
+	attach(sequence: number, part: LogBodyPart): void;
 	update(sequence: number, patch: Partial<Omit<LogEntry, "sequence" | "requestId">>): void;
 	snapshot(): LogEntry[];
 	subscribe(fn: (e: LogEvent) => void): () => void;
@@ -42,7 +47,13 @@ function clonePatch(
 	return out;
 }
 
-export function createLogStore(capacity: number): LogStore {
+const TERMINAL = new Set(["success", "error", "cancelled"]);
+
+export function createLogStore(
+	capacity: number,
+	persist?: (entry: LogEntry, body: { request: unknown; response: unknown } | null) => void,
+): LogStore {
+	const bodies = new Map<number, { request: unknown; response: unknown }>();
 	// Insertion-ordered map: iteration is oldest first because sequences only grow.
 	const entries = new Map<number, LogEntry>();
 	const subscribers = new Set<(e: LogEvent) => void>();
@@ -63,6 +74,7 @@ export function createLogStore(capacity: number): LogStore {
 			const oldest = entries.keys().next().value;
 			if (oldest === undefined) return;
 			entries.delete(oldest);
+			bodies.delete(oldest);
 		}
 	}
 
@@ -85,7 +97,24 @@ export function createLogStore(capacity: number): LogStore {
 				requestId: cur.requestId,
 			};
 			entries.set(sequence, next);
+			if (TERMINAL.has(next.status) && !TERMINAL.has(cur.status)) {
+				const body = bodies.get(sequence) ?? null;
+				bodies.delete(sequence);
+				try {
+					persist?.(cloneEntry(next), body);
+				} catch {
+					// Archiving must never break the request that produced it.
+				}
+			}
 			notify({ type: "upsert", entry: cloneEntry(next) });
+		},
+		attach(sequence, part) {
+			if (persist === undefined || !entries.has(sequence)) return;
+			const cur = bodies.get(sequence) ?? { request: null, response: null };
+			bodies.set(sequence, {
+				request: part.request !== undefined ? part.request : cur.request,
+				response: part.response !== undefined ? part.response : cur.response,
+			});
 		},
 		snapshot() {
 			return [...entries.values()].map(cloneEntry);

@@ -165,6 +165,7 @@ export function ConnectionDetail(props: {
 						models={connModels}
 						run={run}
 					/>
+					<TestConnection base={base} run={run} models={connModels.filter((m) => m.enabled).map((m) => m.model)} />
 					<CredentialsTable
 						base={base}
 						credentials={props.credentials}
@@ -184,7 +185,6 @@ export function ConnectionDetail(props: {
 							<QuotaAccountDetail account={props.quotaAccount} />
 						)}
 					</div>
-					<TestConnection base={base} run={run} />
 					</div>
 				</>
 			)}
