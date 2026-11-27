@@ -104,7 +104,7 @@ function env(): NodeJS.ProcessEnv {
 function dumpTables(dbPath: string): Record<string, unknown> {
 	const db = new DatabaseSync(dbPath, { readOnly: true });
 	const out: Record<string, unknown> = {};
-	for (const table of ["providers", "accounts", "settings", "account_state", "account_model_state"]) {
+	for (const table of ["providers", "accounts", "settings", "account_state", "account_model_state", "daily_usage", "hourly_usage"]) {
 		out[table] = db.prepare(`SELECT * FROM ${table} ORDER BY 1, 2`).all();
 	}
 	db.close();
