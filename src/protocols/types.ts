@@ -8,6 +8,9 @@ export type ClientProtocol = "openai-chat" | "openai-responses" | "anthropic";
 export type TranslateContext = {
 	model: string;
 	stream: boolean;
+	// The client's original request body. Response and stream translators use
+	// it to restore tool names and parameterless tools, as CLIProxyAPI does.
+	clientRequest?: unknown;
 };
 
 // Raw usage as the upstream reported it. Token accounting reads it later.
