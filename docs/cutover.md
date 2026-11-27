@@ -1,63 +1,144 @@
-# Cutover runbook
+# Cutover runbook: old Switchyard -> rebuilt Switchyard
 
 **Requires explicit user approval. No task runs this automatically.**
 
-Rollback keeps the old `omniroute` container and `omniroute-data` volume exactly as they are. Commands run from `/Users/apollo/Documents/switchyard`. `$KEY` is a 0600 file holding `STORAGE_ENCRYPTION_KEY`, extracted the same way as in the rehearsal (from `omniroute-data/.env` through a read-only helper). Never print it.
+The rebuilt app ships as `switchyard:prod` and replaces the old Switchyard
+container. Both are named `switchyard` and both publish `127.0.0.1:20128`, so
+the swap is a stop + rename + compose up. The old container is **renamed, never
+removed**, and the old data files (`direct.sqlite`, `logs.sqlite`,
+`secret.key`) are only ever read — the first start of the new container imports
+them into `switchyard.db` automatically.
 
-## 1. Prepare (production still serving)
+Run everything from the repo root.
+
+## 0. Build the image
 
 ```bash
 docker build -t switchyard:prod .
-docker volume create switchyard-data
+docker images switchyard:prod    # note the size for the report
 ```
 
-## 2. Stop the old writer and take the final copy
+## 1. Back up the production volume
+
+`switchyard-data` is mounted at `/data` and holds `direct.sqlite` (old main
+db), `logs.sqlite` (old request logs, not imported) and `secret.key` (32 raw
+bytes, the old encryption key).
 
 ```bash
-docker stop omniroute                      # stop only; never rm
-docker run --rm -v omniroute-data:/src:ro -v switchyard-data:/dst alpine:3.20 \
-  sh -c 'mkdir -p /dst/source && cp -a /src/storage.sqlite /src/storage.sqlite-wal /src/storage.sqlite-shm /dst/source/ 2>/dev/null; apk add --no-cache sqlite >/dev/null && sqlite3 /dst/source/storage.sqlite ".backup /dst/source-backup.sqlite" && sqlite3 /dst/source-backup.sqlite "pragma quick_check;"'
+mkdir -p "$HOME/switchyard-backups"
+BACKUP="$HOME/switchyard-backups/switchyard-data-$(date +%Y%m%d-%H%M%S).tar.gz"
+docker run --rm -v switchyard-data:/data:ro -v "$HOME/switchyard-backups":/backup \
+  alpine:3.20 tar -C /data -czf "/backup/$(basename "$BACKUP")" .
+ls -lh "$BACKUP"
 ```
 
-Expect `ok`.
+This is a live copy of a SQLite database plus its `-wal`/`-shm` files; it is
+consistent enough for a rehearsal. For the pre-cutover backup, prefer taking it
+right before step 4 or repeating it there.
 
-## 3. Fresh full import into a new file (no deltas)
+## 2. Seed the rehearsal volume
 
 ```bash
-docker run --rm --user root -v switchyard-data:/data -v "$KEY":/run/source-key:ro switchyard:prod \
-  node scripts/import/omniroute.ts --source /data/source-backup.sqlite --target /data/direct-cutover.sqlite \
-  --data-dir /data --source-secret-file /run/source-key --tz Asia/Baghdad
+docker volume create switchyard-dev-data
+docker run --rm -v switchyard-data:/src:ro -v switchyard-dev-data:/dst alpine:3.20 \
+  sh -c 'cp -a /src/. /dst/ && chown -R 1000:1000 /dst'
+docker run --rm -v switchyard-dev-data:/data alpine:3.20 ls -la /data
 ```
 
-Expect exit 0, `imported == source` on every row, and the same mapping lines as the rehearsal.
+The `chown` matters: the container runs as uid 1000 (`node`) and must be able
+to create `switchyard.db` and `switchyard-secret.key` in `/data`.
 
-## 4. Atomic rename and start
+## 3. Rehearse on 127.0.0.1:20129
+
+The old `switchyard-dev` container still owns port 20129. Park it first — this
+is the only step that touches it, and it is fully reversible:
 
 ```bash
-docker run --rm -v switchyard-data:/data alpine:3.20 sh -c \
-  'mv /data/direct-cutover.sqlite /data/direct.sqlite && rm -rf /data/source /data/source-backup.sqlite* && chown -R 1000:1000 /data'
-docker compose -f deploy/compose.prod.yml -p switchyard up -d
+docker stop switchyard-dev
+docker rename switchyard-dev switchyard-dev-old
+
+docker compose -f deploy/compose.dev.yml build
+docker compose -f deploy/compose.dev.yml up -d
+docker logs -f switchyard-dev
 ```
 
-The `chown` covers `/data` itself: SQLite needs to create its WAL file there, and a new volume starts root-owned.
+Expected in the logs: `[entrypoint] generated new secret key`, then
+`import-switchyard summary` with provider/account/usage counts, then the
+server listening. The import runs once; `switchyard.db` now exists so restarts
+skip it.
 
-Tailscale Serve keeps pointing at `127.0.0.1:20128`. Do not change it.
+### Checklist (all against http://127.0.0.1:20129)
 
-## 5. Verify
+- [ ] `curl -s http://127.0.0.1:20129/health` -> `{"ok":true}`
+- [ ] `curl -s http://127.0.0.1:20129/v1/models` returns the model list
+- [ ] `curl -s http://127.0.0.1:20129/` serves the dashboard HTML
+- [ ] One real streamed request, e.g.
+      `curl -N http://127.0.0.1:20129/v1/chat/completions -H 'content-type: application/json' -d '{"model":"nvidia/minimaxai/minimax-m3.1-flash","messages":[{"role":"user","content":"hi"}],"stream":true}'`
+      returns SSE chunks and finishes.
+- [ ] Usage totals on the new dashboard match the old dashboard on 20128
+      (same imported history; new requests add a little on top).
+- [ ] Accounts count matches the old dashboard (168 NVIDIA keys, 8 Antigravity
+      accounts, amd, opencode-go, opencode-zen).
+- [ ] `docker exec` is not needed; check file modes instead:
+      `docker run --rm -v switchyard-dev-data:/data alpine:3.20 ls -l /data`
+      shows `switchyard-secret.key` mode `600`.
 
-- `curl -s https://apollos.tailb76b8b.ts.net/api/overview` (through Tailscale) and `127.0.0.1:20128/v1/models`.
-- In the UI: Providers → **Refresh models** for nvidia, amd, opencode-go, opencode-zen, and each Antigravity account.
-- One NVIDIA request. Logs should show a key label and status 200.
-
-## Rollback
+When done rehearsing, stop it (keep the volume for now):
 
 ```bash
-docker compose -f deploy/compose.prod.yml -p switchyard down   # keeps switchyard-data
-docker start omniroute
+docker compose -f deploy/compose.dev.yml down
 ```
 
-OmniRoute returns exactly as it was before cutover. Usage and changes made in Direct stay only in `switchyard-data`.
+## 4. Swap production
+
+Take a fresh backup first (step 1 commands), then:
+
+```bash
+docker stop switchyard
+docker rename switchyard switchyard-old
+
+docker compose -f deploy/compose.prod.yml up -d
+docker logs -f switchyard
+```
+
+First start imports `direct.sqlite` into `switchyard.db` inside the existing
+`switchyard-data` volume, generates `switchyard-secret.key`, and serves on
+`127.0.0.1:20128`. Tailscale Serve needs no change — it still proxies to
+`127.0.0.1:20128`.
+
+Repeat the checklist from step 3 against `https://apollos.tailb76b8b.ts.net`
+(or `http://127.0.0.1:20128`) and confirm the Tailscale hostname loads the
+dashboard.
+
+## 5. Rollback
+
+```bash
+docker compose -f deploy/compose.prod.yml down   # removes only the new container
+docker rename switchyard-old switchyard
+docker start switchyard
+```
+
+The old container comes back exactly as it was: `direct.sqlite`, `logs.sqlite`
+and `secret.key` were never modified (the importer opens the old database
+read-only), and `switchyard.db`, `switchyard-secret.key`, `switchyard.db-wal`
+and `switchyard.db-shm` are simply ignored by the old app. Usage and settings
+changes made while the new app ran stay only in `switchyard.db`.
+
+If you roll back and later want to cut over again, delete the new-app files so
+the entrypoint re-imports from `direct.sqlite` (which kept receiving writes
+meanwhile):
+
+```bash
+docker run --rm -v switchyard-data:/data alpine:3.20 \
+  rm -f /data/switchyard.db /data/switchyard.db-wal /data/switchyard.db-shm
+```
 
 ## Afterwards
 
-Delete the rehearsal volume `omniroute-direct-rehearsal` and the scratch key file. Both hold copies of encrypted credentials.
+- Keep `switchyard-old` stopped for a few days, then `docker rm switchyard-old`
+  and `docker rename switchyard-dev-old switchyard-dev && docker start
+  switchyard-dev` if you want the old rehearsal back.
+- Delete the rehearsal volume and scratch data when confident:
+  `docker volume rm switchyard-dev-data` — it holds a copy of encrypted
+  credentials.
+- Keep the backup tarball until the new deployment has been stable.
