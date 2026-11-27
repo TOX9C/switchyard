@@ -15,13 +15,13 @@ test("migrations apply once and are idempotent", (t) => {
 	const db = openDb(path);
 	migrate(db);
 	let rows = db.prepare("SELECT name FROM schema_migrations ORDER BY name").all() as Record<string, unknown>[];
-	assert.deepEqual(rows.map((row) => row.name), ["001_core.sql", "002_provider_config.sql"]);
+	assert.deepEqual(rows.map((row) => row.name), ["001_core.sql", "002_provider_config.sql", "003_usage.sql"]);
 	db.close();
 
 	const reopened = openDb(path);
 	migrate(reopened);
 	rows = reopened.prepare("SELECT name FROM schema_migrations ORDER BY name").all() as Record<string, unknown>[];
-	assert.deepEqual(rows.map((row) => row.name), ["001_core.sql", "002_provider_config.sql"]);
+	assert.deepEqual(rows.map((row) => row.name), ["001_core.sql", "002_provider_config.sql", "003_usage.sql"]);
 	reopened.close();
 });
 
