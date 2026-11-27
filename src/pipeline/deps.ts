@@ -1,16 +1,16 @@
 // Shared pipeline dependencies and per-provider selector resolution.
 import type { DatabaseSync } from "node:sqlite";
-import type { ProviderId } from "../domain/ids.ts";
+import type { Account } from "../domain/account.ts";
+import type { AccountId, ModelId, ProviderId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
 import type { Executor } from "../providers/types.ts";
-import { resetAt } from "../quota/resets.ts";
+import { latestQuotaSamples } from "../quota/store.ts";
+import { windowCovers } from "../quota/resets.ts";
 import type { BindingCache } from "../routing/bindings.ts";
-import {
-	FillFirstSelector,
-	RoundRobinSelector,
-	SoonestResetSelector,
-	type Selector,
-} from "../routing/selector.ts";
+import { createSelectorFor } from "../routing/strategies.ts";
+import type { Rng } from "../routing/random.ts";
+import { RoundRobinSelector, type Selector } from "../routing/selector.ts";
+import type { AccountUsageTracker } from "../routing/usage.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { getSetting } from "../storage/settings.ts";
 import type { CallRecorder } from "../logs/recorder.ts";
@@ -30,6 +30,9 @@ export type PipelineDeps = {
 	executors: ReadonlyMap<ProviderId, Executor>;
 	recorder: CallRecorder;
 	bindings: BindingCache;
+	// In-memory pick/finish signals for usage-aware strategies; the pipeline
+	// creates one when unset.
+	usage?: AccountUsageTracker;
 	// Fetch used by credentialFor for OAuth token refreshes.
 	oauthFetch?: OAuthFetch;
 	now?: () => number;
@@ -65,25 +68,66 @@ export type SelectorCache = {
 	for(provider: ProviderId): Selector;
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// credentialExpiry reads the OAuth expiresAt out of the sealed credential;
+// api-key accounts and unreadable secrets report null.
+function credentialExpiry(secrets: SecretBox | undefined, account: Account): number | null {
+	if (secrets === undefined) return null;
+	try {
+		const data: unknown = JSON.parse(secrets.open(account.secret));
+		if (isRecord(data) && data.kind === "oauth" && typeof data.expiresAt === "number") {
+			return data.expiresAt;
+		}
+	} catch {
+		// fall through to null
+	}
+	return null;
+}
+
+// quotaHeadroom is the smallest remaining fraction (0..100) across the
+// account's latest quota samples covering `model`; windows whose reset has
+// passed are ignored, matching OmniRoute's cached-headroom read.
+function quotaHeadroom(db: DatabaseSync, accountId: AccountId, model: ModelId, now: number): number | null {
+	let min: number | null = null;
+	for (const sample of latestQuotaSamples(db, accountId)) {
+		if (sample.resetAt !== null && sample.resetAt <= now) continue;
+		if (!windowCovers(sample, model)) continue;
+		const remaining = sample.remaining ?? (sample.usedFraction === null ? null : 1 - sample.usedFraction);
+		if (remaining === null) continue;
+		const percent = Math.min(100, Math.max(0, remaining * 100));
+		if (min === null || percent < min) min = percent;
+	}
+	return min;
+}
+
+export type SelectorCacheOptions = {
+	usage: AccountUsageTracker;
+	secrets?: SecretBox;
+	rng?: Rng;
+};
+
 // Selectors hold rotation state, so one instance per provider+strategy pair.
-export function createSelectorCache(db: DatabaseSync, now: () => number): SelectorCache {
+export function createSelectorCache(db: DatabaseSync, now: () => number, options: SelectorCacheOptions): SelectorCache {
 	const cache = new Map<string, { strategy: string; selector: Selector }>();
+	const { usage } = options;
 	return {
 		for(provider) {
 			const strategy = routingStrategy(db, provider) || defaultStrategyFor(provider);
 			const key = `${provider}`;
 			const hit = cache.get(key);
 			if (hit !== undefined && hit.strategy === strategy) return hit.selector;
-			let selector: Selector;
-			if (strategy === "soonest-reset") {
-				selector = new SoonestResetSelector((accountId, model) =>
-					resetAt(db, accountId, model, now()),
-				);
-			} else if (strategy === "fill-first") {
-				selector = new FillFirstSelector();
-			} else {
-				selector = new RoundRobinSelector();
-			}
+			const selector =
+				createSelectorFor(strategy, {
+					db,
+					now,
+					usage,
+					credentialExpiry: (account) => credentialExpiry(options.secrets, account),
+					quotaHeadroom: (accountId, model) => quotaHeadroom(db, accountId, model, now()),
+					...(options.rng === undefined ? {} : { rng: options.rng }),
+				}) ?? new RoundRobinSelector();
 			cache.set(key, { strategy, selector });
 			return selector;
 		},

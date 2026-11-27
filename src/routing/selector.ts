@@ -31,16 +31,18 @@ export interface Selector {
 	): PickResult;
 }
 
-function byAccountId(a: Account, b: Account): number {
+export function byAccountId(a: Account, b: Account): number {
 	return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-function lowestPriorityTier(available: Account[]): Account[] {
+function lowestPriorityTier(available: readonly Candidate[]): Candidate[] {
 	let best = Number.POSITIVE_INFINITY;
-	for (const account of available) {
+	for (const { account } of available) {
 		if (account.priority < best) best = account.priority;
 	}
-	return available.filter((account) => account.priority === best).sort(byAccountId);
+	return available
+		.filter(({ account }) => account.priority === best)
+		.sort((a, b) => byAccountId(a.account, b.account));
 }
 
 function blockedResult(candidates: readonly Candidate[], blocks: Map<AccountId, Block>, now: number): PickResult {
@@ -61,22 +63,29 @@ function blockedResult(candidates: readonly Candidate[], blocks: Map<AccountId, 
 	};
 }
 
+export type Choose = (
+	tier: readonly Candidate[],
+	key: string,
+	model: ModelId,
+	now: number,
+) => Account | undefined;
+
 // pickAvailable runs the shared availability pass: blocked accounts are
 // filtered out, the lowest priority tier wins, and the strategy chooses
 // inside that tier.
-function pickAvailable(
+export function pickAvailable(
 	provider: ProviderId,
 	model: ModelId,
 	candidates: readonly Candidate[],
 	now: number,
-	choose: (tier: Account[], key: string) => Account | undefined,
+	choose: Choose,
 ): PickResult {
 	const blocks = new Map<AccountId, Block>();
-	const available: Account[] = [];
+	const available: Candidate[] = [];
 	for (const candidate of candidates) {
 		const block = blockReason(candidate.account, candidate.state, model, now);
 		if (block === null) {
-			available.push(candidate.account);
+			available.push(candidate);
 		} else {
 			blocks.set(candidate.account.id, block);
 		}
@@ -86,7 +95,7 @@ function pickAvailable(
 	}
 	const tier = lowestPriorityTier(available);
 	const key = `${provider}:${model.toLowerCase()}`;
-	const picked = choose(tier, key);
+	const picked = choose(tier, key, model, now);
 	if (picked === undefined) {
 		return { kind: "blocked", retryAfterMs: 0, byAccount: [] };
 	}
@@ -108,22 +117,22 @@ export class RoundRobinSelector implements Selector {
 			}
 			const lastID = this.lastPicked.get(key) ?? "";
 			const index = successorIndex(tier, lastID);
-			const picked = tier[index];
-			this.lastPicked.set(key, picked.id);
-			return picked;
+			const picked = tier[index]!;
+			this.lastPicked.set(key, picked.account.id);
+			return picked.account;
 		});
 	}
 }
 
 // successorIndex returns the index of the first candidate ordered after
 // lastID, wrapping to the head of the ring.
-function successorIndex(available: Account[], lastID: AccountId | ""): number {
+function successorIndex(available: readonly Candidate[], lastID: AccountId | ""): number {
 	if (lastID === "") return 0;
 	let lo = 0;
 	let hi = available.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >> 1;
-		if (available[mid]!.id > lastID) hi = mid;
+		if (available[mid]!.account.id > lastID) hi = mid;
 		else lo = mid + 1;
 	}
 	return lo >= available.length ? 0 : lo;
@@ -133,7 +142,7 @@ function successorIndex(available: Account[], lastID: AccountId | ""): number {
 // ID order inside the winning priority tier.
 export class FillFirstSelector implements Selector {
 	pick(provider: ProviderId, model: ModelId, candidates: readonly Candidate[], now: number): PickResult {
-		return pickAvailable(provider, model, candidates, now, (tier) => tier[0]);
+		return pickAvailable(provider, model, candidates, now, (tier) => tier[0]?.account);
 	}
 }
 
@@ -151,19 +160,19 @@ export class SoonestResetSelector implements Selector {
 	}
 
 	pick(provider: ProviderId, model: ModelId, candidates: readonly Candidate[], now: number): PickResult {
-		return pickAvailable(provider, model, candidates, now, (tier) => {
+		return pickAvailable(provider, model, candidates, now, (tier, _key, model) => {
 			const ordered = [...tier].sort((a, b) => {
-				const resetA = this.resetAt(a.id, model);
-				const resetB = this.resetAt(b.id, model);
+				const resetA = this.resetAt(a.account.id, model);
+				const resetB = this.resetAt(b.account.id, model);
 				if (resetA === null && resetB !== null) return 1;
 				if (resetA !== null && resetB === null) return -1;
 				if (resetA !== null && resetB !== null && resetA !== resetB) return resetA - resetB;
-				const usedA = this.lastUsed.get(a.id) ?? Number.NEGATIVE_INFINITY;
-				const usedB = this.lastUsed.get(b.id) ?? Number.NEGATIVE_INFINITY;
+				const usedA = this.lastUsed.get(a.account.id) ?? Number.NEGATIVE_INFINITY;
+				const usedB = this.lastUsed.get(b.account.id) ?? Number.NEGATIVE_INFINITY;
 				if (usedA !== usedB) return usedA - usedB;
-				return byAccountId(a, b);
+				return byAccountId(a.account, b.account);
 			});
-			const picked = ordered[0]!;
+			const picked = ordered[0]!.account;
 			this.lastUsed.set(picked.id, now);
 			return picked;
 		});

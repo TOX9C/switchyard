@@ -20,6 +20,7 @@ import {
 } from "./prepare.ts";
 import { KEEP_ALIVE_MS, pumpStream, readAllText, type StreamSink } from "./stream.ts";
 import { createSelectorCache, firstByteTimeoutMs, type PipelineDeps } from "./deps.ts";
+import { createUsageTracker } from "../routing/usage.ts";
 
 export type { PipelineInput } from "./prepare.ts";
 
@@ -83,7 +84,8 @@ function toJsonOutcome(protocol: ClientProtocol, result: LoopResult, successBody
 export function createPipeline(deps: PipelineDeps): Pipeline {
 	const now = deps.now ?? (() => Date.now());
 	const { db } = deps;
-	const selectors = createSelectorCache(db, now);
+	const usage = deps.usage ?? createUsageTracker();
+	const selectors = createSelectorCache(db, now, { usage, secrets: deps.secrets });
 	const modelsCache = new Map<ProviderId, { at: number; entries: ModelListEntry[] }>();
 
 	return {
@@ -130,6 +132,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				input,
 				exec,
 				selector: selectors.for(prepared.parsed.provider),
+				usage,
 				now,
 				firstByteTimeoutMs: deps.firstByteTimeoutMs ?? firstByteTimeoutMs(db),
 			});
@@ -220,6 +223,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				input,
 				exec,
 				selector: selectors.for(prepared.parsed.provider),
+				usage,
 				now,
 				keepAlive: () => countingSink.keepAlive(),
 				firstByteTimeoutMs: fbTimeoutMs,

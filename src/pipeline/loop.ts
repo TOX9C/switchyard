@@ -53,7 +53,6 @@ export type LoopResult =
 			wroteClientEvent: boolean;
 	  }
 	| { kind: "cancelled" };
-
 const ERROR_BODY_LIMIT = 256 * 1024;
 
 export async function runAttempts(options: {
@@ -62,13 +61,13 @@ export async function runAttempts(options: {
 	input: PipelineInput;
 	exec: AttemptExec;
 	selector: Selector;
+	usage?: PipelineDeps["usage"];
 	now: () => number;
 	keepAlive?: () => void;
 	firstByteTimeoutMs?: number;
 	keepAliveMs?: number;
 }): Promise<LoopResult> {
-	const { deps, prepared, input, exec, selector } = options;
-	const now = options.now;
+	const { deps, prepared, input, exec, selector, now } = options;
 	const { db } = deps;
 	const { call, parsed, executor, upstreamProtocol, translator, sessionId, stream, body } = prepared;
 	const provider = parsed.provider;
@@ -227,6 +226,7 @@ export async function runAttempts(options: {
 		if (account === null) continue;
 		attempted.add(account.id);
 		lastAccount = account;
+		options.usage?.notePick(account.id, at);
 
 		const upstreamCall: UpstreamCall = {
 			protocol: upstreamProtocol,
@@ -292,6 +292,7 @@ export async function runAttempts(options: {
 		}
 		scope.markFirstByte();
 		const attemptEnd = now();
+		options.usage?.noteFinish(account.id);
 
 		if (scope.timedOut() && !input.signal.aborted) {
 			outcome = { kind: "network", message: scope.timeoutMessage };
