@@ -37,6 +37,7 @@ test("openai-chat non-stream success writes call and usage rows", async (t) => {
 	assert.equal(res.status, 200);
 	const body = res.body as { choices: { message: { content: string } }[] };
 	assert.equal(body.choices[0]!.message.content, "hello");
+	assert.equal((executor.calls[0]!.call.body as { model: string }).model, "test-model", "upstream gets its own model id");
 
 	const call = lastCall(h.db);
 	assert.ok(call !== null);

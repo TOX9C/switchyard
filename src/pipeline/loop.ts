@@ -11,6 +11,7 @@ import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
 import type { Selector } from "../routing/selector.ts";
 import type { UpstreamCall } from "../providers/types.ts";
+import type { Protocol } from "../protocols/types.ts";
 import { classify } from "../accounts/classify.ts";
 import { finishCall } from "./finish.ts";
 import { MAX_ATTEMPTS, type PipelineDeps } from "./deps.ts";
@@ -54,6 +55,14 @@ export type LoopResult =
 
 const ERROR_BODY_LIMIT = 256 * 1024;
 
+// Clients send "provider/model"; the upstream wants its own model id in the
+// body. Passthrough translators keep the client's value, so set it here for
+// every wire that carries the model in the body (Gemini carries it in the URL).
+function withUpstreamModel(body: unknown, protocol: Protocol, model: string): unknown {
+	if (protocol === "gemini" || typeof body !== "object" || body === null || Array.isArray(body)) return body;
+	return { ...(body as Record<string, unknown>), model };
+}
+
 export async function runAttempts(options: {
 	deps: PipelineDeps;
 	prepared: Prepared;
@@ -71,7 +80,7 @@ export async function runAttempts(options: {
 
 	let upstreamBody: unknown;
 	try {
-		upstreamBody = translator.request(body, { model, stream, clientRequest: body });
+		upstreamBody = withUpstreamModel(translator.request(body, { model, stream, clientRequest: body }), upstreamProtocol, model);
 	} catch (error) {
 		return {
 			kind: "error",
