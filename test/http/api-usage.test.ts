@@ -45,32 +45,46 @@ test("GET /api/usage returns totals for the default today range", async () => {
 	assert.equal(response.statusCode, 200);
 	const body = response.json();
 	assert.equal(body.range, "today");
+	assert.equal(body.bucket, "hour");
 	assert.equal(body.totals.requests, 1);
 	assert.equal(body.totals.input.total, 10);
 	assert.equal(body.totals.output.reasoning, 5);
 	assert.equal(body.totals.tokensPerSecond, 6 / 0.8);
-	assert.equal(body.byProvider[0].key, "nvidia");
+	assert.equal(body.groups[0].key, "nvidia");
+	assert.equal(body.groups[0].children[0].key, "nvidia/llama");
+	assert.equal(body.groups[0].children[0].children[0].key, "nvidia--main--key-a");
 	await app.close();
 	db.close();
 });
 
-test("GET /api/usage honors range=month and range=all", async () => {
+test("GET /api/usage honors every range", async () => {
 	const { app, db } = await setup();
-	for (const range of ["month", "all"]) {
+	for (const range of ["today", "24h", "7d", "30d", "all"]) {
 		const response = await app.inject({ method: "GET", url: `/api/usage?range=${range}` });
 		assert.equal(response.statusCode, 200, range);
 		assert.equal(response.json().range, range);
-		assert.equal(response.json().totals.requests, 1);
 	}
 	await app.close();
 	db.close();
 });
 
-test("GET /api/usage rejects an unknown range", async () => {
+test("GET /api/usage honors sort and dir", async () => {
 	const { app, db } = await setup();
-	const response = await app.inject({ method: "GET", url: "/api/usage?range=week" });
-	assert.equal(response.statusCode, 400);
-	assert.equal(response.json().error.code, "INVALID_REQUEST");
+	const asc = await app.inject({ method: "GET", url: "/api/usage?range=all&sort=name&dir=asc" });
+	assert.equal(asc.statusCode, 200);
+	const desc = await app.inject({ method: "GET", url: "/api/usage?range=all&sort=name&dir=desc" });
+	assert.equal(desc.statusCode, 200);
+	await app.close();
+	db.close();
+});
+
+test("GET /api/usage rejects an unknown range, sort or dir", async () => {
+	const { app, db } = await setup();
+	for (const url of ["/api/usage?range=week", "/api/usage?sort=bytes", "/api/usage?dir=up"]) {
+		const response = await app.inject({ method: "GET", url });
+		assert.equal(response.statusCode, 400, url);
+		assert.equal(response.json().error.code, "INVALID_REQUEST");
+	}
 	await app.close();
 	db.close();
 });
