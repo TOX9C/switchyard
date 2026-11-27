@@ -287,10 +287,11 @@ function sortValue(node: UsageGroupNode, sort: UsageSort): number | string | nul
 export function compareNodes(a: UsageGroupNode, b: UsageGroupNode, sort: UsageSort, dir: UsageDir): number {
 	const av = sortValue(a, sort);
 	const bv = sortValue(b, sort);
+	// Unknown cost sorts last in both directions, so it stays outside the flip.
+	if (av === null && bv !== null) return 1;
+	if (bv === null && av !== null) return -1;
 	let cmp: number;
-	if (av === null && bv === null) cmp = 0;
-	else if (av === null) cmp = 1; // unknown cost always sorts last
-	else if (bv === null) cmp = -1;
+	if (av === null || bv === null) cmp = 0;
 	else if (typeof av === "string" || typeof bv === "string") cmp = String(av).localeCompare(String(bv));
 	else cmp = av - bv;
 	if (cmp === 0 && sort !== "name") cmp = a.key.localeCompare(b.key);
