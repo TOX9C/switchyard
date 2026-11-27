@@ -1,0 +1,370 @@
+// The per-request attempt loop: pick → execute → classify → record → retry,
+// ported from cliproxy's conductor execution/selection loops
+// (sdk/cliproxy/auth/conductor_execution.go, conductor_selection.go,
+// conductor_cooldown.go @ 47f18e4).
+import type { Account } from "../domain/account.ts";
+import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
+import type { AccountId } from "../domain/ids.ts";
+import { InvalidGrantError, credentialFor } from "../credentials/store.ts";
+import { loadAccountState, saveAccountState } from "../storage/accounts.ts";
+import { getSetting } from "../storage/settings.ts";
+import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
+import type { Selector } from "../routing/selector.ts";
+import type { UpstreamCall } from "../providers/types.ts";
+import { classify } from "../accounts/classify.ts";
+import { finishCall } from "./finish.ts";
+import { MAX_ATTEMPTS, type PipelineDeps } from "./deps.ts";
+import { retryAfterMs } from "./errors.ts";
+import {
+	enabledAccountCount,
+	findAccount,
+	loadCandidates,
+	type PipelineInput,
+	type Prepared,
+} from "./prepare.ts";
+import { readAllText } from "./stream.ts";
+import {
+	benchDelta,
+	message,
+	outcomeArtifact,
+	outcomeError,
+	outcomeFailure,
+	outcomeStatus,
+	outcomeSummary,
+	parseJsonOrText,
+	REQUEST_SCOPED,
+	summarize,
+	toCallOutcome,
+	type AttemptExec,
+	type AttemptOutcome,
+	type Bench,
+} from "./outcomes.ts";
+
+export type LoopResult =
+	| { kind: "success"; status: number }
+	| {
+			kind: "error";
+			status: number;
+			message: string;
+			retryAfterSeconds: number | null;
+			failure: FailureCode;
+			wroteClientEvent: boolean;
+	  }
+	| { kind: "cancelled" };
+
+const ERROR_BODY_LIMIT = 256 * 1024;
+
+export async function runAttempts(options: {
+	deps: PipelineDeps;
+	prepared: Prepared;
+	input: PipelineInput;
+	exec: AttemptExec;
+	selector: Selector;
+	now: () => number;
+}): Promise<LoopResult> {
+	const { deps, prepared, input, exec, selector } = options;
+	const now = options.now;
+	const { db } = deps;
+	const { call, parsed, executor, upstreamProtocol, translator, sessionId, stream, body } = prepared;
+	const provider = parsed.provider;
+	const model = parsed.model;
+
+	let upstreamBody: unknown;
+	try {
+		upstreamBody = translator.request(body, { model, stream, clientRequest: body });
+	} catch (error) {
+		return {
+			kind: "error",
+			status: 400,
+			message: `invalid request: ${message(error)}`,
+			retryAfterSeconds: null,
+			failure: "bad_request",
+			wroteClientEvent: false,
+		};
+	}
+
+	deps.recorder.begin(call);
+	const maxAttempts = Math.min(enabledAccountCount(loadCandidates(db, provider)), MAX_ATTEMPTS);
+	if (maxAttempts === 0) {
+		finishCall(deps, prepared, "failed", { status: 503, failure: "no_account", errorSummary: "no enabled accounts" }, null, { raw: null, account: null, firstByteAt: null });
+		return {
+			kind: "error",
+			status: 503,
+			message: `no enabled accounts for provider ${provider}`,
+			retryAfterSeconds: null,
+			failure: "no_account",
+			wroteClientEvent: false,
+		};
+	}
+
+	const attempted = new Set<AccountId>();
+	const artifactAttempts: CallArtifact["attempts"][number][] = [];
+	let firstByteAt: number | null = null;
+	let wroteClientEvent = false;
+	const onClientEvent = () => {
+		wroteClientEvent = true;
+		if (firstByteAt === null) {
+			firstByteAt = now();
+			deps.recorder.update(call.id, { state: "streaming", firstByteAt });
+		}
+	};
+
+	let sticky: StickyTag | null = null;
+	let lastAccount: Account | null = null;
+	let lastFailure: {
+		status: number;
+		message: string;
+		retryAfterSeconds: number | null;
+		failure: FailureCode;
+		account: Account | null;
+	} | null = null;
+
+	const failNow = (
+		failure: FailureCode,
+		status: number,
+		msg: string,
+		retryAfterSeconds: number | null,
+		account: Account | null,
+		clientResponse: unknown,
+	): LoopResult => {
+		finishCall(
+			deps,
+			prepared,
+			"failed",
+			{
+				status,
+				failure,
+				errorSummary: summarize(msg),
+				accountId: account?.id ?? null,
+				accountLabel: account?.label ?? null,
+				sticky,
+				firstByteAt,
+			},
+			{ clientRequest: body, attempts: artifactAttempts, clientResponse },
+			{ raw: null, account, firstByteAt },
+		);
+		return {
+			kind: "error",
+			status,
+			message: msg,
+			retryAfterSeconds,
+			failure,
+			wroteClientEvent,
+		};
+	};
+
+	const applyOutcome = (outcome: AttemptOutcome, account: Account): Bench => {
+		const callOutcome = toCallOutcome(outcome, model);
+		if (callOutcome === null) return null;
+		const at = now();
+		const prev = loadAccountState(db, account.id);
+		const prevModel = prev.models.get(model);
+		const next = classify(callOutcome, at, prevModel, prev);
+		saveAccountState(db, account.id, next, at);
+		return benchDelta(prev, next, model, at);
+	};
+
+	for (let i = 0; i < maxAttempts; i++) {
+		const candidates = loadCandidates(db, provider).filter((c) => !attempted.has(c.account.id));
+		const at = now();
+		let accountToTry: AccountId | null = null;
+		let tag: StickyTag | null = null;
+		let blockedRetryAfterMs: number | null = null;
+		if (sessionId === null) {
+			const pick = selector.pick(provider, model, candidates, at);
+			if (pick.kind === "picked") accountToTry = pick.account.id;
+			else blockedRetryAfterMs = pick.retryAfterMs;
+		} else {
+			const res = resolve({
+				sessionId,
+				provider,
+				model,
+				candidates,
+				now: at,
+				rebindOn: normalizeRebindOn(getSetting<string>(db, "routing.rebindOn")),
+				selector,
+				bindings: deps.bindings,
+			});
+			accountToTry = res.accountId;
+			tag = res.tag;
+			blockedRetryAfterMs = res.retryAfterMs;
+		}
+
+		if (accountToTry === null) {
+			if (lastFailure !== null) {
+				return failNow(
+					lastFailure.failure,
+					lastFailure.status,
+					lastFailure.message,
+					lastFailure.retryAfterSeconds,
+					lastFailure.account ?? lastAccount,
+					null,
+				);
+			}
+			const retryAfterSeconds =
+				blockedRetryAfterMs !== null && blockedRetryAfterMs > 0
+					? Math.ceil(blockedRetryAfterMs / 1000)
+					: null;
+			return failNow(
+				"all_blocked",
+				429,
+				`all accounts for ${provider}/${model} are blocked`,
+				retryAfterSeconds,
+				null,
+				null,
+			);
+		}
+
+		sticky ??= tag;
+		const account = findAccount(candidates, accountToTry);
+		if (account === null) continue;
+		attempted.add(account.id);
+		lastAccount = account;
+
+		const upstreamCall: UpstreamCall = {
+			protocol: upstreamProtocol,
+			model,
+			body: upstreamBody,
+			stream,
+			sessionId,
+		};
+		const ctx = {
+			account,
+			credential: credentialFor(
+				{ db, secrets: deps.secrets, fetch: deps.oauthFetch, now },
+				account,
+			),
+			signal: input.signal,
+		};
+
+		const attemptStart = now();
+		let outcome: AttemptOutcome;
+		let responseStatus: number | null = null;
+		try {
+			const response = await executor.execute(upstreamCall, ctx);
+			responseStatus = response.status;
+			if (response.status < 200 || response.status >= 300) {
+				const text =
+					response.body === null
+						? ""
+						: await readAllText(response.body, input.signal, ERROR_BODY_LIMIT);
+				outcome = {
+					kind: "http",
+					status: response.status,
+					retryAfterMs: retryAfterMs(response.headers, now()),
+					bodyText: text,
+					upstreamResponse: parseJsonOrText(text),
+				};
+			} else {
+				outcome = await exec({ upstream: response, account, signal: input.signal, onClientEvent });
+			}
+		} catch (error) {
+			if (input.signal.aborted) {
+				outcome = { kind: "cancelled" };
+			} else if (error instanceof InvalidGrantError) {
+				outcome = { kind: "invalid_grant", summary: message(error) };
+			} else {
+				outcome = { kind: "network", message: message(error) };
+			}
+		}
+		const attemptEnd = now();
+
+		if (outcome.kind === "cancelled" || input.signal.aborted) {
+			deps.recorder.addAttempt(call.id, {
+				accountId: account.id,
+				accountLabel: account.label,
+				startedAt: attemptStart,
+				endedAt: attemptEnd,
+				status: responseStatus,
+				failure: null,
+				errorSummary: null,
+				benched: null,
+			});
+			finishCall(
+				deps,
+				prepared,
+				"cancelled",
+				{ accountId: account.id, accountLabel: account.label, sticky, firstByteAt },
+				null,
+				{ raw: null, account, firstByteAt },
+			);
+			return { kind: "cancelled" };
+		}
+
+		const benched = applyOutcome(outcome, account);
+		artifactAttempts.push({
+			upstreamRequest: upstreamBody,
+			upstreamResponse: outcomeArtifact(outcome),
+		});
+		deps.recorder.addAttempt(call.id, {
+			accountId: account.id,
+			accountLabel: account.label,
+			startedAt: attemptStart,
+			endedAt: attemptEnd,
+			status: outcomeStatus(outcome, responseStatus),
+			failure: outcomeFailure(outcome),
+			errorSummary: outcomeSummary(outcome),
+			benched,
+		});
+
+		if (outcome.kind === "success") {
+			finishCall(
+				deps,
+				prepared,
+				"done",
+				{
+					status: outcome.status,
+					accountId: account.id,
+					accountLabel: account.label,
+					sticky,
+					firstByteAt,
+					failure: null,
+					errorSummary: null,
+				},
+				{ clientRequest: body, attempts: artifactAttempts, clientResponse: outcome.clientResponse },
+				{ raw: outcome.usage, account, firstByteAt },
+			);
+			return { kind: "success", status: outcome.status };
+		}
+
+		const clientErr = outcomeError(outcome);
+		// Request-scoped statuses (400/413/422) are returned to the client
+		// immediately: retrying another account cannot fix the request.
+		if (outcome.kind === "http" && REQUEST_SCOPED.has(outcome.status)) {
+			return failNow(
+				clientErr.failure,
+				clientErr.status,
+				clientErr.message,
+				clientErr.retryAfterSeconds,
+				account,
+				null,
+			);
+		}
+		// Once client bytes were written a truncated stream cannot be
+		// retried; the caller emits the protocol error event.
+		if (outcome.kind === "stream_truncated" && outcome.committed) {
+			return failNow(
+				"stream_truncated",
+				502,
+				outcome.summary,
+				null,
+				account,
+				outcome.clientResponse,
+			);
+		}
+
+		lastFailure = { ...clientErr, account };
+	}
+
+	if (lastFailure !== null) {
+		return failNow(
+			lastFailure.failure,
+			lastFailure.status,
+			lastFailure.message,
+			lastFailure.retryAfterSeconds,
+			lastFailure.account ?? lastAccount,
+			null,
+		);
+	}
+	return failNow("all_blocked", 429, `all accounts for ${provider}/${model} are blocked`, null, null, null);
+}
