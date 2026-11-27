@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAccount } from "../../src/domain/account.ts";
 import { modelId } from "../../src/domain/ids.ts";
-import { createAccountState, createModelState } from "../../src/domain/state.ts";
+import { ACCOUNT_REASONS, MODEL_REASONS, createAccountState, createModelState, type AccountReason, type ModelReason } from "../../src/domain/state.ts";
 import {
 	deleteAccount,
 	getAccount,
@@ -100,5 +100,21 @@ test("account state round-trips account and per-model state", () => {
 	const cleared = createAccountState({ models: new Map() });
 	saveAccountState(db, account.id, cleared, 3000);
 	assert.deepEqual(loadAccountState(db, account.id), cleared);
+	db.close();
+});
+
+test("every model and account reason survives a save and load", () => {
+	const db = setup();
+	const box = loadSecretBox({ SWITCHYARD_SECRET_KEY: Buffer.alloc(32, 3).toString("base64") });
+	const account = createAccount({ id: "key-r", provider: "nvidia", label: "r", secret: box.seal("s") });
+	upsertAccount(db, account, 1);
+	for (const accountReason of ACCOUNT_REASONS) {
+		const models = new Map(
+			[...MODEL_REASONS].map((reason) => [modelId(`m-${reason}`), createModelState({ reason: reason as ModelReason })] as const),
+		);
+		const state = createAccountState({ accountRetryAfter: 10, accountReason: accountReason as AccountReason, models });
+		saveAccountState(db, account.id, state, 2);
+		assert.deepEqual(loadAccountState(db, account.id), state);
+	}
 	db.close();
 });

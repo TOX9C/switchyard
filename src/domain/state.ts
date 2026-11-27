@@ -34,8 +34,8 @@ export type NewAccountState = {
 	models?: Iterable<readonly [ModelId, ModelState]>;
 };
 
-const ACCOUNT_REASONS = new Set<AccountReason>(["unauthorized", "payment_required"]);
-const MODEL_REASONS = new Set<ModelReason>(["quota", "not_found", "forbidden", "transient", "stream_truncated"]);
+export const ACCOUNT_REASONS: ReadonlySet<string> = new Set<AccountReason>(["unauthorized", "payment_required"]);
+export const MODEL_REASONS: ReadonlySet<string> = new Set<ModelReason>(["quota", "not_found", "forbidden", "transient", "stream_truncated"]);
 
 function timestamp(value: number | null | undefined, name: string): number | null {
 	if (value === undefined || value === null) return null;

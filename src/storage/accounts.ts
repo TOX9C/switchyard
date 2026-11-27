@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { accountId, modelId, providerId, type AccountId, type ModelId } from "../domain/ids.ts";
-import { createAccountState, createModelState, type AccountReason, type AccountState, type ModelReason, type ModelState } from "../domain/state.ts";
+import { ACCOUNT_REASONS, MODEL_REASONS, createAccountState, createModelState, type AccountReason, type AccountState, type ModelReason, type ModelState } from "../domain/state.ts";
 import { sealedSecret, type Account } from "../domain/account.ts";
 import { withTransaction } from "./db.ts";
 import { booleanValue, nullableNumberValue, nullableStringValue, numberValue, stringValue } from "./rows.ts";
@@ -24,13 +24,13 @@ function accountFromRowProvider(row: Row): Account["provider"] {
 
 function accountReason(value: string | null): AccountReason | null {
 	if (value === null) return null;
-	if (value === "unauthorized" || value === "payment_required") return value;
+	if (ACCOUNT_REASONS.has(value)) return value as AccountReason;
 	throw new Error("invalid account reason in storage");
 }
 
 function modelReason(value: string | null): ModelReason | null {
 	if (value === null) return null;
-	if (value === "quota" || value === "not_found" || value === "transient" || value === "stream_truncated") return value;
+	if (MODEL_REASONS.has(value)) return value as ModelReason;
 	throw new Error("invalid model reason in storage");
 }
 
