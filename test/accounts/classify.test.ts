@@ -52,12 +52,27 @@ test("success clears an expired account bench", () => {
 	assert.equal(next.accountReason, null);
 });
 
-test("account-level benches: 401, invalid_grant, 402, 403", () => {
+test("403 benches only the model: a key may be barred from one model", () => {
+	const next = classify(http(403), NOW, undefined, emptyState());
+	assert.equal(next.accountRetryAfter, null);
+	const ms = next.models.get(MODEL_A)!;
+	assert.equal(ms.reason, "forbidden");
+	assert.equal(ms.retryAfter, NOW + ACCOUNT_BENCH_MS);
+});
+
+test("400, 413 and 422 are request-scoped and bench nothing", () => {
+	for (const status of [400, 413, 422]) {
+		const before = emptyState();
+		const next = classify(http(status), NOW, undefined, before);
+		assert.equal(next, before, String(status));
+	}
+});
+
+test("account-level benches: 401, invalid_grant, 402", () => {
 	const cases: Array<[CallOutcome, "unauthorized" | "payment_required"]> = [
 		[http(401), "unauthorized"],
 		[{ kind: "invalid_grant", model: MODEL_A }, "unauthorized"],
 		[http(402), "payment_required"],
-		[http(403), "payment_required"],
 	];
 	for (const [outcome, reason] of cases) {
 		const next = classify(outcome, NOW, undefined, emptyState());

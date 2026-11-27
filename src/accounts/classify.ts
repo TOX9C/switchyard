@@ -12,6 +12,10 @@ export const QUOTA_BACKOFF_MAX_MS = 30 * 60_000;
 export const MIN_QUOTA_COOLDOWN_FLOOR_MS = 10_000;
 export const TRANSIENT_BENCH_MS = 60_000;
 
+// The request itself was wrong (bad body, too large, unprocessable). Upstream
+// marks these request_scoped: no account or model is benched.
+const REQUEST_SCOPED: ReadonlySet<number> = new Set([400, 413, 422]);
+
 export type CallOutcome =
 	| { kind: "success"; model: ModelId }
 	| { kind: "http"; model: ModelId; status: number; retryAfterMs: number | null; bodySummary: string }
@@ -116,7 +120,16 @@ export function classify(
 			const until = accountBench(now + ACCOUNT_BENCH_MS, account.accountRetryAfter, now);
 			return { accountRetryAfter: until, accountReason: "unauthorized", models };
 		}
-		if (status === 402 || status === 403) {
+		if (REQUEST_SCOPED.has(status)) return account;
+		if (status === 403) {
+			benchModel(models, model, prev, {
+				retryAfter: neverShorter(now + ACCOUNT_BENCH_MS, prev, now),
+				reason: "forbidden",
+				lastError,
+			});
+			return { ...account, models };
+		}
+		if (status === 402) {
 			const until = accountBench(now + ACCOUNT_BENCH_MS, account.accountRetryAfter, now);
 			return { accountRetryAfter: until, accountReason: "payment_required", models };
 		}

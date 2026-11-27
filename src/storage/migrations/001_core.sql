@@ -31,7 +31,7 @@ CREATE TABLE account_model_state (
 	model TEXT NOT NULL,
 	retry_after INTEGER,
 	backoff_level INTEGER NOT NULL DEFAULT 0,
-	reason TEXT CHECK (reason IN ('quota', 'not_found', 'transient', 'stream_truncated')),
+	reason TEXT CHECK (reason IN ('quota', 'not_found', 'forbidden', 'transient', 'stream_truncated')),
 	last_error_status INTEGER,
 	last_error_summary TEXT,
 	updated_at INTEGER NOT NULL,

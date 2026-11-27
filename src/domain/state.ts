@@ -1,7 +1,7 @@
 import { modelId, type ModelId } from "./ids.ts";
 
 export type AccountReason = "unauthorized" | "payment_required";
-export type ModelReason = "quota" | "not_found" | "transient" | "stream_truncated";
+export type ModelReason = "quota" | "not_found" | "forbidden" | "transient" | "stream_truncated";
 
 export type ModelError = {
 	status: number | null;
@@ -35,7 +35,7 @@ export type NewAccountState = {
 };
 
 const ACCOUNT_REASONS = new Set<AccountReason>(["unauthorized", "payment_required"]);
-const MODEL_REASONS = new Set<ModelReason>(["quota", "not_found", "transient", "stream_truncated"]);
+const MODEL_REASONS = new Set<ModelReason>(["quota", "not_found", "forbidden", "transient", "stream_truncated"]);
 
 function timestamp(value: number | null | undefined, name: string): number | null {
 	if (value === undefined || value === null) return null;
