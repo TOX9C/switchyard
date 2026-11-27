@@ -6,6 +6,7 @@ import { createPipeline } from "../pipeline/index.ts";
 import type { Pipeline, PipelineDeps } from "../pipeline/index.ts";
 import { fileURLToPath } from "node:url";
 import { usageRoutes } from "./api-usage.ts";
+import { pricingRoutes } from "./api-pricing.ts";
 import { logRoutes } from "./api-logs.ts";
 import { quotaApi } from "./api-quota.ts";
 import { providerRoutes } from "./api-providers.ts";
@@ -33,6 +34,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	const pipeline = deps.pipeline ?? createPipeline(deps);
 	await app.register(v1Routes(pipeline));
 	await app.register(usageRoutes(deps.db));
+	await app.register(
+		pricingRoutes({
+			db: deps.db,
+			...(deps.now === undefined ? {} : { now: deps.now }),
+		}),
+	);
 	await app.register(logRoutes({ recorder: deps.recorder, db: deps.db, dataDir: deps.dataDir }));
 	await app.register(
 		quotaApi({

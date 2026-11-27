@@ -3,7 +3,8 @@ import { test } from "node:test";
 import type { TokenBreakdown } from "../../src/domain/usage.ts";
 import { openDb } from "../../src/storage/db.ts";
 import { recordCall } from "../../src/usage/rollup.ts";
-import { queryUsage, type UsageAggregate } from "../../src/usage/query.ts";
+import { queryUsage, type UsageGroupNode } from "../../src/usage/query.ts";
+import type { PriceBook } from "../../src/pricing/pricing.ts";
 
 const NOW = Date.UTC(2026, 0, 15, 12, 0, 0); // Jan 15 2026, noon UTC
 
@@ -13,6 +14,14 @@ const breakdown: TokenBreakdown = {
 	input: { total: 10, uncached: 6, cacheRead: 4, cacheWrite: 0 },
 	output: { total: 6, nonReasoning: 1, reasoning: 5 },
 	unclassified: 0,
+};
+
+// $1/M uncached+cacheRead, $2/M cacheWrite+nonReasoning, $4/M reasoning.
+const BOOK: PriceBook = {
+	source: "test",
+	fetchedAt: "",
+	models: { llama: { input: 1, cacheRead: 0.5, cacheWrite: 2, output: 2, reasoning: 4 } },
+	aliases: {},
 };
 
 function call(overrides: Partial<Parameters<typeof recordCall>[1]> = {}) {
@@ -32,20 +41,26 @@ function call(overrides: Partial<Parameters<typeof recordCall>[1]> = {}) {
 }
 
 function setup() {
-	const db = openDb(":memory:");
-	return db;
+	return openDb(":memory:");
+}
+
+function flatten(node: UsageGroupNode): UsageGroupNode[] {
+	return [node, ...node.children.flatMap(flatten)];
 }
 
 test("empty database reports zero counts and null metrics", () => {
 	const db = setup();
-	const report = queryUsage(db, "all", { now: NOW, timeZone: "UTC" });
+	const report = queryUsage(db, "all", { now: NOW, timeZone: "UTC", priceBook: BOOK });
 	assert.equal(report.fromDay, null);
 	assert.equal(report.toDay, null);
+	assert.equal(report.bucket, "day");
 	assert.equal(report.totals.requests, 0);
 	assert.equal(report.totals.tokensPerSecond, null);
 	assert.equal(report.totals.meanTtftMs, null);
 	assert.equal(report.totals.meanLatencyMs, null);
-	assert.deepEqual(report.byProvider, []);
+	assert.equal(report.totals.cost.usd, null);
+	assert.deepEqual(report.groups, []);
+	assert.deepEqual(report.series, []);
 	db.close();
 });
 
@@ -54,8 +69,9 @@ test("totals aggregate tokens, timing and quality counters", () => {
 	recordCall(db, call(), { timeZone: "UTC" });
 	recordCall(db, call({ ok: false, tokens: null, latencyMs: 500, ttftMs: null, genMs: null }), { timeZone: "UTC" });
 
-	const report = queryUsage(db, "today", { now: NOW, timeZone: "UTC" });
+	const report = queryUsage(db, "today", { now: NOW, timeZone: "UTC", priceBook: BOOK });
 	assert.equal(report.range, "today");
+	assert.equal(report.bucket, "hour");
 	assert.equal(report.fromDay, "2026-01-15");
 	assert.equal(report.toDay, "2026-01-15");
 
@@ -76,53 +92,112 @@ test("totals aggregate tokens, timing and quality counters", () => {
 	db.close();
 });
 
-test("groups by provider, model and account", () => {
+test("groups nest provider -> model -> account", () => {
 	const db = setup();
 	recordCall(db, call(), { timeZone: "UTC" });
 	recordCall(db, call({ provider: "agy", accountId: "agy--p--oauth", model: "claude" }), { timeZone: "UTC" });
 	recordCall(db, call({ accountId: "nvidia--main--key-b" }), { timeZone: "UTC" });
 
-	const report = queryUsage(db, "today", { now: NOW, timeZone: "UTC" });
-	assert.deepEqual(
-		report.byProvider.map((g) => [g.key, g.requests]),
-		[
-			["nvidia", 2],
-			["agy", 1],
-		],
-	);
-	assert.deepEqual(
-		report.byModel.map((g) => [g.key, g.requests]),
-		[
-			["llama", 2],
-			["claude", 1],
-		],
-	);
-	assert.deepEqual(
-		report.byAccount.map((g) => [g.key, g.requests]),
-		[
-			["agy--p--oauth", 1],
-			["nvidia--main--key-a", 1],
-			["nvidia--main--key-b", 1],
-		],
-	);
+	const report = queryUsage(db, "today", { now: NOW, timeZone: "UTC", priceBook: BOOK });
+	// Default sort is tokens desc: nvidia has two calls' worth of tokens.
+	const providers = report.groups.map((g) => [g.key, g.requests]);
+	assert.deepEqual(providers, [
+		["nvidia", 2],
+		["agy", 1],
+	]);
+
+	const nvidia = report.groups.find((g) => g.key === "nvidia");
+	assert.ok(nvidia);
+	const modelKeys = nvidia.children.map((m) => m.key);
+	assert.deepEqual(modelKeys, ["nvidia/llama"]);
+	const accounts = nvidia.children[0]!.children.map((a) => [a.key, a.requests]);
+	assert.deepEqual(accounts, [
+		["nvidia--main--key-b", 1],
+		["nvidia--main--key-a", 1],
+	]);
 	db.close();
 });
 
-test("range month covers the whole month and excludes other months", () => {
+test("range 7d covers today plus six prior days and excludes older", () => {
 	const db = setup();
-	// Jan 15 (in month), Jan 1 (in month), Dec 31 2025 (out).
-	recordCall(db, call({ now: NOW }), { timeZone: "UTC" });
-	recordCall(db, call({ now: Date.UTC(2026, 0, 1, 0, 30) }), { timeZone: "UTC" });
-	recordCall(db, call({ now: Date.UTC(2025, 11, 31, 23, 30) }), { timeZone: "UTC" });
+	recordCall(db, call({ now: NOW }), { timeZone: "UTC" }); // Jan 15
+	recordCall(db, call({ now: Date.UTC(2026, 0, 9, 23, 30) }), { timeZone: "UTC" }); // Jan 9, inside
+	recordCall(db, call({ now: Date.UTC(2026, 0, 8, 23, 30) }), { timeZone: "UTC" }); // Jan 8, outside
 
-	const report = queryUsage(db, "month", { now: NOW, timeZone: "UTC" });
-	assert.equal(report.fromDay, "2026-01-01");
+	const report = queryUsage(db, "7d", { now: NOW, timeZone: "UTC", priceBook: BOOK });
+	assert.equal(report.fromDay, "2026-01-09");
 	assert.equal(report.toDay, "2026-01-15");
 	assert.equal(report.totals.requests, 2);
+	assert.equal(report.bucket, "day");
+	// Daily series fills the empty days inside the window.
+	assert.equal(report.series.length, 7);
+	assert.equal(report.series[0]!.at, "2026-01-09");
+	assert.equal(report.series.at(-1)!.at, "2026-01-15");
 	db.close();
 });
 
-test("inconsistent and unclassified requests surface in totals", () => {
+test("range 30d window and all range have no lower bound", () => {
+	const db = setup();
+	recordCall(db, call({ now: NOW }), { timeZone: "UTC" });
+	recordCall(db, call({ now: Date.UTC(2025, 0, 1, 12) }), { timeZone: "UTC" }); // >30d ago
+
+	const month = queryUsage(db, "30d", { now: NOW, timeZone: "UTC", priceBook: BOOK });
+	assert.equal(month.fromDay, "2025-12-17");
+	assert.equal(month.totals.requests, 1);
+
+	const all = queryUsage(db, "all", { now: NOW, timeZone: "UTC", priceBook: BOOK });
+	assert.equal(all.fromDay, null);
+	assert.equal(all.totals.requests, 2);
+	db.close();
+});
+
+function insertCallRow(db: ReturnType<typeof openDb>, startedAt: number, model = "llama"): void {
+	db.prepare(
+		`INSERT INTO calls(id, state, started_at, ended_at, client, client_protocol, stream,
+			provider, model, account_id, tokens_quality, tokens_total,
+			tokens_input_total, tokens_input_uncached, tokens_input_cache_read, tokens_input_cache_write,
+			tokens_output_total, tokens_output_non_reasoning, tokens_output_reasoning, tokens_unclassified)
+		VALUES(?, 'done', ?, ?, 'test', 'openai-chat', 0,
+			'nvidia', ?, 'nvidia--main--key-a', 'complete', 16,
+			10, 6, 4, 0, 6, 1, 5, 0)`,
+	).run(`call-${startedAt}-${model}`, startedAt, startedAt + 1000, model);
+}
+
+test("range 24h reads the calls table and reports hourly buckets", () => {
+	const db = setup();
+	insertCallRow(db, NOW - 60_000); // inside 24h
+	insertCallRow(db, NOW - 25 * 60 * 60 * 1000); // outside 24h
+	// daily_usage also has a row for the old call; it must not leak into 24h.
+	recordCall(db, call({ now: NOW - 25 * 60 * 60 * 1000 }), { timeZone: "UTC" });
+
+	const report = queryUsage(db, "24h", { now: NOW, timeZone: "UTC", priceBook: BOOK });
+	assert.equal(report.bucket, "hour");
+	assert.equal(report.totals.requests, 1);
+	assert.equal(report.series.length, 24);
+	// calls carry no timing columns, so means stay null on this range.
+	assert.equal(report.totals.meanLatencyMs, null);
+	db.close();
+});
+
+test("cost math prices cache buckets and flags unpriced models", () => {
+	const db = setup();
+	recordCall(db, call(), { timeZone: "UTC" });
+	recordCall(db, call({ model: "mystery", accountId: "nvidia--main--key-b" }), { timeZone: "UTC" });
+
+	const report = queryUsage(db, "all", { now: NOW, timeZone: "UTC", priceBook: BOOK });
+	// llama: (6*1 + 4*0.5 + 1*2 + 5*4) / 1e6 = 30/1e6.
+	assert.ok(report.totals.cost.usd !== null);
+	assert.ok(Math.abs((report.totals.cost.usd ?? 0) - 30 / 1_000_000) < 1e-12);
+	// The unpriced model contributes all of its classified tokens as unpriced.
+	assert.equal(report.totals.cost.unpricedTokens, 16);
+	const mystery = report.groups
+		.flatMap(flatten)
+		.find((n) => n.key === "nvidia/mystery");
+	assert.equal(mystery?.cost.usd, null);
+	db.close();
+});
+
+test("unclassified tokens are never priced", () => {
 	const db = setup();
 	const inconsistent: TokenBreakdown = {
 		quality: "inconsistent",
@@ -132,9 +207,27 @@ test("inconsistent and unclassified requests surface in totals", () => {
 		unclassified: 42,
 	};
 	recordCall(db, call({ tokens: inconsistent }), { timeZone: "UTC" });
-	const t = queryUsage(db, "all", { now: NOW, timeZone: "UTC" }).totals;
+	const report = queryUsage(db, "all", { now: NOW, timeZone: "UTC", priceBook: BOOK });
+	const t = report.totals;
 	assert.equal(t.inconsistentRequests, 1);
 	assert.equal(t.unclassified, 42);
+	// Priced model, but only unclassified tokens -> $0 estimate, all flagged.
+	assert.equal(t.cost.usd, 0);
+	assert.equal(t.cost.unpricedTokens, 42);
+	db.close();
+});
+
+test("sort and dir order groups server-side", () => {
+	const db = setup();
+	recordCall(db, call(), { timeZone: "UTC" });
+	recordCall(db, call({ provider: "agy", accountId: "agy--p--oauth", model: "claude" }), { timeZone: "UTC" });
+
+	const byName = queryUsage(db, "all", { now: NOW, timeZone: "UTC", priceBook: BOOK, sort: "name", dir: "asc" });
+	assert.deepEqual(byName.groups.map((g) => g.key), ["agy", "nvidia"]);
+	const byNameDesc = queryUsage(db, "all", { now: NOW, timeZone: "UTC", priceBook: BOOK, sort: "name", dir: "desc" });
+	assert.deepEqual(byNameDesc.groups.map((g) => g.key), ["nvidia", "agy"]);
+	const byRequests = queryUsage(db, "all", { now: NOW, timeZone: "UTC", priceBook: BOOK, sort: "requests", dir: "asc" });
+	assert.deepEqual(byRequests.groups.map((g) => g.key), ["agy", "nvidia"]);
 	db.close();
 });
 
@@ -147,11 +240,17 @@ test("request-grain filter keeps imported account rows out of totals", () => {
 			requests, input_uncached) VALUES('2026-01-15', 'nvidia', 'nvidia--main--key-a', '', '', 5, 50)`,
 	).run();
 
-	const report = queryUsage(db, "today", { now: NOW, timeZone: "UTC" });
+	const report = queryUsage(db, "today", { now: NOW, timeZone: "UTC", priceBook: BOOK });
 	assert.equal(report.totals.requests, 1);
 	assert.equal(report.totals.input.uncached, 6);
-	// The account group still sees both grains under one account id.
-	const account = report.byAccount.find((g) => g.key === "nvidia--main--key-a");
-	assert.equal(account?.requests, 6);
+	// The tree still surfaces the account-grain row under "(all models)".
+	const provider = report.groups.find((g) => g.key === "nvidia");
+	const allModels = provider?.children.find((m) => m.key === "nvidia/(all models)");
+	assert.equal(allModels?.requests, 5);
+	const account = allModels?.children.find((a) => a.key === "nvidia--main--key-a");
+	assert.equal(account?.requests, 5);
+	// And the same account under the real model node keeps its own grain.
+	const model = provider?.children.find((m) => m.key === "nvidia/llama");
+	assert.equal(model?.children.find((a) => a.key === "nvidia--main--key-a")?.requests, 1);
 	db.close();
 });

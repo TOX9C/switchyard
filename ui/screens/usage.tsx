@@ -1,15 +1,25 @@
 import { useEffect, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getUsage } from "../api/usage.ts";
-import type { UsageAggregate, UsageGroup, UsageRange, UsageReport } from "../api/types.ts";
+import type { UsageAggregate, UsageGroupNode, UsageRange, UsageReport } from "../api/types.ts";
 import { Card, CardHeader, Empty, Icon, ProviderMark, Seg } from "../components.tsx";
 import { formatCount, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
 
 const RANGES: { value: UsageRange; label: string }[] = [
 	{ value: "today", label: "Today" },
-	{ value: "month", label: "Month" },
+	{ value: "24h", label: "24 hours" },
+	{ value: "7d", label: "7 days" },
+	{ value: "30d", label: "30 days" },
 	{ value: "all", label: "All time" },
 ];
+
+const RANGE_LABELS: Record<UsageRange, string> = {
+	today: "Today",
+	"24h": "Last 24 hours",
+	"7d": "Last 7 days",
+	"30d": "Last 30 days",
+	all: "All recorded history, including imported calls",
+};
 
 function successRate(a: UsageAggregate): string {
 	if (a.requests === 0) return UNKNOWN;
@@ -30,7 +40,7 @@ function Tile(props: { k: string; v: string; s?: string }): JSX.Element {
 	);
 }
 
-function GroupTable(props: { title: string; sub: string; groups: UsageGroup[]; renderName: (key: string) => JSX.Element }): JSX.Element {
+function GroupTable(props: { title: string; sub: string; groups: UsageGroupNode[]; renderName: (key: string) => JSX.Element }): JSX.Element {
 	return (
 		<Card>
 			<CardHeader title={props.title} sub={props.sub} />
@@ -95,6 +105,11 @@ export function UsageScreen(): JSX.Element {
 	}, [range]);
 
 	const totals = report?.totals ?? null;
+	// The report nests provider -> model -> account; the interim screen keeps
+	// the old three flat tables until the redesign lands.
+	const providers = report?.groups ?? [];
+	const models = providers.flatMap((p) => p.children);
+	const accounts = providers.flatMap((p) => p.children.flatMap((m) => m.children));
 	const honestNotes: string[] = [];
 	if (totals !== null) {
 		if (totals.inconsistentRequests > 0) honestNotes.push(`${formatCount(totals.inconsistentRequests)} request${totals.inconsistentRequests === 1 ? "" : "s"} with inconsistent token totals`);
@@ -109,11 +124,7 @@ export function UsageScreen(): JSX.Element {
 					<h1 class="page-title">Usage</h1>
 					<p class="page-sub">
 						{report !== null
-							? report.range === "today"
-								? `Today${report.fromDay !== null ? ` · ${report.fromDay}` : ""}`
-								: report.range === "month"
-									? `This month${report.fromDay !== null ? ` · since ${report.fromDay}` : ""}`
-									: "All recorded history, including imported calls"
+							? `${RANGE_LABELS[report.range]}${report.fromDay !== null ? ` · ${report.fromDay}${report.toDay !== null && report.toDay !== report.fromDay ? ` → ${report.toDay}` : ""}` : ""}`
 							: "Token and request accounting"}
 					</p>
 				</div>
@@ -142,19 +153,19 @@ export function UsageScreen(): JSX.Element {
 			<GroupTable
 				title="By provider"
 				sub="Requests grouped by upstream provider"
-				groups={report?.byProvider ?? []}
+				groups={providers}
 				renderName={(key) => <span class="state-cell"><ProviderMark id={key} />{key}</span>}
 			/>
 			<GroupTable
 				title="By model"
 				sub="Requests grouped by model id"
-				groups={report?.byModel ?? []}
+				groups={models}
 				renderName={(key) => <span class="mono">{key}</span>}
 			/>
 			<GroupTable
 				title="By account"
 				sub="Requests grouped by account; pseudo-accounts appear as provider--connection ids"
-				groups={report?.byAccount ?? []}
+				groups={accounts}
 				renderName={(key) => <span class="mono truncate" title={key}>{key}</span>}
 			/>
 			{loading && report === null && <Empty title="Loading…" />}
