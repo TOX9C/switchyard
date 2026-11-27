@@ -205,6 +205,7 @@ async function finishLogin(
 				id: uniqueOAuthAccountId(deps.db, pending.provider, label),
 				provider: pending.provider,
 				label,
+				priority: 1,
 				secret: deps.secrets.seal(credential),
 			}),
 			deps.now,

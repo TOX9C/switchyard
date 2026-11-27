@@ -219,7 +219,9 @@ export function accountRoutes(deps: AccountRoutesDeps) {
 				return sendError(reply, 400, `${provider} uses OAuth sign-in; use /api/oauth/${provider}/start`);
 			}
 			if (!PROVIDER_ID_PATTERN.test(provider)) return sendError(reply, 400, "provider id is invalid");
-			let priority = 0;
+			// Flat priority default (migration 006): new accounts join the
+			// shared tier unless the caller overrides.
+			let priority = 1;
 			if (body.priority !== undefined) {
 				if (typeof body.priority !== "number" || !Number.isFinite(body.priority)) {
 					return sendError(reply, 400, "priority must be a finite number");

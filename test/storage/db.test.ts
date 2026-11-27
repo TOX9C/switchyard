@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { createAccount } from "../../src/domain/account.ts";
 import { migrate, openDb } from "../../src/storage/db.ts";
+import { getAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { getProvider, listProviders, upsertProvider } from "../../src/storage/providers.ts";
 import { getSetting, putSetting } from "../../src/storage/settings.ts";
 
@@ -27,6 +31,28 @@ test("migrations apply once and are idempotent", (t) => {
 	rows = reopened.prepare("SELECT name FROM schema_migrations ORDER BY name").all() as Record<string, unknown>[];
 	assert.deepEqual(rows.map((row) => row.name), MIGRATIONS);
 	reopened.close();
+});
+
+test("migration 006_flat_priority flattens existing account priorities to 1", () => {
+	const db = new DatabaseSync(":memory:");
+	db.exec("CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)");
+	const dir = fileURLToPath(new URL("../../src/storage/migrations/", import.meta.url));
+	const files = readdirSync(dir)
+		.filter((name) => name.endsWith(".sql"))
+		.sort();
+	for (const file of files.filter((name) => name !== "006_flat_priority.sql")) {
+		db.exec(readFileSync(join(dir, file), "utf8"));
+		db.prepare("INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)").run(file, 0);
+	}
+	upsertProvider(db, { id: "nvidia" }, 1);
+	upsertAccount(db, createAccount({ id: "k1", provider: "nvidia", label: "k1", priority: 5, secret: "s" }), 1);
+	upsertAccount(db, createAccount({ id: "k2", provider: "nvidia", label: "k2", priority: -2, secret: "s" }), 1);
+
+	migrate(db);
+
+	assert.equal(getAccount(db, "k1")?.priority, 1);
+	assert.equal(getAccount(db, "k2")?.priority, 1);
+	db.close();
 });
 
 test("providers and settings round-trip", () => {
