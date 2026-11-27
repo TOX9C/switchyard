@@ -10,6 +10,7 @@ import { getAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { getProvider, upsertProvider } from "../../src/storage/providers.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { getSetting, putSetting } from "../../src/storage/settings.ts";
+import { importQuotaHistory, type QuotaImportCounts } from "./quota.ts";
 
 // One-time importer: old Switchyard SQLite -> new Switchyard data dir.
 // Old secret format (main:src/storage/secrets.ts): "v1:<iv>:<tag>:<ct>" with
@@ -110,7 +111,7 @@ type OldProvider = {
 	defaultUpstreamProtocol: string;
 };
 
-type OldCredentialRow = {
+export type OldCredentialRow = {
 	credentialKey: string;
 	credentialId: string;
 	credentialLabel: string;
@@ -124,7 +125,7 @@ type OldCredentialRow = {
 	connectionLabel: string;
 };
 
-function accountIdFor(row: OldCredentialRow): string {
+export function accountIdFor(row: OldCredentialRow): string {
 	const clean = (value: string) => value.replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "");
 	return `${clean(row.providerId)}--${clean(row.connectionId)}--${clean(row.credentialId)}`;
 }
@@ -149,6 +150,7 @@ function setSettingIfChanged(db: DatabaseSync, key: string, value: unknown): boo
 export type ImportCounts = {
 	providers: { total: number; inserted: number; unchanged: number };
 	accounts: { total: number; inserted: number; unchanged: number; skippedNoSecret: number };
+	quota: QuotaImportCounts;
 	settings: { written: number };
 };
 
@@ -168,6 +170,7 @@ export function runImport(options: {
 	const counts: ImportCounts = {
 		providers: { total: 0, inserted: 0, unchanged: 0 },
 		accounts: { total: 0, inserted: 0, unchanged: 0, skippedNoSecret: 0 },
+		quota: { total: 0, inserted: 0, skippedNoAccount: 0 },
 		settings: { written: 0 },
 	};
 
@@ -243,6 +246,8 @@ export function runImport(options: {
 				upsertAccount(newDb, desired, now);
 				counts.accounts.inserted += 1;
 			}
+
+			counts.quota = importQuotaHistory(oldDb, newDb);
 		});
 	} finally {
 		oldDb.close();
@@ -276,6 +281,9 @@ function printSummary(counts: ImportCounts): void {
 	);
 	console.log(
 		`  accounts:  ${counts.accounts.total} total, ${counts.accounts.inserted} written, ${counts.accounts.unchanged} unchanged, ${counts.accounts.skippedNoSecret} skipped (no secret)`,
+	);
+	console.log(
+		`  quota:     ${counts.quota.total} total, ${counts.quota.inserted} written, ${counts.quota.skippedNoAccount} skipped (no account)`,
 	);
 	console.log(`  settings:  ${counts.settings.written} written`);
 }

@@ -203,3 +203,65 @@ test("running the import twice changes nothing", () => {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("imports quota_history into quota_samples", () => {
+	const dir = mkdtempSync(join(tmpdir(), "switchyard-import-quota-"));
+	try {
+		const oldDb = join(dir, "old.db");
+		const toDir = join(dir, "new-data");
+		buildOldDb(oldDb);
+
+		const old = new DatabaseSync(oldDb);
+		const ins = old.prepare(
+			"INSERT INTO quota_history(pool_id, connection_key, at, fraction) VALUES(?, ?, ?, ?)",
+		);
+		const t1 = 1_800_000_000_000;
+		const t2 = t1 + 3_600_000;
+		// key-a is the first enabled credential on nvidia/main; key-b is disabled.
+		ins.run("nvidia:weekly", "nvidia/main", t1, 0.75);
+		ins.run("antigravity:gemini", "antigravity/personal", t2, 0.5);
+		ins.run("opencode:monthly", "missing/conn", t2, 0.9);
+		old.close();
+
+		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
+		assert.deepEqual(counts.quota, { total: 3, inserted: 2, skippedNoAccount: 1 });
+
+		const db = new DatabaseSync(join(toDir, "switchyard.db"), { readOnly: true });
+		const rows = (
+			db
+				.prepare(
+					"SELECT provider_id, account_id, pool, used_fraction, remaining, reset_at FROM quota_samples ORDER BY pool, at",
+				)
+				.all() as Array<Record<string, unknown>>
+		).map((r) => ({ ...r }));
+		assert.deepEqual(rows, [
+			{
+				provider_id: "antigravity",
+				account_id: "antigravity--personal--oauth",
+				pool: "antigravity:gemini",
+				used_fraction: 0.5,
+				remaining: 0.5,
+				reset_at: null,
+			},
+			{
+				provider_id: "nvidia",
+				account_id: "nvidia--main--key-a",
+				pool: "nvidia:weekly",
+				used_fraction: 0.25,
+				remaining: 0.75,
+				reset_at: null,
+			},
+		]);
+		db.close();
+
+		// Re-running keeps the same rows (INSERT OR IGNORE on the unique key).
+		const again = runImport({ fromDb: oldDb, toDir, env: env() });
+		assert.deepEqual(again.quota, { total: 3, inserted: 0, skippedNoAccount: 1 });
+		const db2 = new DatabaseSync(join(toDir, "switchyard.db"), { readOnly: true });
+		const n = (db2.prepare("SELECT COUNT(*) AS n FROM quota_samples").get() as { n: number }).n;
+		db2.close();
+		assert.equal(n, 2);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
