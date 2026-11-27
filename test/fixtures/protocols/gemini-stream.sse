@@ -1,5 +1,0 @@
-data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Let me "},{"text":"ponder","thought":true}]}}],"modelVersion":"gemini-3-flash","responseId":"chatcmpl-gemini-1"}
-
-data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{"city":"Paris"},"id":"call_9"}}]}}]}
-
-data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"It is sunny."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":7,"cachedContentTokenCount":4,"thoughtsTokenCount":3},"modelVersion":"gemini-3-flash","responseId":"chatcmpl-gemini-1"}
