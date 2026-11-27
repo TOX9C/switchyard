@@ -11,6 +11,7 @@ import { getProvider, upsertProvider } from "../../src/storage/providers.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { getSetting, putSetting } from "../../src/storage/settings.ts";
 import { importQuotaHistory, type QuotaImportCounts } from "./quota.ts";
+import { importUsage, type UsageImportCounts } from "./usage.ts";
 
 // One-time importer: old Switchyard SQLite -> new Switchyard data dir.
 // Old secret format (main:src/storage/secrets.ts): "v1:<iv>:<tag>:<ct>" with
@@ -152,6 +153,7 @@ export type ImportCounts = {
 	accounts: { total: number; inserted: number; unchanged: number; skippedNoSecret: number };
 	quota: QuotaImportCounts;
 	settings: { written: number };
+	usage: UsageImportCounts;
 };
 
 export function runImport(options: {
@@ -172,6 +174,7 @@ export function runImport(options: {
 		accounts: { total: 0, inserted: 0, unchanged: 0, skippedNoSecret: 0 },
 		quota: { total: 0, inserted: 0, skippedNoAccount: 0 },
 		settings: { written: 0 },
+		usage: { dailyUsageRows: 0, accountUsageRows: 0, hourlyUsageRows: 0 },
 	};
 
 	try {
@@ -248,6 +251,7 @@ export function runImport(options: {
 			}
 
 			counts.quota = importQuotaHistory(oldDb, newDb);
+			counts.usage = importUsage(oldDb, newDb);
 		});
 	} finally {
 		oldDb.close();
@@ -286,6 +290,9 @@ function printSummary(counts: ImportCounts): void {
 		`  quota:     ${counts.quota.total} total, ${counts.quota.inserted} written, ${counts.quota.skippedNoAccount} skipped (no account)`,
 	);
 	console.log(`  settings:  ${counts.settings.written} written`);
+	console.log(
+		`  usage:     ${counts.usage.dailyUsageRows} daily_usage rows, ${counts.usage.accountUsageRows} account rows, ${counts.usage.hourlyUsageRows} hourly_usage rows`,
+	);
 }
 
 const invoked = process.argv[1] !== undefined
