@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { migrate, openDb } from "../../src/storage/db.ts";
 import { getProvider, listProviders, upsertProvider } from "../../src/storage/providers.ts";
 import { getSetting, putSetting } from "../../src/storage/settings.ts";
+
+const MIGRATIONS = readdirSync(new URL("../../src/storage/migrations/", import.meta.url))
+	.filter((name) => name.endsWith(".sql"))
+	.sort();
 
 test("migrations apply once and are idempotent", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-db-"));
@@ -15,13 +19,13 @@ test("migrations apply once and are idempotent", (t) => {
 	const db = openDb(path);
 	migrate(db);
 	let rows = db.prepare("SELECT name FROM schema_migrations ORDER BY name").all() as Record<string, unknown>[];
-	assert.deepEqual(rows.map((row) => row.name), ["001_core.sql", "002_provider_config.sql", "005_quota.sql"]);
+	assert.deepEqual(rows.map((row) => row.name), MIGRATIONS);
 	db.close();
 
 	const reopened = openDb(path);
 	migrate(reopened);
 	rows = reopened.prepare("SELECT name FROM schema_migrations ORDER BY name").all() as Record<string, unknown>[];
-	assert.deepEqual(rows.map((row) => row.name), ["001_core.sql", "002_provider_config.sql", "005_quota.sql"]);
+	assert.deepEqual(rows.map((row) => row.name), MIGRATIONS);
 	reopened.close();
 });
 
