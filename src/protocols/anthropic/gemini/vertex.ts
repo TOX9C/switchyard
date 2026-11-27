@@ -83,6 +83,10 @@ export class VertexPartialArgsAssembler {
 		const rawPath = typeof item.jsonPath === "string" ? item.jsonPath : typeof item.json_path === "string" ? item.json_path : "";
 		const innerWillContinue = item.willContinue === true || item.will_continue === true;
 		const path = parseVertexJSONPath(rawPath);
+		if (path.some((seg) => UNSAFE_KEYS.has(seg))) {
+			this.setError(new Error("vertex jsonPath names a reserved key"));
+			return;
+		}
 		const key = path.length === 0 ? "" : path.join(".");
 		if ("stringValue" in item || "string_value" in item) {
 			const sv = item.stringValue ?? item.string_value;
@@ -124,7 +128,7 @@ export class VertexPartialArgsAssembler {
 			for (let i = 0; i < segs.length - 1; i++) {
 				const seg = segs[i]!;
 				const numeric = /^\d+$/.test(seg);
-				const next = cur[seg];
+				const next = Object.hasOwn(cur, seg) ? cur[seg] : undefined;
 				if (!isRecord(next) && !Array.isArray(next)) {
 					cur[seg] = numeric ? [] : {};
 				}
@@ -141,6 +145,8 @@ export class VertexPartialArgsAssembler {
 		}
 	}
 }
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
 function vertexInnerWillContinue(partialArgs: unknown): boolean {
 	if (!Array.isArray(partialArgs)) return false;
