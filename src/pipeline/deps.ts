@@ -16,6 +16,7 @@ import { getSetting } from "../storage/settings.ts";
 import type { CallRecorder } from "../logs/recorder.ts";
 
 export const DEFAULT_SESSION_TTL_MS = 5 * 60_000;
+export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 90_000;
 export const MAX_ATTEMPTS = 8;
 
 // Providers whose quota windows make soonest-reset the sensible default.
@@ -30,6 +31,9 @@ export type PipelineDeps = {
 	// Fetch used by credentialFor for OAuth token refreshes.
 	oauthFetch?: OAuthFetch;
 	now?: () => number;
+	// Test overrides; unset reads routing.firstByteTimeoutMs / the 15s default.
+	firstByteTimeoutMs?: number;
+	keepAliveMs?: number;
 };
 
 export function sessionTtlMs(db: DatabaseSync): number {
@@ -37,6 +41,13 @@ export function sessionTtlMs(db: DatabaseSync): number {
 	return typeof value === "number" && Number.isFinite(value) && value > 0
 		? value
 		: DEFAULT_SESSION_TTL_MS;
+}
+
+export function firstByteTimeoutMs(db: DatabaseSync): number {
+	const value = getSetting<unknown>(db, "routing.firstByteTimeoutMs");
+	return typeof value === "number" && Number.isFinite(value) && value > 0
+		? value
+		: DEFAULT_FIRST_BYTE_TIMEOUT_MS;
 }
 
 export function routingStrategy(db: DatabaseSync, provider: ProviderId): string {

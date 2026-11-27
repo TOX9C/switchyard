@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { UpstreamResponse } from "../../src/providers/types.ts";
+import { loadAccountState } from "../../src/storage/accounts.ts";
+import { modelId } from "../../src/domain/ids.ts";
+import { readCall } from "../../src/logs/rows.ts";
+import {
+	addAccount,
+	chatBody,
+	chatCompletion,
+	collectSink,
+	input,
+	jsonUpstream,
+	makeHarness,
+	openAIChunk,
+	SSE_DONE,
+	stubExecutor,
+	sseUpstream,
+} from "./helpers.ts";
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// An upstream that accepts the call but never answers until aborted, like
+// the NVIDIA NIM connections that produced the live hang.
+function hang(signal: AbortSignal): Promise<UpstreamResponse> {
+	return new Promise<UpstreamResponse>((_resolve, reject) => {
+		signal.addEventListener(
+			"abort",
+			() => reject(new Error("The operation was aborted")),
+			{ once: true },
+		);
+	});
+}
+
+function lastCall(db: import("node:sqlite").DatabaseSync) {
+	const row = db.prepare("SELECT id FROM calls ORDER BY started_at DESC LIMIT 1").get() as
+		| { id: string }
+		| undefined;
+	return row === undefined ? null : readCall(db, row.id);
+}
+
+test("stream sends keep-alive comments while execute is pending", async (t) => {
+	const executor = stubExecutor("nvidia", ({ signal }) => hang(signal));
+	const h = makeHarness(t, [executor]);
+	h.deps.keepAliveMs = 20;
+	h.deps.firstByteTimeoutMs = 60_000;
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	const sink = collectSink();
+	const controller = new AbortController();
+
+	const pending = h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true }), {}, controller.signal),
+		sink,
+	);
+	await sleep(90);
+	assert.ok(sink.keepAlives >= 2, `expected keep-alives while execute pending, got ${sink.keepAlives}`);
+	assert.equal(sink.committed, true);
+	assert.equal(sink.events.length, 0, "keep-alives are comments, not client events");
+
+	controller.abort();
+	const res = await pending;
+	assert.equal(res.kind, "done");
+	const call = lastCall(h.db);
+	assert.equal(call?.state, "cancelled");
+});
+
+test("first-byte timeout records the attempt, benches the model and retries the next account", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account, signal }) => {
+		if (account.id === "acct-a") return hang(signal);
+		return sseUpstream(`${openAIChunk("from b")}${SSE_DONE}`);
+	});
+	const h = makeHarness(t, [executor]);
+	h.deps.firstByteTimeoutMs = 50;
+	h.deps.keepAliveMs = 60_000;
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const sink = collectSink();
+
+	const res = await h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true })),
+		sink,
+	);
+	assert.equal(res.kind, "done");
+	assert.equal(executor.calls.length, 2);
+	assert.equal(executor.calls[0]!.account.id, "acct-a");
+	assert.equal(executor.calls[1]!.account.id, "acct-b");
+	assert.ok(sink.events.some((e) => e.data.includes("from b")));
+
+	const stateA = loadAccountState(h.db, "acct-a");
+	const modelState = stateA.models.get(modelId("test-model"));
+	assert.equal(modelState?.reason, "transient");
+	assert.ok((modelState?.retryAfter ?? 0) > Date.now() - 1000);
+
+	const call = lastCall(h.db);
+	assert.equal(call?.state, "done");
+	assert.equal(call?.attempts.length, 2);
+	const failed = call?.attempts[0];
+	assert.equal(failed?.accountId, "acct-a");
+	assert.equal(failed?.failure, "network");
+	assert.match(failed?.errorSummary ?? "", /no response within/);
+});
+
+test("all accounts timing out after keep-alive commit ends the stream with an error event", async (t) => {
+	const executor = stubExecutor("nvidia", ({ signal }) => hang(signal));
+	const h = makeHarness(t, [executor]);
+	h.deps.keepAliveMs = 20;
+	h.deps.firstByteTimeoutMs = 55;
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const sink = collectSink();
+
+	const res = await h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true })),
+		sink,
+	);
+	assert.equal(res.kind, "done");
+	assert.equal(executor.calls.length, 2);
+	assert.ok(sink.keepAlives >= 1);
+	const last = sink.events[sink.events.length - 1]!;
+	assert.ok(last.data.includes('"error"'), `expected terminal error event, got ${last.data}`);
+	const call = lastCall(h.db);
+	assert.equal(call?.state, "failed");
+	assert.equal(call?.failure, "network");
+});
+
+test("client abort during the upstream wait aborts the attempt signal", async (t) => {
+	let upstreamSignal: AbortSignal | null = null;
+	const executor = stubExecutor("nvidia", (args) => {
+		upstreamSignal = args.signal;
+		return hang(args.signal);
+	});
+	const h = makeHarness(t, [executor]);
+	h.deps.firstByteTimeoutMs = 60_000;
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	const controller = new AbortController();
+	const sink = collectSink();
+
+	const pending = h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true }), {}, controller.signal),
+		sink,
+	);
+	await sleep(30);
+	controller.abort();
+	const res = await pending;
+	assert.equal(res.kind, "done");
+	assert.equal((upstreamSignal as AbortSignal | null)?.aborted, true);
+	const call = lastCall(h.db);
+	assert.equal(call?.state, "cancelled");
+});
+
+test("non-stream first-byte timeout retries the next account", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account, signal }) => {
+		if (account.id === "acct-a") return hang(signal);
+		return jsonUpstream(chatCompletion("from b"));
+	});
+	const h = makeHarness(t, [executor]);
+	h.deps.firstByteTimeoutMs = 50;
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+	assert.equal(executor.calls.length, 2);
+	assert.equal(executor.calls[1]!.account.id, "acct-b");
+
+	const call = lastCall(h.db);
+	assert.equal(call?.state, "done");
+	assert.equal(call?.attempts[0]?.errorSummary !== null, true);
+	assert.match(call?.attempts[0]?.errorSummary ?? "", /no response within/);
+});

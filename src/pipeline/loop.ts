@@ -11,15 +11,16 @@ import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
 import type { Selector } from "../routing/selector.ts";
 import type { UpstreamCall } from "../providers/types.ts";
-import type { Protocol } from "../protocols/types.ts";
 import { classify } from "../accounts/classify.ts";
+import { createAttemptScope } from "./attempt.ts";
 import { finishCall } from "./finish.ts";
-import { MAX_ATTEMPTS, type PipelineDeps } from "./deps.ts";
+import { firstByteTimeoutMs, MAX_ATTEMPTS, type PipelineDeps } from "./deps.ts";
 import { retryAfterMs } from "./errors.ts";
 import {
 	enabledAccountCount,
 	findAccount,
 	loadCandidates,
+	withUpstreamModel,
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
@@ -55,14 +56,6 @@ export type LoopResult =
 
 const ERROR_BODY_LIMIT = 256 * 1024;
 
-// Clients send "provider/model"; the upstream wants its own model id in the
-// body. Passthrough translators keep the client's value, so set it here for
-// every wire that carries the model in the body (Gemini carries it in the URL).
-function withUpstreamModel(body: unknown, protocol: Protocol, model: string): unknown {
-	if (protocol === "gemini" || typeof body !== "object" || body === null || Array.isArray(body)) return body;
-	return { ...(body as Record<string, unknown>), model };
-}
-
 export async function runAttempts(options: {
 	deps: PipelineDeps;
 	prepared: Prepared;
@@ -70,6 +63,9 @@ export async function runAttempts(options: {
 	exec: AttemptExec;
 	selector: Selector;
 	now: () => number;
+	keepAlive?: () => void;
+	firstByteTimeoutMs?: number;
+	keepAliveMs?: number;
 }): Promise<LoopResult> {
 	const { deps, prepared, input, exec, selector } = options;
 	const now = options.now;
@@ -105,6 +101,8 @@ export async function runAttempts(options: {
 			wroteClientEvent: false,
 		};
 	}
+
+	const fbTimeoutMs = options.firstByteTimeoutMs ?? firstByteTimeoutMs(db);
 
 	const attempted = new Set<AccountId>();
 	const artifactAttempts: CallArtifact["attempts"][number][] = [];
@@ -237,26 +235,36 @@ export async function runAttempts(options: {
 			stream,
 			sessionId,
 		};
+		// Per-attempt abort scope: client signal + first-byte timeout, with
+		// SSE keep-alives while execute() waits on upstream headers.
+		const scope = createAttemptScope({
+			clientSignal: input.signal,
+			timeoutMs: fbTimeoutMs,
+			keepAliveMs: options.keepAliveMs,
+			keepAlive: options.keepAlive,
+			stream,
+		});
 		const ctx = {
 			account,
 			credential: credentialFor(
 				{ db, secrets: deps.secrets, fetch: deps.oauthFetch, now },
 				account,
 			),
-			signal: input.signal,
+			signal: scope.signal,
 		};
 
 		const attemptStart = now();
 		let outcome: AttemptOutcome;
 		let responseStatus: number | null = null;
 		try {
-			const response = await executor.execute(upstreamCall, ctx);
+			const response = await scope.execute(() => executor.execute(upstreamCall, ctx));
 			responseStatus = response.status;
 			if (response.status < 200 || response.status >= 300) {
 				const text =
 					response.body === null
 						? ""
-						: await readAllText(response.body, input.signal, ERROR_BODY_LIMIT);
+						: await readAllText(response.body, scope.signal, ERROR_BODY_LIMIT);
+				scope.markFirstByte();
 				outcome = {
 					kind: "http",
 					status: response.status,
@@ -265,7 +273,13 @@ export async function runAttempts(options: {
 					upstreamResponse: parseJsonOrText(text),
 				};
 			} else {
-				outcome = await exec({ upstream: response, account, signal: input.signal, onClientEvent });
+				outcome = await exec({
+					upstream: response,
+					account,
+					signal: scope.signal,
+					onClientEvent,
+					onFirstByte: scope.markFirstByte,
+				});
 			}
 		} catch (error) {
 			if (input.signal.aborted) {
@@ -276,7 +290,12 @@ export async function runAttempts(options: {
 				outcome = { kind: "network", message: message(error) };
 			}
 		}
+		scope.markFirstByte();
 		const attemptEnd = now();
+
+		if (scope.timedOut() && !input.signal.aborted) {
+			outcome = { kind: "network", message: scope.timeoutMessage };
+		}
 
 		if (outcome.kind === "cancelled" || input.signal.aborted) {
 			deps.recorder.addAttempt(call.id, {

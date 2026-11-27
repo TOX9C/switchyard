@@ -18,8 +18,8 @@ import {
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
-import { pumpStream, readAllText, type StreamSink } from "./stream.ts";
-import { createSelectorCache, type PipelineDeps } from "./deps.ts";
+import { KEEP_ALIVE_MS, pumpStream, readAllText, type StreamSink } from "./stream.ts";
+import { createSelectorCache, firstByteTimeoutMs, type PipelineDeps } from "./deps.ts";
 
 export type { PipelineInput } from "./prepare.ts";
 
@@ -95,8 +95,9 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			}
 			const prepared = preparedResult.prepared;
 			let successBody: unknown = null;
-			const exec: AttemptExec = async ({ upstream, signal }) => {
+			const exec: AttemptExec = async ({ upstream, signal, onFirstByte }) => {
 				const text = upstream.body === null ? "" : await readAllText(upstream.body, signal, JSON_BODY_LIMIT);
+				onFirstByte();
 				let parsedBody: unknown;
 				try {
 					parsedBody = JSON.parse(text);
@@ -128,6 +129,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				exec,
 				selector: selectors.for(prepared.parsed.provider),
 				now,
+				firstByteTimeoutMs: deps.firstByteTimeoutMs ?? firstByteTimeoutMs(db),
 			});
 			return toJsonOutcome(input.protocol, result, successBody);
 		},
@@ -157,7 +159,9 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				},
 				flush: () => sink.flush?.(),
 			};
-			const exec: AttemptExec = async ({ upstream, signal, onClientEvent }) => {
+			const fbTimeoutMs = deps.firstByteTimeoutMs ?? firstByteTimeoutMs(db);
+			const kaMs = deps.keepAliveMs ?? KEEP_ALIVE_MS;
+			const exec: AttemptExec = async ({ upstream, signal, onClientEvent, onFirstByte }) => {
 				if (upstream.body === null) {
 					return { kind: "network", message: "upstream returned no body" };
 				}
@@ -171,8 +175,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					translator: streamTranslator,
 					sink: countingSink,
 					signal,
+					keepAliveMs: kaMs,
 					now,
 					onClientEvent,
+					onFirstByte,
 				});
 				if (pumped.clientGone || signal.aborted) return { kind: "cancelled" };
 				const base = {
@@ -213,6 +219,9 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				exec,
 				selector: selectors.for(prepared.parsed.provider),
 				now,
+				keepAlive: () => countingSink.keepAlive(),
+				firstByteTimeoutMs: fbTimeoutMs,
+				keepAliveMs: kaMs,
 			});
 			if (result.kind === "cancelled" || result.kind === "success") return { kind: "done" };
 			// Post-commit failures (keep-alive sent or client bytes written)

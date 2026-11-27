@@ -59,6 +59,9 @@ export type AttemptExec = (args: {
 	account: Account;
 	signal: AbortSignal;
 	onClientEvent: () => void;
+	// Called once the attempt's first-byte criterion is met: the first
+	// upstream SSE event for streams, the full body for non-streams.
+	onFirstByte: () => void;
 }) => Promise<AttemptOutcome>;
 
 export type Bench = { scope: "account" | "model"; until: number; reason: string } | null;

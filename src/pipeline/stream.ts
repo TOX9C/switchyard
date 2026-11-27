@@ -43,6 +43,8 @@ export async function pumpStream(options: {
 	now?: () => number;
 	artifactLimit?: number;
 	onClientEvent?: () => void;
+	// Called once, when the first upstream SSE event arrives.
+	onFirstByte?: () => void;
 }): Promise<StreamPumpResult> {
 	const keepAliveMs = options.keepAliveMs ?? KEEP_ALIVE_MS;
 	const now = options.now ?? (() => Date.now());
@@ -58,6 +60,7 @@ export async function pumpStream(options: {
 	let lastClientWrite = now();
 	let pending: Promise<IteratorResult<SseEvent>> | null = iterator.next();
 	let readError: unknown = null;
+	let firstByteSent = false;
 
 	const writeClient = (event: SseEvent): void => {
 		if (clientGone) return;
@@ -105,6 +108,10 @@ export async function pumpStream(options: {
 			pending = done ? null : iterator.next();
 			if (done) break;
 			const value = result.value as SseEvent;
+			if (!firstByteSent) {
+				firstByteSent = true;
+				options.onFirstByte?.();
+			}
 			if (rawLength < limit) {
 				const raw = decoder.decode(encodeSse(value));
 				rawParts.push(raw);

@@ -49,6 +49,14 @@ export function parseModelName(raw: unknown, db: DatabaseSync): ParsedModel | nu
 	};
 }
 
+// Clients send "provider/model"; the upstream wants its own model id in the
+// body. Passthrough translators keep the client's value, so set it here for
+// every wire that carries the model in the body (Gemini carries it in the URL).
+export function withUpstreamModel(body: unknown, protocol: Protocol, model: string): unknown {
+	if (protocol === "gemini" || typeof body !== "object" || body === null || Array.isArray(body)) return body;
+	return { ...(body as Record<string, unknown>), model };
+}
+
 export function providerEnabled(db: DatabaseSync, provider: ProviderId): boolean {
 	const record = getProvider(db, provider);
 	return record === null || record.enabled;
