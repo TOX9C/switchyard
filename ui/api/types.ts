@@ -97,7 +97,10 @@ export type CallDetail = {
 
 export type CallRecorderEvent = { type: "upsert"; call: Call } | { type: "delete"; ids: string[] };
 
-export type UsageRange = "today" | "month" | "all";
+export type UsageRange = "today" | "24h" | "7d" | "30d" | "all";
+export type UsageSort = "tokens" | "requests" | "cost" | "name";
+export type UsageDir = "asc" | "desc";
+export type UsageBucket = "hour" | "day";
 
 export type UsageAggregate = {
 	requests: number;
@@ -112,16 +115,39 @@ export type UsageAggregate = {
 	meanLatencyMs: number | null;
 };
 
+export type UsageCost = {
+	// Estimated USD; null when no priced model contributed tokens.
+	usd: number | null;
+	unpricedTokens: number;
+};
+
 export type UsageGroup = UsageAggregate & { key: string };
+
+// Nested provider -> "provider/model" -> account breakdown; the UI can
+// collapse levels. Account-grain rows surface under an "(all models)" node.
+export type UsageGroupNode = UsageAggregate & {
+	key: string;
+	cost: UsageCost;
+	children: UsageGroupNode[];
+};
+
+export type UsageSeriesPoint = {
+	// Local bucket start: "YYYY-MM-DD" for day, "YYYY-MM-DDTHH:00" for hour.
+	at: string;
+	requests: number;
+	failures: number;
+	inputTokens: number;
+	outputTokens: number;
+};
 
 export type UsageReport = {
 	range: UsageRange;
+	bucket: UsageBucket;
 	fromDay: string | null;
 	toDay: string | null;
-	totals: UsageAggregate;
-	byProvider: UsageGroup[];
-	byModel: UsageGroup[];
-	byAccount: UsageGroup[];
+	totals: UsageAggregate & { cost: UsageCost };
+	series: UsageSeriesPoint[];
+	groups: UsageGroupNode[];
 };
 
 export type QuotaWindowView = {
