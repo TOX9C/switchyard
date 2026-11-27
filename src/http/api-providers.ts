@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
+import { accountDisabledKey } from "../accounts/health.ts";
 import { readAppSettings } from "../settings/app.ts";
 import { DirectError } from "../domain/errors.ts";
 import type { Connection, ProviderDefinition, UpstreamProtocol } from "../domain/types.ts";
@@ -195,6 +196,7 @@ export function registerProvidersApi(app: FastifyInstance, deps: ServerDeps): vo
 		const { pid, cid } = paramsOf(request);
 		const conn = findConnection(repo, pid, cid ?? "");
 		if (conn === undefined) return notFoundConnection(reply, cid);
+		repo.deleteSetting(accountDisabledKey(connectionKey(pid, conn.id)));
 		repo.deleteSetting(connectionProxyCredRef(pid, conn.id));
 		repo.deleteConnection(connectionKey(pid, conn.id));
 		return { ok: true };

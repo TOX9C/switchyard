@@ -15,6 +15,7 @@ import type {
 import { connKey } from "./Providers.tsx";
 import { CredentialsTable, type RunFn } from "./CredentialsTable.tsx";
 import { ModelsSection, TestConnection } from "./ModelsTest.tsx";
+import { OAUTH_PROVIDERS, OAuthPanel } from "./OAuthPanel.tsx";
 
 // "auto" is a sentinel for the 60s default so the label list stays distinct
 // from the explicit "1m" option (both are cooldownMs 60_000).
@@ -55,6 +56,8 @@ export function ConnectionDetail(props: {
 	const [open, setOpen] = useState(false);
 	const [checking, setChecking] = useState(false);
 	const [checkMsg, setCheckMsg] = useState<string | null>(null);
+	const [confirmDelete, setConfirmDelete] = useState(false);
+	const [deleting, setDeleting] = useState(false);
 
 	const run: RunFn = async (fn) => {
 		setError(null);
@@ -96,6 +99,19 @@ export function ConnectionDetail(props: {
 		}
 	};
 
+	const deleteAccount = async () => {
+		setDeleting(true);
+		setError(null);
+		try {
+			await apiSend("DELETE", base);
+			setOpen(false);
+			props.onChanged();
+		} catch (e) {
+			setError(e);
+			setDeleting(false);
+		}
+	};
+
 	const connModels = props.models.filter(
 		(m) => m.connectionId === connKey(p.id, c.id) || m.connectionId === null,
 	);
@@ -105,7 +121,7 @@ export function ConnectionDetail(props: {
 	const ready = keys.filter(
 		(k) => k.state.status !== "invalid" && !(k.state.cooldownUntil !== null && k.state.cooldownUntil > now),
 	).length;
-	const tone = c.disabled !== null ? "bad" : keys.length > 0 && ready === 0 ? "bad" : ready < keys.length ? "low" : "ok";
+	const tone = c.disabled !== null || keys.length === 0 || ready === 0 ? "bad" : ready < keys.length ? "low" : "ok";
 	const state = c.disabled !== null ? "turned off" : keys.length === 0 ? "no keys" : ready === 0 ? "no key ready" : "ready";
 
 	return (
@@ -132,59 +148,109 @@ export function ConnectionDetail(props: {
 			{c.disabled !== null && <div class="conn-reason muted fs-12">{c.disabled.reason}</div>}
 			{open && (
 				<>
-					<div class="scrim" onClick={() => setOpen(false)} />
-					<div class="panel" role="dialog" aria-label={`${p.name} ${c.label}`}>
-						<div class="panel-head">
-							<div>
+					<div class="scrim" onClick={() => { if (!deleting) setOpen(false); }} />
+					<div class="panel account-panel" role="dialog" aria-modal="true" aria-label={`${p.name} ${c.label}`}>
+						<div class="panel-head account-panel-head">
+							<div class="account-heading">
+								<div class="account-eyebrow">
+									<span>{p.name}</span>
+									<span aria-hidden="true">/</span>
+									<span class="mono-inline">{c.id}</span>
+								</div>
 								<div class="panel-title">{shownLabel(c.label, prefs)}</div>
-								<div class="muted fs-12">{p.name}</div>
 							</div>
-							<button class="ghost sm" onClick={() => setOpen(false)}>
+							<button class="ghost sm" disabled={deleting} onClick={() => setOpen(false)}>
 								Close
 							</button>
 						</div>
-						<ErrorNote error={error} />
-					{c.disabled !== null && (
-						<div class="quiet-line" role="status">
-							<Dot tone="bad" />
-							<span class="grow">
-								Turned off — {c.disabled.reason}
-							</span>
-							<button class="text-btn" disabled={checking} onClick={checkAgain}>
-								{checking ? "checking…" : "check again"}
-							</button>
-							{checkMsg !== null && (
-								<span class="muted fs-12">{checkMsg}</span>
-							)}
+						<div class="account-body">
+							<ErrorNote error={error} />
+							<section class={`account-status account-status-${tone}`} aria-label="Account status">
+								<div class="account-state-row">
+									<Dot tone={tone} />
+									<div class="grow">
+										<div class="account-state">{state}</div>
+										<div class="account-state-detail">
+											{keys.length === 0 ? "Add a credential or sign in to restore access." : `${ready} of ${keys.length} enabled ${keys.length === 1 ? "credential" : "credentials"} ready`}
+										</div>
+									</div>
+									<Chip tone={tone}>{p.name}</Chip>
+								</div>
+								<div class="account-facts">
+									<div><span>Credentials</span><strong class="num">{props.credentials.length}</strong></div>
+									<div><span>Strategy</span><strong>{STRATEGIES.find(([v]) => v === c.keyPolicy.strategy)?.[1] ?? c.keyPolicy.strategy}</strong></div>
+									<div><span>Proxy</span><strong>{c.proxy === "inherit" ? "Inherited" : c.proxy}</strong></div>
+								</div>
+								{c.disabled !== null && (
+									<div class="account-disabled" role="status">
+										<span class="account-disabled-label">Why it stopped</span>
+										<span>{c.disabled.reason}</span>
+									</div>
+								)}
+								{(c.disabled !== null || OAUTH_PROVIDERS[p.id] === true) && (
+									<div class="account-recovery">
+										<div>
+											<h2>Account recovery</h2>
+											<p>{OAUTH_PROVIDERS[p.id] === true ? "Sign in again to replace only the OAuth credential. Your label, routing, proxy, and model choices stay unchanged." : "Check the account again after fixing its credentials or upstream access."}</p>
+										</div>
+										<div class="account-recovery-actions">
+											{c.disabled !== null && (
+												<button class="ghost" disabled={checking} onClick={checkAgain}>
+													{checking ? "Checking…" : "Check again"}
+												</button>
+											)}
+											{OAUTH_PROVIDERS[p.id] === true && (
+												<OAuthPanel provider={p} connectionId={c.id} onDone={props.onChanged} />
+											)}
+										</div>
+										{checkMsg !== null && <div class="muted fs-12" role="status">{checkMsg}</div>}
+									</div>
+								)}
+							</section>
+							<section class="account-section">
+								<KeyPolicyForm policy={c.keyPolicy} onChange={putPolicy} />
+							</section>
+							<section class="account-section">
+								<ModelsSection providerId={p.id} connectionId={c.id} models={connModels} run={run} />
+							</section>
+							<section class="account-section">
+								<TestConnection base={base} run={run} models={connModels.filter((m) => m.enabled).map((m) => m.model)} />
+							</section>
+							<section class="account-section">
+								<CredentialsTable base={base} credentials={props.credentials} statusText={statusText} run={run} />
+							</section>
+							<section class="account-section">
+								<div class="section-head">
+									<h2>Quota</h2>
+									<button class="text-btn" onClick={props.onRefreshQuota}>refresh</button>
+								</div>
+								{props.quotaPending ? (
+									<div class="muted fs-12">Loading quota…</div>
+								) : props.quotaAccount === null ? (
+									<div class="empty">No quota data.</div>
+								) : (
+									<QuotaAccountDetail account={props.quotaAccount} />
+								)}
+							</section>
+							<section class="account-danger" aria-label="Danger zone">
+								<div>
+									<h2>Danger zone</h2>
+									<p>Delete this account, its credentials, and its model selections. Usage and request history remain.</p>
+								</div>
+								{confirmDelete ? (
+									<div class="account-delete-confirm">
+										<strong>Delete {shownLabel(c.label, prefs)}?</strong>
+										<span>This cannot be undone.</span>
+										<div class="row">
+											<button class="ghost" disabled={deleting} onClick={() => setConfirmDelete(false)}>Cancel</button>
+											<button class="danger" disabled={deleting} onClick={deleteAccount}>{deleting ? "Deleting…" : "Delete account"}</button>
+										</div>
+									</div>
+								) : (
+									<button class="danger-ghost" onClick={() => setConfirmDelete(true)}>Delete account</button>
+								)}
+							</section>
 						</div>
-					)}
-					<KeyPolicyForm policy={c.keyPolicy} onChange={putPolicy} />
-					<ModelsSection
-						providerId={p.id}
-						connectionId={c.id}
-						models={connModels}
-						run={run}
-					/>
-					<TestConnection base={base} run={run} models={connModels.filter((m) => m.enabled).map((m) => m.model)} />
-					<CredentialsTable
-						base={base}
-						credentials={props.credentials}
-						statusText={statusText}
-						run={run}
-					/>
-					<div>
-						<div class="section-head">
-							<h2>Quota</h2>
-							<button class="text-btn" onClick={props.onRefreshQuota}>refresh</button>
-						</div>
-						{props.quotaPending ? (
-							<div class="muted fs-12">Loading quota…</div>
-						) : props.quotaAccount === null ? (
-							<div class="empty">No quota data.</div>
-						) : (
-							<QuotaAccountDetail account={props.quotaAccount} />
-						)}
-					</div>
 					</div>
 				</>
 			)}

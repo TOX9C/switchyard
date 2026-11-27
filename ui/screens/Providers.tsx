@@ -1,23 +1,21 @@
 import { useEffect, useState } from "preact/hooks";
 import { apiGet, apiSend } from "../api.ts";
-import { Chevron, ErrorNote, ExternalIcon, WarnIcon } from "../components.tsx";
+import { Chevron, ErrorNote } from "../components.tsx";
 import { ProviderTile } from "../icons.tsx";
 import type {
 	CredentialView,
-	OAuthBegin,
 	ProviderModel,
 	ProviderView,
 	QuotaAccount,
 } from "../types.ts";
 import { ConnectionDetail } from "./ConnectionDetail.tsx";
+import { OAUTH_PROVIDERS, OAuthPanel } from "./OAuthPanel.tsx";
 
 export const COMPAT_KINDS = [
 	["openai-compatible", "OpenAI Chat Completions"],
 	["openai-responses-compatible", "OpenAI Responses"],
 	["anthropic-compatible", "Anthropic"],
 ] as const;
-
-const OAUTH_PROVIDERS = new Set(["claude-code", "antigravity"]);
 
 export function connKey(pid: string, cid: string): string {
 	return `${pid}/${cid}`;
@@ -125,7 +123,7 @@ export function Providers() {
 									<span class="prov-id">
 										<span class="prov-name">{p.name}</span>
 										<span class="prov-kind">
-											{OAUTH_PROVIDERS.has(p.id) ? "Sign-in accounts" : p.builtin === false ? "Compatible endpoint" : "API keys"}
+											{OAUTH_PROVIDERS[p.id] === true ? "Sign-in accounts" : p.builtin === false ? "Compatible endpoint" : "API keys"}
 											{att > 0 && <span class="tone-bad"> · {att} {att === 1 ? "needs" : "need"} attention</span>}
 										</span>
 									</span>
@@ -162,7 +160,7 @@ export function Providers() {
 								</button>
 							{isOpen && (
 								<div class="prov-body">
-									{OAUTH_PROVIDERS.has(p.id) && (
+									{OAUTH_PROVIDERS[p.id] === true && (
 										<OAuthPanel provider={p} onDone={() => void load()} />
 									)}
 									{p.connections.length === 0 && (
@@ -263,103 +261,6 @@ function AddProviderForm(props: { onDone: () => void }) {
 			<div class="muted fs-12">
 				Creates the provider and a "default" connection. Add keys and models inside it.
 			</div>
-		</div>
-	);
-}
-
-function OAuthPanel(props: { provider: ProviderView; onDone: () => void }) {
-	const conns = props.provider.connections;
-	const [cid, setCid] = useState(conns[0]?.id ?? "");
-	const [customCid, setCustomCid] = useState("");
-	const [pending, setPending] = useState<OAuthBegin | null>(null);
-	const [callback, setCallback] = useState("");
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<unknown>(null);
-	const [done, setDone] = useState<string | null>(null);
-
-	const connectionId = customCid !== "" ? customCid : cid;
-
-	const begin = async () => {
-		setBusy(true);
-		setError(null);
-		try {
-			const r = await apiSend<OAuthBegin>(
-				"POST",
-				`/api/oauth/${props.provider.id}/begin`,
-				{ connectionId },
-			);
-			setPending(r);
-			window.open(r.authorizeUrl, "_blank", "noopener");
-		} catch (e) {
-			setError(e);
-		} finally {
-			setBusy(false);
-		}
-	};
-
-	const complete = async () => {
-		if (pending === null) return;
-		setBusy(true);
-		setError(null);
-		try {
-			await apiSend("POST", "/api/oauth/complete", {
-				state: pending.state,
-				callback,
-			});
-			setDone("Signed in. Credential stored for " + connectionId + ".");
-			setPending(null);
-			setCallback("");
-			props.onDone();
-		} catch (e) {
-			setError(e);
-		} finally {
-			setBusy(false);
-		}
-	};
-
-	return (
-		<div class="box box-sm w-640">
-			<div class="row">
-				<span class="strong">Sign in — {props.provider.name}</span>
-				{conns.length > 0 && (
-					<select value={cid} onChange={(e) => { setCid((e.target as HTMLSelectElement).value); setCustomCid(""); }}>
-						{conns.map((c) => (
-							<option key={c.id} value={c.id}>
-								{c.id}
-							</option>
-						))}
-					</select>
-				)}
-				<input
-					class="mono-inline iw-140"
-					placeholder="connection id"
-					value={customCid}
-					onInput={(e) => setCustomCid((e.target as HTMLInputElement).value)}
-				/>
-				<button disabled={busy || connectionId === ""} onClick={begin}>
-					Open sign-in <ExternalIcon />
-				</button>
-			</div>
-			{pending !== null && (
-				<div class="row mt-12">
-					<input
-						class="grow mono-inline"
-						placeholder="Paste the callback URL here"
-						value={callback}
-						onInput={(e) => setCallback((e.target as HTMLInputElement).value)}
-					/>
-					<button class="primary" disabled={busy || callback === ""} onClick={complete}>
-						Complete sign-in
-					</button>
-				</div>
-			)}
-			{done !== null && (
-				<div class="notice">
-					<WarnIcon />
-					<span>{done}</span>
-				</div>
-			)}
-			<ErrorNote error={error} />
 		</div>
 	);
 }
