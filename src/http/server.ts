@@ -1,14 +1,15 @@
-import { isIP } from "node:net";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+// Switchyard has no login. Who can reach it is decided by where the port is
+// published (127.0.0.1 on the host, plus Tailscale Serve). Inside Docker every
+// request arrives from the bridge gateway, so the source address says nothing.
+// The guard therefore checks what a browser attacker cannot forge: the Host
+// header (DNS-rebinding defense) and, for writes, fetch metadata and Origin
+// (cross-site request defense). Same scheme as the old Switchyard guard.
+const LOOPBACK_HOSTS: readonly string[] = ["localhost", "127.0.0.1", "::1"];
+const SAFE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
 
-export type AccessRequest = {
-	ip: string;
-	host: string | undefined;
-};
-
-function normalizeHost(raw: string): string {
+export function normalizeHost(raw: string): string {
 	const value = raw.trim().toLowerCase();
 	if (value.startsWith("[")) {
 		const end = value.indexOf("]");
@@ -19,28 +20,31 @@ function normalizeHost(raw: string): string {
 	return first !== -1 && first === last ? value.slice(0, first) : value;
 }
 
-function isLoopbackAddress(address: string): boolean {
-	const value = address.trim().toLowerCase();
-	if (value === "::1" || value.startsWith("::ffff:127.")) return true;
-	if (isIP(value) !== 4) return false;
-	return value.split(".")[0] === "127";
-}
+export type GuardRequest = {
+	method: string;
+	host: string | undefined;
+	fetchSite: string | undefined;
+	origin: string | undefined;
+};
 
-function isLoopbackHost(host: string): boolean {
-	if (LOOPBACK_HOSTS.has(host)) return true;
-	if (isIP(host) === 4) return host.split(".")[0] === "127";
-	return host === "::1";
-}
+export type GuardVerdict = "ok" | "misdirected" | "cross-site";
 
-export function isAllowedRequest(request: AccessRequest, allowedHosts: readonly string[]): boolean {
-	const allowed = new Set(LOOPBACK_HOSTS);
-	for (const host of allowedHosts) allowed.add(normalizeHost(host));
-
-	const host = request.host === undefined ? "" : normalizeHost(request.host);
-	if (!isLoopbackAddress(request.ip)) {
-		return allowed.has(request.ip.trim().toLowerCase()) && allowed.has(host);
+export function checkRequest(request: GuardRequest, allowedHosts: readonly string[]): GuardVerdict {
+	const allowed = new Set([...LOOPBACK_HOSTS, ...allowedHosts.map(normalizeHost)]);
+	if (request.host === undefined || !allowed.has(normalizeHost(request.host))) return "misdirected";
+	if (SAFE_METHODS.has(request.method)) return "ok";
+	const site = request.fetchSite;
+	if (site !== undefined && site !== "same-origin" && site !== "none") return "cross-site";
+	if (request.origin !== undefined && request.origin !== "") {
+		let originHost = "";
+		try {
+			originHost = normalizeHost(new URL(request.origin).host);
+		} catch {
+			originHost = "";
+		}
+		if (!allowed.has(originHost)) return "cross-site";
 	}
-	return isLoopbackHost(host) || allowed.has(host);
+	return "ok";
 }
 
 function firstHeader(value: string | string[] | undefined): string | undefined {
@@ -49,12 +53,20 @@ function firstHeader(value: string | string[] | undefined): string | undefined {
 
 function installAccessGuard(app: FastifyInstance, allowedHosts: readonly string[]): void {
 	app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
-		const allowed = isAllowedRequest(
-			{ ip: request.ip, host: firstHeader(request.headers.host) },
+		const verdict = checkRequest(
+			{
+				method: request.method,
+				host: firstHeader(request.headers.host),
+				fetchSite: firstHeader(request.headers["sec-fetch-site"]),
+				origin: firstHeader(request.headers.origin),
+			},
 			allowedHosts,
 		);
-		if (!allowed) {
+		if (verdict === "misdirected") {
 			return reply.code(421).send({ error: { code: "MISDIRECTED_HOST" } });
+		}
+		if (verdict === "cross-site") {
+			return reply.code(403).send({ error: { code: "FORBIDDEN", message: "cross-site request rejected" } });
 		}
 	});
 }

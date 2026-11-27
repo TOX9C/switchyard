@@ -63,7 +63,7 @@ export async function main(): Promise<void> {
 		recorder,
 		bindings,
 		dataDir: config.dataDir,
-		allowedHosts: config.tailscaleHost === null ? [] : [config.tailscaleHost],
+		allowedHosts: config.allowedHosts,
 	});
 	const stopSampler = sampler.start();
 	await app.listen({ host: config.host, port: config.port });

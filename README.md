@@ -44,7 +44,8 @@ npm run typecheck
 | `SWITCHYARD_HOST` | `127.0.0.1` | Listen address (`0.0.0.0` in Docker) |
 | `SWITCHYARD_DATA_DIR` | `./data` | Directory holding `switchyard.db` |
 | `SWITCHYARD_SECRET_KEY` | — | **Required.** 32 bytes, base64 or hex; encrypts stored credentials |
-| `SWITCHYARD_TAILSCALE_HOST` | — | Extra allowed Host header (Tailscale Serve name) |
+| `SWITCHYARD_ALLOWED_HOSTS` | — | Extra allowed Host names besides loopback, comma-separated (for example the Tailscale Serve name) |
+| `SWITCHYARD_TAILSCALE_HOST` | — | Single extra allowed Host name, kept for compatibility |
 | `SWITCHYARD_UPSTREAM_PROXY` | — | HTTP proxy for all upstream calls |
 
 Docker: `deploy/compose.prod.yml` runs production on `127.0.0.1:20128` against

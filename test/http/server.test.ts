@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildServer, isAllowedRequest } from "../../src/http/server.ts";
+import { buildServer, checkRequest } from "../../src/http/server.ts";
 
 test("health returns ok", async () => {
 	const app = buildServer();
@@ -33,18 +33,22 @@ test("guard refuses other hosts", async () => {
 	await app.close();
 });
 
-test("isAllowedRequest refuses non-loopback remote addresses", () => {
-	const allowedHosts = ["100.64.1.2", "apollo.tail1234.ts.net"];
-	assert.equal(
-		isAllowedRequest({ ip: "100.64.1.2", host: "100.64.1.2:20128" }, allowedHosts),
-		true,
-	);
-	assert.equal(
-		isAllowedRequest({ ip: "100.64.1.3", host: "apollo.tail1234.ts.net" }, allowedHosts),
-		false,
-	);
-	assert.equal(
-		isAllowedRequest({ ip: "192.168.1.10", host: "apollo.tail1234.ts.net" }, allowedHosts),
-		false,
-	);
+test("the source address does not matter: Docker forwards every request from its gateway", () => {
+	const allowed = ["apollo.tail1234.ts.net"];
+	const get = (host: string) => checkRequest({ method: "GET", host, fetchSite: undefined, origin: undefined }, allowed);
+	assert.equal(get("127.0.0.1:20128"), "ok");
+	assert.equal(get("apollo.tail1234.ts.net"), "ok");
+	assert.equal(get("192.168.215.1:20128"), "misdirected");
+});
+
+test("cross-site browser writes are refused, same-origin and non-browser writes pass", () => {
+	const allowed = ["apollo.tail1234.ts.net"];
+	const post = (fetchSite: string | undefined, origin: string | undefined) =>
+		checkRequest({ method: "POST", host: "127.0.0.1:20128", fetchSite, origin }, allowed);
+	assert.equal(post(undefined, undefined), "ok");
+	assert.equal(post("same-origin", "http://127.0.0.1:20128"), "ok");
+	assert.equal(post("cross-site", "https://evil.example"), "cross-site");
+	assert.equal(post(undefined, "https://evil.example"), "cross-site");
+	assert.equal(post("same-site", "https://apollo.tail1234.ts.net"), "cross-site");
+	assert.equal(post(undefined, "https://apollo.tail1234.ts.net"), "ok");
 });

@@ -4,7 +4,7 @@ export type AppConfig = {
 	port: number;
 	host: string;
 	dataDir: string;
-	tailscaleHost: string | null;
+	allowedHosts: readonly string[];
 };
 
 const DEFAULT_PORT = 20128;
@@ -20,11 +20,16 @@ function parsePort(raw: string | undefined): number {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-	const tailscaleHost = env.SWITCHYARD_TAILSCALE_HOST?.trim();
+	// Extra Host names besides loopback, comma-separated (Tailscale Serve name,
+	// LAN name). SWITCHYARD_TAILSCALE_HOST is the single-name form.
+	const allowedHosts = [env.SWITCHYARD_ALLOWED_HOSTS, env.SWITCHYARD_TAILSCALE_HOST]
+		.flatMap((v) => (v ?? "").split(","))
+		.map((v) => v.trim())
+		.filter((v) => v !== "");
 	return {
 		port: parsePort(env.SWITCHYARD_PORT),
 		host: env.SWITCHYARD_HOST?.trim() || DEFAULT_HOST,
 		dataDir: resolve(env.SWITCHYARD_DATA_DIR?.trim() || DEFAULT_DATA_DIR),
-		tailscaleHost: tailscaleHost === undefined || tailscaleHost === "" ? null : tailscaleHost,
+		allowedHosts,
 	};
 }
