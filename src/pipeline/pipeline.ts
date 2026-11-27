@@ -96,8 +96,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			const prepared = preparedResult.prepared;
 			let successBody: unknown = null;
 			const exec: AttemptExec = async ({ upstream, signal, onFirstByte }) => {
-				const text = upstream.body === null ? "" : await readAllText(upstream.body, signal, JSON_BODY_LIMIT);
+				// Headers arrived, so the upstream is answering. A long non-stream
+				// generation is legitimate; only the wait for headers is timed.
 				onFirstByte();
+				const text = upstream.body === null ? "" : await readAllText(upstream.body, signal, JSON_BODY_LIMIT);
 				let parsedBody: unknown;
 				try {
 					parsedBody = JSON.parse(text);

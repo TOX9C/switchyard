@@ -172,3 +172,27 @@ test("non-stream first-byte timeout retries the next account", async (t) => {
 	assert.equal(call?.attempts[0]?.errorSummary !== null, true);
 	assert.match(call?.attempts[0]?.errorSummary ?? "", /no response within/);
 });
+
+test("a non-stream body that takes longer than the timeout is not cut off", async (t) => {
+	const executor = stubExecutor("nvidia", async () => {
+		const text = JSON.stringify(chatCompletion("slow but fine"));
+		const body = new ReadableStream<Uint8Array>({
+			async start(controller) {
+				await sleep(150);
+				controller.enqueue(new TextEncoder().encode(text));
+				controller.close();
+			},
+		});
+		return { status: 200, headers: new Headers({ "content-type": "application/json" }), body };
+	});
+	const h = makeHarness(t, [executor]);
+	h.deps.firstByteTimeoutMs = 50;
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+	assert.equal(executor.calls.length, 1);
+});
