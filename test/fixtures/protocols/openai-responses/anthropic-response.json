@@ -1,0 +1,13 @@
+{
+  "id": "msg_123",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-sonnet-4-5",
+  "content": [
+    { "type": "thinking", "thinking": "Need to create the event.", "signature": "sig_123" },
+    { "type": "text", "text": "Done." },
+    { "type": "tool_use", "id": "toolu_cal", "name": "calendar_create_event", "input": { "title": "Standup" } }
+  ],
+  "stop_reason": "tool_use",
+  "usage": { "input_tokens": 20, "output_tokens": 11, "cache_read_input_tokens": 4 }
+}

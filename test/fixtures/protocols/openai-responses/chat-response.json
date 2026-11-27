@@ -1,0 +1,21 @@
+{
+  "id": "chatcmpl-123",
+  "object": "chat.completion",
+  "created": 1735689600,
+  "model": "gpt-5.1",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Done.",
+        "reasoning_content": "Need to create the event.",
+        "tool_calls": [
+          { "id": "call_cal_1", "type": "function", "function": { "name": "calendar_create_event", "arguments": "{\"title\":\"Standup\"}" } }
+        ]
+      },
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": { "prompt_tokens": 20, "completion_tokens": 11, "total_tokens": 31, "prompt_tokens_details": { "cached_tokens": 4 }, "completion_tokens_details": { "reasoning_tokens": 3 } }
+}
