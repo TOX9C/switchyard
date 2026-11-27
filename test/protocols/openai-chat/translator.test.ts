@@ -1,0 +1,293 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { chatTranslators } from "../../../src/protocols/openai-chat/index.ts";
+import type { SseEvent } from "../../../src/protocols/sse.ts";
+import type { Translator } from "../../../src/protocols/types.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const fixtures = join(here, "../../fixtures/protocols/openai-chat");
+const load = (name: string) => JSON.parse(readFileSync(join(fixtures, name), "utf8"));
+const loadText = (name: string) => readFileSync(join(fixtures, name), "utf8");
+
+function translator(to: string): Translator {
+	const t = chatTranslators.find((t) => t.from === "openai-chat" && t.to === to);
+	assert.ok(t, `translator openai-chat -> ${to} exists`);
+	return t!;
+}
+
+function sseEventsFromText(text: string): SseEvent[] {
+	const events: SseEvent[] = [];
+	for (const block of text.split(/\n\n+/)) {
+		const trimmed = block.trim();
+		if (trimmed === "") continue;
+		const dataLines: string[] = [];
+		let eventName: string | null = null;
+		for (const line of trimmed.split("\n")) {
+			if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+			else if (line.startsWith("event:")) eventName = line.slice(6).trim();
+		}
+		if (dataLines.length > 0) events.push({ event: eventName, data: dataLines.join("\n") });
+	}
+	return events;
+}
+
+const ctx = { model: "test-model", stream: true };
+const ctxNonStream = { model: "test-model", stream: false };
+
+// ---------- passthrough ----------
+
+test("openai-chat passthrough request/response", () => {
+	const t = translator("openai-chat");
+	const body = { model: "gpt-4o", messages: [{ role: "user", content: "hi" }] };
+	assert.deepEqual(t.request(body, ctx), body);
+	const resp = t.response({ id: "x", choices: [], usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } }, ctxNonStream);
+	assert.deepEqual(resp.usage, { protocol: "openai-chat", usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } });
+});
+
+test("openai-chat passthrough stream detects [DONE] and usage", () => {
+	const t = translator("openai-chat");
+	const st = t.stream(ctx);
+	const events: SseEvent[] = [
+		{ event: null, data: JSON.stringify({ id: "c1", choices: [{ index: 0, delta: { content: "hi" }, finish_reason: null }] }) },
+		{ event: null, data: JSON.stringify({ id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 7, total_tokens: 12 } }) },
+		{ event: null, data: "[DONE]" },
+	];
+	for (const e of events) st.push(e);
+	const end = st.finish();
+	assert.equal(end.terminated, true);
+	assert.deepEqual(end.usage, { protocol: "openai-chat", usage: { prompt_tokens: 5, completion_tokens: 7, total_tokens: 12 } });
+});
+
+test("openai-chat passthrough stream truncation", () => {
+	const t = translator("openai-chat");
+	const st = t.stream(ctx);
+	st.push({ event: null, data: JSON.stringify({ choices: [{ index: 0, delta: { content: "hi" } }] }) });
+	const end = st.finish();
+	assert.equal(end.terminated, false);
+	assert.equal(end.usage, null);
+});
+
+// ---------- claude request ----------
+
+test("openai-chat -> anthropic request translation", () => {
+	const t = translator("anthropic");
+	const body = load("request-basic.json");
+	const out = t.request(body, { model: "claude-sonnet-4-5-20250929", stream: true }) as Record<string, unknown>;
+	assert.equal(out["model"], "claude-sonnet-4-5-20250929");
+	assert.equal(out["stream"], true);
+	assert.equal(out["max_tokens"], 1024);
+	assert.deepEqual(out["stop_sequences"], ["\n\n"]);
+	// system + developer become system blocks
+	const system = out["system"] as Record<string, unknown>[];
+	assert.equal(system.length, 2); // system + developer messages
+	assert.equal(system[0]["text"], "You are a helpful assistant.");
+	assert.equal(system[1]["text"], "Be terse.");
+	// reasoning_effort high on non-adaptive model -> budget thinking
+	const thinking = out["thinking"] as Record<string, unknown>;
+	assert.equal(thinking["type"], "enabled");
+	assert.equal(thinking["budget_tokens"], 24576);
+	// messages: user content image -> image part; tool result -> tool_result
+	const messages = out["messages"] as Record<string, unknown>[];
+	const roles = messages.map((m) => m["role"]);
+	assert.deepEqual(roles.filter((r) => r === "user" || r === "assistant" || r === "tool").slice(0, 4), ["user", "assistant", "user"]);
+	const toolMsg = messages.find((m) => Array.isArray(m["content"]) && (m["content"] as Record<string, unknown>[])[0]?.["type"] === "tool_result");
+	assert.ok(toolMsg, "tool_result message present");
+	// assistant tool_calls -> tool_use
+	const assistantMsg = messages.find((m) => m["role"] === "assistant");
+	const aContent = assistantMsg!["content"] as Record<string, unknown>[];
+	const toolUse = aContent.find((p) => p["type"] === "tool_use");
+	assert.ok(toolUse);
+	assert.equal(toolUse!["name"], "get_weather");
+	assert.deepEqual(toolUse!["input"], { city: "Paris" });
+	// tools mapped
+	const tools = out["tools"] as Record<string, unknown>[];
+	assert.equal(tools[0]["name"], "get_weather");
+	assert.deepEqual((tools[0]["input_schema"] as Record<string, unknown>)["type"], "object");
+	// parallel_tool_calls false -> disable_parallel_tool_use
+	const tc = out["tool_choice"] as Record<string, unknown>;
+	assert.equal(tc["disable_parallel_tool_use"], true);
+});
+
+// ---------- claude response ----------
+
+test("anthropic non-stream response -> chat.completion", () => {
+	const t = translator("anthropic");
+	t.request({ model: "m", messages: [] }, ctxNonStream); // stash request for name restore
+	const resp = t.response(load("claude-messages-response.json"), ctxNonStream);
+	const body = resp.body as Record<string, unknown>;
+	assert.equal(body["object"], "chat.completion");
+	const choices = body["choices"] as Record<string, unknown>[];
+	const message = choices[0]["message"] as Record<string, unknown>;
+	assert.equal(message["role"], "assistant");
+	assert.equal(message["content"], "Hello there!");
+	assert.equal(message["reasoning_content"], "Let me think.");
+	const toolCalls = message["tool_calls"] as Record<string, unknown>[];
+	assert.equal(toolCalls.length, 1);
+	assert.equal((toolCalls[0]["function"] as Record<string, unknown>)["name"], "get_weather");
+	assert.equal(choices[0]["finish_reason"], "tool_calls");
+	const usage = body["usage"] as Record<string, unknown>;
+	assert.equal(usage["prompt_tokens"], 18); // 10 + 5 cache creation + 3 cache read
+	assert.equal(usage["completion_tokens"], 25);
+	assert.equal(usage["total_tokens"], 43);
+	assert.deepEqual(resp.usage, { protocol: "anthropic", usage: load("claude-messages-response.json")["usage"] });
+});
+
+test("anthropic stream -> chat.completion.chunk events", () => {
+	const t = translator("anthropic");
+	t.request({ model: "m", messages: [], tools: [{ type: "function", function: { name: "get_weather" } }] }, ctx);
+	const st = t.stream(ctx);
+	const events = sseEventsFromText(loadText("claude-sse-stream.txt"));
+	const emitted: Record<string, unknown>[] = [];
+	for (const e of events) {
+		for (const out of st.push(e)) {
+			emitted.push(JSON.parse(out.data));
+		}
+	}
+	const end = st.finish();
+	assert.equal(end.terminated, true);
+	// content deltas
+	const textChunk = emitted.find((c) => (c["choices"] as Record<string, unknown>[])[0]?.["delta"] && ((c["choices"] as Record<string, unknown>[])[0]["delta"] as Record<string, unknown>)["content"] === "Hello");
+	assert.ok(textChunk, "text delta emitted");
+	// tool call assembled at content_block_stop
+	const toolChunk = emitted.find((c) => {
+		const d = ((c["choices"] as Record<string, unknown>[])[0]?.["delta"] ?? {}) as Record<string, unknown>;
+		return Array.isArray(d["tool_calls"]);
+	});
+	assert.ok(toolChunk, "tool_calls chunk emitted");
+	const tc = (((toolChunk!["choices"] as Record<string, unknown>[])[0]["delta"] as Record<string, unknown>)["tool_calls"] as Record<string, unknown>[])[0];
+	assert.equal((tc["function"] as Record<string, unknown>)["name"], "get_weather");
+	assert.equal((tc["function"] as Record<string, unknown>)["arguments"], "{\"city\":\"Paris\"}");
+	// finish reason tool_calls on message_delta
+	const finishChunk = emitted.find((c) => ((c["choices"] as Record<string, unknown>[])[0]?.["finish_reason"]) === "tool_calls");
+	assert.ok(finishChunk);
+	// trailing usage chunk with empty choices
+	const usageChunk = emitted.find((c) => Array.isArray(c["choices"]) && (c["choices"] as unknown[]).length === 0);
+	assert.ok(usageChunk, "trailing usage chunk");
+	assert.ok(end.events.some((e) => e.data === "[DONE]"));
+	assert.equal(end.usage !== null && (end.usage as { protocol: string }).protocol, "anthropic");
+});
+
+test("anthropic stream truncation without message_stop", () => {
+	const t = translator("anthropic");
+	t.request({ model: "m", messages: [] }, ctx);
+	const st = t.stream(ctx);
+	st.push({ event: "message_start", data: JSON.stringify({ type: "message_start", message: { id: "m1", model: "claude-x", usage: { input_tokens: 1, output_tokens: 1 } } }) });
+	const end = st.finish();
+	assert.equal(end.terminated, false);
+	assert.equal(end.events.length, 0);
+});
+
+// ---------- gemini request ----------
+
+test("openai-chat -> gemini request translation", () => {
+	const t = translator("gemini");
+	const body = load("request-basic.json");
+	const out = t.request(body, { model: "gemini-2.5-flash", stream: true }) as Record<string, unknown>;
+	assert.equal(out["model"], "gemini-2.5-flash");
+	const contents = out["contents"] as Record<string, unknown>[];
+	assert.ok(contents.length >= 2);
+	// first content: user with text + inlineData image
+	const first = contents[0];
+	assert.equal(first["role"], "user");
+	const parts = first["parts"] as Record<string, unknown>[];
+	const inline = parts.find((p) => p["inlineData"] !== undefined);
+	assert.ok(inline, "inlineData part present");
+	assert.equal((inline!["inlineData"] as Record<string, unknown>)["mime_type"], "image/png");
+	// system instruction from leading system messages
+	const sys = out["systemInstruction"] as Record<string, unknown> | undefined;
+	// system+developer were first messages before user -> systemInstruction
+	assert.ok(sys, "systemInstruction present");
+	// assistant tool_calls -> model content functionCall; tool result -> functionResponse user content
+	const modelContent = contents.find((c) => c["role"] === "model");
+	assert.ok(modelContent, "model content present");
+	const fc = (modelContent!["parts"] as Record<string, unknown>[]).find((p) => p["functionCall"] !== undefined);
+	assert.ok(fc, "functionCall part");
+	assert.equal(((fc!["functionCall"] as Record<string, unknown>)["name"]), "get_weather");
+	const fr = contents.flatMap((c) => (c["parts"] as Record<string, unknown>[])).find((p) => p["functionResponse"] !== undefined);
+	assert.ok(fr, "functionResponse part");
+	// tool declarations + toolConfig
+	const tools = out["tools"] as Record<string, unknown>[];
+	const fnTool = tools.find((t) => t["functionDeclarations"] !== undefined);
+	assert.ok(fnTool);
+	const decl = (fnTool!["functionDeclarations"] as Record<string, unknown>[])[0];
+	assert.equal(decl["name"], "get_weather");
+	assert.ok(decl["parametersJsonSchema"], "parameters renamed to parametersJsonSchema");
+	const fcc = ((out["toolConfig"] as Record<string, unknown>)["functionCallingConfig"] ?? {}) as Record<string, unknown>;
+	// parallel_tool_calls false -> NONE
+	assert.equal(fcc["mode"], "NONE");
+	// safety settings attached
+	assert.ok(Array.isArray(out["safetySettings"]));
+});
+
+// ---------- gemini response ----------
+
+test("gemini non-stream response -> chat.completion", () => {
+	const t = translator("gemini");
+	t.request({ model: "m", messages: [] }, ctxNonStream);
+	const resp = t.response(load("gemini-response.json"), ctxNonStream);
+	const body = resp.body as Record<string, unknown>;
+	assert.equal(body["object"], "chat.completion");
+	assert.equal(body["model"], "gemini-2.5-flash");
+	const choices = body["choices"] as Record<string, unknown>[];
+	const message = choices[0]["message"] as Record<string, unknown>;
+	assert.equal(message["content"], "Hello ");
+	const toolCalls = message["tool_calls"] as Record<string, unknown>[];
+	assert.equal(toolCalls.length, 1);
+	assert.equal((toolCalls[0]["function"] as Record<string, unknown>)["name"], "get_weather");
+	assert.equal(choices[0]["finish_reason"], "tool_calls");
+	const usage = body["usage"] as Record<string, unknown>;
+	assert.equal(usage["prompt_tokens"], 10);
+	assert.equal(usage["completion_tokens"], 25); // 20 + 5 thoughts
+	assert.equal(usage["total_tokens"], 35);
+	assert.deepEqual((usage["completion_tokens_details"] as Record<string, unknown>)["reasoning_tokens"], 5);
+	assert.deepEqual(resp.usage, { protocol: "gemini", usage: load("gemini-response.json")["usageMetadata"] });
+});
+
+test("gemini stream -> chat.completion.chunk with partialArgs tool call", () => {
+	const t = translator("gemini");
+	t.request({ model: "m", messages: [] }, ctx);
+	const st = t.stream(ctx);
+	const events = sseEventsFromText(loadText("gemini-sse-stream.txt"));
+	const emitted: Record<string, unknown>[] = [];
+	for (const e of events) {
+		for (const out of st.push(e)) {
+			emitted.push(JSON.parse(out.data));
+		}
+	}
+	const end = st.finish();
+	assert.equal(end.terminated, true);
+	// text deltas
+	const contents = emitted.map((c) => (((c["choices"] as Record<string, unknown>[])[0]?.["delta"] ?? {}) as Record<string, unknown>)["content"]).filter(Boolean);
+	assert.deepEqual(contents, ["Hel", "lo"]);
+	// tool call chunks carry partial arguments
+	const toolChunks = emitted.filter((c) => {
+		const d = ((c["choices"] as Record<string, unknown>[])[0]?.["delta"] ?? {}) as Record<string, unknown>;
+		return Array.isArray(d["tool_calls"]) && (d["tool_calls"] as unknown[]).length > 0;
+	});
+	assert.ok(toolChunks.length >= 1, "tool call deltas emitted");
+	const firstTool = ((toolChunks[0]["choices"] as Record<string, unknown>[])[0]["delta"] as Record<string, unknown>)["tool_calls"] as Record<string, unknown>[];
+	assert.equal((firstTool[0]["function"] as Record<string, unknown>)["name"], "get_weather");
+	// terminal chunk with finish_reason stop and usage
+	const terminal = emitted.find((c) => {
+		const ch = (c["choices"] as Record<string, unknown>[])[0];
+		return ch !== undefined && ch["finish_reason"] !== null && ch["finish_reason"] !== undefined;
+	});
+	assert.ok(terminal, "terminal finish chunk");
+	assert.equal(((terminal!["choices"] as Record<string, unknown>[])[0])["finish_reason"], "tool_calls");
+	assert.ok(terminal!["usage"], "usage on terminal chunk");
+	assert.ok(end.events.some((e) => e.data === "[DONE]"));
+	assert.equal((end.usage as { protocol: string }).protocol, "gemini");
+});
+
+test("gemini stream truncation: finishReason without usage stays unterminated", () => {
+	const t = translator("gemini");
+	t.request({ model: "m", messages: [] }, ctx);
+	const st = t.stream(ctx);
+	// candidate with finishReason but no usageMetadata -> not terminal
+	st.push({ event: null, data: JSON.stringify({ candidates: [{ index: 0, finishReason: "STOP" }] }) });
+	const end = st.finish();
+	assert.equal(end.terminated, false);
+});

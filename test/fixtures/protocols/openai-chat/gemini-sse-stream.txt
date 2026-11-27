@@ -1,0 +1,10 @@
+data: {"modelVersion":"gemini-2.5-flash","responseId":"resp_1","createTime":"2025-01-01T00:00:00Z","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Hel"}]}}]}
+
+data: {"modelVersion":"gemini-2.5-flash","responseId":"resp_1","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"lo"}]}}]}
+
+data: {"modelVersion":"gemini-2.5-flash","responseId":"resp_1","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"get_weather","partialArgs":[{"jsonPath":"$.city","stringValue":"Par","willContinue":true}]},"willContinue":true}]}}]}
+
+data: {"modelVersion":"gemini-2.5-flash","responseId":"resp_1","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"get_weather","partialArgs":[{"jsonPath":"$.city","stringValue":"is"},{"jsonPath":"$","willContinue":false}]}}]}}]}
+
+data: {"modelVersion":"gemini-2.5-flash","responseId":"resp_1","candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":20,"totalTokenCount":30}}
+

@@ -1,0 +1,25 @@
+{
+	"modelVersion": "gemini-2.5-flash",
+	"responseId": "resp_1",
+	"createTime": "2025-01-01T00:00:00Z",
+	"candidates": [
+		{
+			"index": 0,
+			"content": {
+				"role": "model",
+				"parts": [
+					{ "text": "Hello " },
+					{ "functionCall": { "name": "get_weather", "args": { "city": "Paris" } }, "thoughtSignature": "c2ln" }
+				]
+			},
+			"finishReason": "STOP"
+		}
+	],
+	"usageMetadata": {
+		"promptTokenCount": 10,
+		"candidatesTokenCount": 20,
+		"thoughtsTokenCount": 5,
+		"cachedContentTokenCount": 2,
+		"totalTokenCount": 35
+	}
+}
