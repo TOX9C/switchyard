@@ -71,6 +71,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // Old sealed payloads: api-key credentials store the raw key; oauth
 // credentials store JSON {accessToken, refreshToken, expiresAt, projectId}.
 // Anything else string-shaped in the payload (e.g. email) is kept in meta.
+// Executors read snake_case meta keys (src/providers/antigravity.ts).
+const META_KEYS: Readonly<Record<string, string>> = { projectId: "project_id", baseUrl: "base_url" };
+
 function toCredential(plain: string, credentialRef: string): Credential {
 	let parsed: unknown;
 	try {
@@ -87,7 +90,7 @@ function toCredential(plain: string, credentialRef: string): Credential {
 	const meta: Record<string, string> = {};
 	for (const [k, v] of Object.entries(parsed)) {
 		if (k !== "accessToken" && k !== "refreshToken" && k !== "expiresAt" && typeof v === "string" && v !== "") {
-			meta[k] = v;
+			meta[META_KEYS[k] ?? k] = v;
 		}
 	}
 	const refresh = typeof parsed.refreshToken === "string" && parsed.refreshToken !== "" ? parsed.refreshToken : null;

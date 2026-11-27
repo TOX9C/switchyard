@@ -324,7 +324,7 @@ export function createAntigravityExecutor(deps: AntigravityExecutorDeps = {}): E
 	};
 
 	return {
-		provider: providerId("agy"),
+		provider: providerId("antigravity"),
 		protocolFor: () => "gemini",
 		execute,
 		listModels,

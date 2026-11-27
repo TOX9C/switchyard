@@ -22,7 +22,7 @@ function ctx(credential: Credential = CREDENTIAL): ExecuteContext {
 	return {
 		account: {
 			id: accountId("acc-1"),
-			provider: providerId("agy"),
+			provider: providerId("antigravity"),
 			label: "agy",
 			priority: 0,
 			enabled: true,

@@ -166,7 +166,7 @@ test("imports providers, accounts and credentials from the old database", () => 
 			accessToken: "agy-access",
 			refreshToken: "agy-refresh",
 			expiresAt: 1_800_000_000_000,
-			meta: { projectId: "proj-123", email: "user@example.com" },
+			meta: { project_id: "proj-123", email: "user@example.com" },
 		});
 
 		const keyB = listAccountsByProvider(db, "nvidia").find((a) => a.id === "nvidia--main--key-b");
