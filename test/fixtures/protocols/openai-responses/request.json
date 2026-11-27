@@ -1,0 +1,26 @@
+{
+  "model": "gpt-5.1-codex",
+  "instructions": "You are Codex.",
+  "input": [
+    { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "create a calendar event" }] },
+    { "type": "reasoning", "summary": [{ "type": "summary_text", "text": "Need to call the calendar tool." }] },
+    { "type": "function_call", "call_id": "call_cal_1", "name": "calendar_create_event", "arguments": "{\"title\":\"Standup\"}" },
+    { "type": "function_call_output", "call_id": "call_cal_1", "output": "created" }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "name": "calendar_create_event",
+      "description": "Create a calendar event.",
+      "strict": false,
+      "parameters": { "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"] }
+    }
+  ],
+  "tool_choice": "auto",
+  "parallel_tool_calls": true,
+  "reasoning": { "effort": "medium", "summary": "auto" },
+  "max_output_tokens": 1024,
+  "temperature": 0.2,
+  "top_p": 0.9,
+  "stream": true
+}

@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Need to create the event.","thought":true,"thoughtSignature":"sig_123"},{"text":"Done."}]},"finishReason":null}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"thoughtsTokenCount":3,"totalTokenCount":31,"cachedContentTokenCount":4}}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"calendar_create_event","args":{"title":"Standup"},"id":"call_cal_1"}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":8,"thoughtsTokenCount":3,"totalTokenCount":31,"cachedContentTokenCount":4},"modelVersion":"gemini-2.5-pro","responseId":"resp_gemini_123"}
+

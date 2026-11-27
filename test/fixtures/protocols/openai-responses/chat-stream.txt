@@ -1,0 +1,14 @@
+data: {"id":"chatcmpl-123","object":"chat.completion.chunk","created":1735689600,"model":"gpt-5.1","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Need "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-123","object":"chat.completion.chunk","created":1735689600,"model":"gpt-5.1","choices":[{"index":0,"delta":{"reasoning_content":"to create the event."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-123","object":"chat.completion.chunk","created":1735689600,"model":"gpt-5.1","choices":[{"index":0,"delta":{"content":"Done."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-123","object":"chat.completion.chunk","created":1735689600,"model":"gpt-5.1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_cal_1","type":"function","function":{"name":"calendar_create_event","arguments":"{\"title\":"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-123","object":"chat.completion.chunk","created":1735689600,"model":"gpt-5.1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Standup\"}"}}]},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-123","object":"chat.completion.chunk","created":1735689600,"model":"gpt-5.1","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":11,"total_tokens":31,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":3}}}
+
+data: [DONE]
+
