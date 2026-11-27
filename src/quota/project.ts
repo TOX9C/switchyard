@@ -214,3 +214,42 @@ export function projectPools(db: DatabaseSync, now: number = Date.now(), burnMs:
 	}
 	return projections.sort((a, b) => a.providerId.localeCompare(b.providerId) || a.pool.localeCompare(b.pool));
 }
+
+export type PoolSharePoint = { at: number; share: number };
+
+// Recorded pool share-left over time for the dashboard chart: per step, each
+// account contributes its effective used fraction (worst window, carried
+// forward) and the pool share is the mean of (1 - used) across accounts that
+// have any sample at or before the step. `share` is 0..1 of whole-pool
+// capacity — never a sum of per-account percentages.
+export function poolShareSeries(
+	db: DatabaseSync,
+	providerId: string,
+	pool: string,
+	fromAt: number,
+	stepMs: number,
+	now: number = Date.now(),
+): PoolSharePoint[] {
+	const samples = quotaSamplesForPool(db, providerId, pool, fromAt);
+	const seriesByAccount = effectiveSeries(samples);
+	const accountIds = [...seriesByAccount.keys()].sort();
+	if (accountIds.length === 0 || stepMs <= 0) return [];
+	const cursors = new Map<string, number>();
+	const points: PoolSharePoint[] = [];
+	for (let at = Math.floor(fromAt / stepMs) * stepMs; at <= now; at += stepMs) {
+		let sum = 0;
+		let count = 0;
+		for (const accountId of accountIds) {
+			const series = seriesByAccount.get(accountId)!;
+			let idx = cursors.get(accountId) ?? 0;
+			while (idx < series.length && series[idx]!.at <= at) idx++;
+			cursors.set(accountId, idx);
+			const point = idx === 0 ? undefined : series[idx - 1];
+			if (point === undefined) continue;
+			sum += 1 - Math.min(1, Math.max(0, point.used));
+			count += 1;
+		}
+		if (count > 0) points.push({ at, share: sum / count });
+	}
+	return points;
+}

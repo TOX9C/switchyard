@@ -9,14 +9,19 @@
 	"scripts": {
 		"start": "node src/main.ts",
 		"test": "node --test \"test/**/*.test.ts\"",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsc --noEmit && tsc --noEmit -p ui/tsconfig.json",
+		"build:ui": "node scripts/build-ui.ts"
 	},
 	"dependencies": {
 		"fastify": "5.12.8",
+		"preact": "10.29.8",
 		"undici": "7.30.2"
 	},
 	"devDependencies": {
+		"@fontsource-variable/geist": "5.3.0",
+		"@fontsource-variable/geist-mono": "5.3.0",
 		"@types/node": "24.19.2",
+		"esbuild": "0.28.2",
 		"typescript": "5.9.3"
 	}
 }

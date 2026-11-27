@@ -4,7 +4,7 @@ import { getAccount } from "../storage/accounts.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import type { UpstreamFetch } from "../net/proxy.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
-import { projectPools, type PoolProjection } from "../quota/project.ts";
+import { poolShareSeries, projectPools, type PoolProjection } from "../quota/project.ts";
 import { createQuotaSampler, type QuotaSamplerDeps, type QuotaTickResult } from "../quota/sampler.ts";
 import { latestQuotaSamples, type QuotaSample } from "../quota/store.ts";
 
@@ -92,6 +92,21 @@ export function quotaApi(deps: QuotaApiDeps): (app: FastifyInstance) => Promise<
 	};
 	return async (app: FastifyInstance) => {
 		app.get("/api/quota", async () => snapshot(deps));
+		app.get("/api/quota/series", async (request) => {
+			const q = request.query as Record<string, unknown>;
+			const providerId = typeof q.providerId === "string" ? q.providerId : "";
+			const pool = typeof q.pool === "string" ? q.pool : "";
+			if (providerId === "" || pool === "") {
+				return { error: { code: "BAD_REQUEST", message: "providerId and pool are required" } };
+			}
+			const hours = Number(q.hours);
+			const span = Number.isFinite(hours) ? Math.min(Math.max(hours, 1), 24 * 30) : 24 * 14;
+			const now = (deps.now ?? (() => Date.now()))();
+			const fromAt = now - span * 3_600_000;
+			// ~200 points max per pool card.
+			const stepMs = Math.max(60_000, Math.ceil((span * 3_600_000) / 200));
+			return { points: poolShareSeries(deps.db, providerId, pool, fromAt, stepMs, now), stepMs };
+		});
 		app.post("/api/quota/refresh", async () => {
 			const result = await getSampler().tick();
 			return { ...snapshot(deps), ok: result.errors.length === 0, windows: result.windows, errors: result.errors, accountsSampled: result.accounts };

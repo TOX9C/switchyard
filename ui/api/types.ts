@@ -1,0 +1,229 @@
+// Wire types mirroring src/domain, src/logs/query.ts, src/usage/query.ts,
+// src/http/api-quota.ts and the /api/providers|accounts|settings|overview
+// contracts. Brand types (ProviderId, AccountId, ...) arrive as plain strings.
+
+export type CallState = "pending" | "streaming" | "done" | "failed" | "cancelled";
+export type FailureCode =
+	| "upstream_http"
+	| "stream_truncated"
+	| "network"
+	| "no_account"
+	| "all_blocked"
+	| "bad_request"
+	| "unknown_model"
+	| "internal";
+export type StickyTag = "new" | "kept" | "rebound";
+export type TokenQuality = "complete" | "inconsistent" | "unclassified";
+
+export type TokenBreakdown = {
+	quality: TokenQuality;
+	total: number;
+	input: { total: number; uncached: number; cacheRead: number; cacheWrite: number };
+	output: { total: number; nonReasoning: number; reasoning: number };
+	unclassified: number;
+};
+
+export type Attempt = {
+	accountId: string;
+	accountLabel: string;
+	startedAt: number;
+	endedAt: number | null;
+	status: number | null;
+	failure: FailureCode | null;
+	errorSummary: string | null;
+	benched: { scope: "account" | "model"; until: number; reason: string } | null;
+};
+
+export type Call = {
+	id: string;
+	state: CallState;
+	startedAt: number;
+	firstByteAt: number | null;
+	endedAt: number | null;
+	client: string;
+	clientProtocol: string;
+	stream: boolean;
+	provider: string;
+	model: string;
+	sessionId: string | null;
+	accountId: string | null;
+	accountLabel: string | null;
+	sticky: StickyTag | null;
+	status: number | null;
+	failure: FailureCode | null;
+	errorSummary: string | null;
+	tokens: TokenBreakdown | null;
+	attempts: readonly Attempt[];
+};
+
+export type CallArtifact = {
+	clientRequest: unknown;
+	attempts: ReadonlyArray<{ upstreamRequest: unknown; upstreamResponse: unknown }>;
+	clientResponse: unknown;
+};
+
+export type CallListItem = Omit<Call, "attempts"> & {
+	attemptCount: number;
+	durationMs: number;
+	ttftMs: number | null;
+	tps: number | null;
+	artifactBytes: number | null;
+};
+
+export type CallFacets = {
+	providers: string[];
+	models: string[];
+	accounts: { id: string; label: string }[];
+	clients: string[];
+};
+
+export type CallNeighbor = {
+	id: string;
+	startedAt: number;
+	state: CallState;
+	provider: string;
+	model: string;
+};
+
+export type CallDetail = {
+	call: Call;
+	artifact: CallArtifact | null;
+	artifactState: "none" | "ready" | "missing" | "corrupt";
+	artifactBytes: number | null;
+	artifactSha256: string | null;
+	prev: CallNeighbor | null;
+	next: CallNeighbor | null;
+};
+
+export type CallRecorderEvent = { type: "upsert"; call: Call } | { type: "delete"; ids: string[] };
+
+export type UsageRange = "today" | "month" | "all";
+
+export type UsageAggregate = {
+	requests: number;
+	failures: number;
+	input: { total: number; uncached: number; cacheRead: number; cacheWrite: number };
+	output: { total: number; nonReasoning: number; reasoning: number };
+	unclassified: number;
+	inconsistentRequests: number;
+	unknownUsageRequests: number;
+	tokensPerSecond: number | null;
+	meanTtftMs: number | null;
+	meanLatencyMs: number | null;
+};
+
+export type UsageGroup = UsageAggregate & { key: string };
+
+export type UsageReport = {
+	range: UsageRange;
+	fromDay: string | null;
+	toDay: string | null;
+	totals: UsageAggregate;
+	byProvider: UsageGroup[];
+	byModel: UsageGroup[];
+	byAccount: UsageGroup[];
+};
+
+export type QuotaWindowView = {
+	pool: string;
+	model: string | null;
+	usedFraction: number | null;
+	remaining: number | null;
+	limit: number | null;
+	resetAt: number | null;
+	at: number;
+};
+
+export type QuotaAccountView = {
+	accountId: string;
+	providerId: string;
+	label: string | null;
+	latestAt: number;
+	windows: QuotaWindowView[];
+};
+
+export type PoolAccountProjection = {
+	accountId: string;
+	usedFraction: number | null;
+	burnPerHour: number | null;
+	resetAt: number | null;
+};
+
+export type PoolProjection = {
+	providerId: string;
+	pool: string;
+	accountCount: number;
+	usedFraction: number;
+	remainingFraction: number;
+	burnPerHour: number | null;
+	emptyAt: number | null;
+	nextResetAt: number | null;
+	accounts: PoolAccountProjection[];
+};
+
+export type QuotaSnapshot = {
+	now: number;
+	accounts: QuotaAccountView[];
+	pools: PoolProjection[];
+};
+
+export type QuotaRefreshResult = QuotaSnapshot & {
+	ok: boolean;
+	windows: number;
+	errors: { accountId: string; error: string }[];
+	accountsSampled: number;
+};
+
+// ---- Management APIs (parallel worker; shapes per the rebuild brief) ----
+
+export type ProviderView = {
+	id: string;
+	label: string;
+	enabled: boolean;
+	aliases: string[];
+	baseUrl: string | null;
+	defaultProtocol: string | null;
+	strategy: string;
+	accounts: { enabled: number; benched: number; broken: number };
+};
+
+export type ModelBench = {
+	model: string;
+	reason: string;
+	until: number;
+	lastStatus: number | null;
+	lastSummary: string | null;
+};
+
+export type AccountBench = { reason: string; until: number } | null;
+
+export type AccountView = {
+	id: string;
+	providerId: string;
+	label: string;
+	priority: number;
+	enabled: boolean;
+	keyHint?: string | null;
+	email?: string | null;
+	tokenExpiresAt: number | null;
+	accountBench: AccountBench;
+	modelBenches: ModelBench[];
+	lastUsedAt: number | null;
+};
+
+export type ProvidersResponse = { providers: ProviderView[] };
+export type AccountsResponse = { accounts: AccountView[] };
+export type SettingsResponse = Record<string, unknown>;
+
+export type OverviewProblem = Record<string, unknown>;
+
+export type OverviewResponse = {
+	brokenAccounts: OverviewProblem[];
+	benchedAccounts: OverviewProblem[];
+	failedLastHour: { count: number; latest: OverviewProblem[] };
+	exhaustedPools: OverviewProblem[];
+	today: { requests: number; tokens: unknown };
+};
+
+export type OAuthStartResponse = { authUrl?: string; url?: string; state?: string };
+export type OAuthCompleteResponse = { ok?: boolean; accountId?: string };

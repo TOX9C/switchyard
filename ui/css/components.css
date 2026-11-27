@@ -1,0 +1,342 @@
+/* ---------- components ---------- */
+
+.card {
+	border: 1px solid var(--line);
+	border-radius: var(--radius-card);
+	background:
+		linear-gradient(180deg, rgba(255, 255, 255, 0.028), rgba(255, 255, 255, 0.006)),
+		var(--card);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+	padding: 18px;
+	min-width: 0;
+}
+
+.card-h {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 14px;
+}
+
+.card-h h3 {
+	margin: 0;
+	font-size: 14px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+.card-sub {
+	margin: 2px 0 0;
+	font-size: 12px;
+	color: var(--faint);
+}
+
+.btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--radius-control);
+	background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015)), var(--card-2);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+	padding: 7px 13px;
+	font-size: 13px;
+	font-weight: 500;
+	cursor: pointer;
+	transition: background 120ms var(--ease), border-color 120ms var(--ease), opacity 120ms var(--ease);
+	white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+	background: linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.03)), var(--raised);
+}
+
+.btn:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.btn-sm {
+	padding: 4px 9px;
+	font-size: 12px;
+	border-radius: 8px;
+}
+
+.btn-primary {
+	background: linear-gradient(180deg, #ffffff, #d4d4d8);
+	color: #0a0a0b;
+	border-color: rgba(255, 255, 255, 0.35);
+	box-shadow: 0 0 18px rgba(255, 255, 255, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.btn-primary:hover:not(:disabled) {
+	background: linear-gradient(180deg, #ffffff, #e4e4e7);
+}
+
+.btn-danger {
+	color: var(--bad);
+}
+
+.btn-ghost {
+	background: transparent;
+	border-color: var(--line);
+	box-shadow: none;
+}
+
+.icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	border: 1px solid transparent;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--muted);
+	cursor: pointer;
+	transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.icon-btn:hover:not(:disabled) {
+	background: var(--card-2);
+	color: var(--fg);
+}
+
+.icon-btn.on {
+	color: var(--fg);
+	background: var(--raised);
+}
+
+.seg {
+	display: inline-flex;
+	gap: 3px;
+	padding: 3px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--card);
+}
+
+.seg-item {
+	border: 0;
+	background: transparent;
+	color: var(--muted);
+	font-size: 12.5px;
+	font-weight: 500;
+	padding: 4px 12px;
+	border-radius: 999px;
+	cursor: pointer;
+	transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.seg-item.on {
+	background: var(--raised);
+	color: var(--fg);
+}
+
+.tabs {
+	display: flex;
+	gap: 4px;
+}
+
+.tab {
+	border: 0;
+	background: transparent;
+	color: var(--muted);
+	font-size: 15px;
+	font-weight: 500;
+	padding: 6px 14px;
+	border-radius: 999px;
+	cursor: pointer;
+	transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.tab:hover {
+	color: var(--fg-2);
+}
+
+.tab.on {
+	background: var(--raised);
+	color: var(--fg);
+}
+
+.chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 24px;
+	padding: 0 10px;
+	border-radius: 999px;
+	font-size: 11.5px;
+	font-weight: 500;
+	border: 1px solid var(--line);
+	color: var(--muted);
+	background: var(--card-2);
+	white-space: nowrap;
+}
+
+.chip-ok {
+	color: var(--ok);
+	border-color: rgba(74, 222, 128, 0.25);
+	background: rgba(74, 222, 128, 0.1);
+}
+
+.chip-low {
+	color: var(--low);
+	border-color: rgba(251, 191, 36, 0.25);
+	background: rgba(251, 191, 36, 0.1);
+}
+
+.chip-bad {
+	color: var(--bad);
+	border-color: rgba(248, 113, 113, 0.25);
+	background: rgba(248, 113, 113, 0.1);
+}
+
+.chip-live {
+	color: var(--fg-2);
+}
+
+.live-dot {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	flex: 0 0 auto;
+}
+
+.live-dot.live {
+	background: var(--accent);
+	box-shadow: 0 0 8px rgba(251, 191, 36, 0.7);
+	animation: pulse 1.6s var(--ease) infinite;
+}
+
+.live-dot.ok {
+	background: var(--ok);
+}
+
+.live-dot.bad {
+	background: var(--bad);
+}
+
+.live-dot.dim {
+	background: var(--faint);
+}
+
+@keyframes pulse {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.35;
+	}
+}
+
+.pmark {
+	display: inline-block;
+	border-radius: 3px;
+	flex: 0 0 auto;
+}
+
+.toggle {
+	position: relative;
+	width: 34px;
+	height: 20px;
+	border: 1px solid var(--line-2);
+	border-radius: 999px;
+	background: var(--card-2);
+	cursor: pointer;
+	padding: 0;
+	transition: background 120ms var(--ease), border-color 120ms var(--ease);
+	flex: 0 0 auto;
+}
+
+.toggle.on {
+	background: var(--raised);
+	border-color: var(--line-2);
+}
+
+.toggle-knob {
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: var(--muted);
+	transition: transform 140ms var(--ease), background 120ms var(--ease);
+}
+
+.toggle.on .toggle-knob {
+	transform: translateX(14px);
+	background: var(--fg);
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+}
+
+.field-label {
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--muted);
+}
+
+.field input,
+.field select,
+.field textarea,
+.input,
+.select {
+	background: var(--card-2);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-control);
+	padding: 8px 11px;
+	font-size: 13px;
+	outline: none;
+	transition: border-color 120ms var(--ease);
+	width: 100%;
+}
+
+.field input:focus,
+.field select:focus,
+.field textarea:focus,
+.input:focus,
+.select:focus {
+	border-color: var(--line-2);
+}
+
+.field-hint {
+	font-size: 11.5px;
+	color: var(--faint);
+}
+
+.field-error {
+	font-size: 11.5px;
+	color: var(--bad);
+}
+
+.empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+	padding: 48px 20px;
+	color: var(--faint);
+	text-align: center;
+}
+
+.empty-title {
+	margin: 0;
+	font-size: 14px;
+	font-weight: 500;
+	color: var(--muted);
+}
+
+.empty-sub {
+	margin: 0;
+	font-size: 12.5px;
+}
+

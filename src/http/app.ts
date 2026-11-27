@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import type { UpstreamFetch } from "../net/proxy.ts";
 import { createPipeline } from "../pipeline/index.ts";
 import type { Pipeline, PipelineDeps } from "../pipeline/index.ts";
+import { fileURLToPath } from "node:url";
 import { usageRoutes } from "./api-usage.ts";
 import { logRoutes } from "./api-logs.ts";
 import { quotaApi } from "./api-quota.ts";
@@ -12,6 +13,7 @@ import { accountRoutes } from "./api-accounts.ts";
 import { settingsRoutes } from "./api-settings.ts";
 import { oauthRoutes } from "./api-oauth.ts";
 import { overviewRoutes } from "./api-overview.ts";
+import { staticPlugin } from "./static.ts";
 import { v1Routes } from "./v1.ts";
 import { buildServer } from "./server.ts";
 
@@ -22,6 +24,8 @@ export type AppDeps = PipelineDeps & {
 	upstreamFetch?: UpstreamFetch;
 	// Injectable pipeline for tests; defaults to createPipeline(deps).
 	pipeline?: Pipeline;
+	// Dashboard bundle directory; defaults to <repo>/ui/dist.
+	uiDir?: string;
 };
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
@@ -54,5 +58,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 		}),
 	);
 	await app.register(overviewRoutes({ db: deps.db, ...(now === undefined ? {} : { now }) }));
+	await app.register(
+		staticPlugin(deps.uiDir ?? fileURLToPath(new URL("../../ui/dist/", import.meta.url))),
+	);
 	return app;
 }
