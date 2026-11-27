@@ -34,7 +34,7 @@ if [ ! -f "$DATA_DIR/switchyard.db" ] && [ -f "$DATA_DIR/direct.sqlite" ]; then
 	OLD_SECRET_KEY="$(od -An -v -tx1 "$OLD_KEY_FILE" | tr -d ' \n')"
 	export OLD_SECRET_KEY
 	echo "[entrypoint] importing old Switchyard database $DATA_DIR/direct.sqlite"
-	node /app/scripts/import-switchyard/main.ts --from "$DATA_DIR/direct.sqlite" --to "$DATA_DIR"
+	node /app/scripts/import-switchyard/main.ts --from "$DATA_DIR/direct.sqlite" --logs "$DATA_DIR/logs.sqlite" --to "$DATA_DIR"
 fi
 
 exec node /app/src/main.ts
