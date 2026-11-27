@@ -182,3 +182,23 @@ test("importUsage is idempotent", () => {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("an old row with more cached than input tokens is imported as inconsistent, keeping its total", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "import-usage-bad-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const oldPath = join(dir, "old.sqlite");
+	const old = new DatabaseSync(oldPath);
+	old.exec(OLD_SCHEMA_SQL);
+	old.exec(`INSERT INTO daily_usage(day, provider_id, connection_id, provider_label, connection_label,
+		model, client_protocol, requests, input_tokens, output_tokens, cached_input_tokens, reasoning_tokens,
+		unknown_token_requests, latency_ms_sum, latency_count, ttft_ms_sum, ttft_count, gen_ms_sum, gen_output_tokens)
+		VALUES('2026-01-11', 'antigravity', 'c', 'A', 'C', 'm', 'openai-chat', 3, 100, 20, 900, 0, 0, 0, 0, 0, 0, 0, 0)`);
+	const db = openDb(":memory:");
+	importUsage(old, db);
+	const row = db.prepare("SELECT * FROM daily_usage WHERE model = 'm'").get() as Record<string, number>;
+	assert.equal(row.input_uncached + row.cache_read + row.output_non_reasoning + row.reasoning, 0);
+	assert.equal(row.unclassified, 120);
+	assert.equal(row.inconsistent_requests, 3);
+	old.close();
+	db.close();
+});

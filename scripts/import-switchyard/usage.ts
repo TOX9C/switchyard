@@ -15,7 +15,7 @@
 //
 // Token mapping: old rows have input_tokens, cached_input_tokens,
 // output_tokens, reasoning_tokens and no cache-write split, so
-// cached -> cache_read, input - cached -> input_uncached (clamped at 0),
+// cached -> cache_read, input - cached -> input_uncached (impossible rows go to unclassified),
 // output - reasoning -> output_non_reasoning, cache_write = 0.
 import type { DatabaseSync } from "node:sqlite";
 
@@ -81,12 +81,27 @@ export function importedConnectionId(providerId: string, connectionId: string): 
 
 const num = (value: unknown): number => (typeof value === "number" ? value : 0);
 
-function splitTokens(input: number, cached: number, output: number, reasoning: number) {
+// A row whose cached count exceeds its input, or reasoning exceeds output,
+// cannot be split honestly. Like CLIProxyAPI's inconsistent breakdown, keep
+// its total as unclassified and count its requests as inconsistent.
+function splitTokens(input: number, cached: number, output: number, reasoning: number, requests: number) {
+	if (cached > input || reasoning > output || input < 0 || output < 0) {
+		return {
+			inputUncached: 0,
+			cacheRead: 0,
+			outputNonReasoning: 0,
+			reasoning: 0,
+			unclassified: Math.max(0, input) + Math.max(0, output),
+			inconsistentRequests: requests,
+		};
+	}
 	return {
-		inputUncached: Math.max(0, input - cached),
+		inputUncached: input - Math.max(0, cached),
 		cacheRead: Math.max(0, cached),
-		outputNonReasoning: Math.max(0, output - reasoning),
+		outputNonReasoning: output - Math.max(0, reasoning),
 		reasoning: Math.max(0, reasoning),
+		unclassified: 0,
+		inconsistentRequests: 0,
 	};
 }
 
@@ -97,7 +112,7 @@ const DAILY_UPSERT = `
 		inconsistent_requests, unknown_usage_requests,
 		latency_ms_sum, latency_count, ttft_ms_sum, ttft_count,
 		gen_ms_sum, gen_output_tokens)
-	VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)
+	VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(day, provider_id, account_id, model, client_protocol) DO UPDATE SET
 		requests = excluded.requests,
 		failures = excluded.failures,
@@ -105,6 +120,8 @@ const DAILY_UPSERT = `
 		cache_read = excluded.cache_read,
 		output_non_reasoning = excluded.output_non_reasoning,
 		reasoning = excluded.reasoning,
+		unclassified = excluded.unclassified,
+		inconsistent_requests = excluded.inconsistent_requests,
 		unknown_usage_requests = excluded.unknown_usage_requests,
 		latency_ms_sum = excluded.latency_ms_sum,
 		latency_count = excluded.latency_count,
@@ -138,7 +155,7 @@ export function importUsage(oldDb: DatabaseSync, newDb: DatabaseSync): UsageImpo
 			)
 			.all() as unknown as OldDailyUsageRow[];
 		for (const row of dailyRows) {
-			const tokens = splitTokens(num(row.input_tokens), num(row.cached_input_tokens), num(row.output_tokens), num(row.reasoning_tokens));
+			const tokens = splitTokens(num(row.input_tokens), num(row.cached_input_tokens), num(row.output_tokens), num(row.reasoning_tokens), num(row.requests));
 			dailyStmt.run(
 				row.day,
 				row.provider_id,
@@ -151,6 +168,8 @@ export function importUsage(oldDb: DatabaseSync, newDb: DatabaseSync): UsageImpo
 				tokens.cacheRead,
 				tokens.outputNonReasoning,
 				tokens.reasoning,
+				tokens.unclassified,
+				tokens.inconsistentRequests,
 				num(row.unknown_token_requests),
 				num(row.latency_ms_sum),
 				num(row.latency_count),
@@ -186,6 +205,8 @@ export function importUsage(oldDb: DatabaseSync, newDb: DatabaseSync): UsageImpo
 				num(row.input_tokens),
 				0,
 				num(row.output_tokens),
+				0,
+				0,
 				0,
 				num(row.failures),
 				0,
