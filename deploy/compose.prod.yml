@@ -1,14 +1,21 @@
-# Production Switchyard. Published only on loopback; Tailscale Serve
-# keeps proxying https://apollos.tailb76b8b.ts.net -> 127.0.0.1:20128.
+name: switchyard
+
+# Production Switchyard (rebuilt app). Published only on loopback;
+# Tailscale Serve keeps proxying https://apollos.tailb76b8b.ts.net -> 127.0.0.1:20128.
+# First start against the existing switchyard-data volume imports direct.sqlite
+# once; see docs/cutover.md.
 services:
   switchyard:
     image: switchyard:prod
+    build:
+      context: ..
+      dockerfile: Dockerfile
     container_name: switchyard
     ports:
       - "127.0.0.1:20128:20128"
     environment:
       TZ: Asia/Baghdad
-      DIRECT_ALLOWED_HOSTS: apollos.tailb76b8b.ts.net
+      SWITCHYARD_TAILSCALE_HOST: apollos.tailb76b8b.ts.net
     volumes:
       - switchyard-data:/data
     restart: unless-stopped

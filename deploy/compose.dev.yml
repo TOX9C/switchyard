@@ -1,17 +1,25 @@
+name: switchyard-dev
+
 # Rehearsal instance beside production. Production stays on 127.0.0.1:20128.
+# The rehearsal container and port 20129 are occupied by the OLD switchyard-dev
+# until cutover — stop and rename it first (see docs/cutover.md).
+# Seed switchyard-dev-data with a copy of production data before `up`;
+# the entrypoint then runs the one-time import on first start.
 services:
   switchyard-dev:
     image: switchyard:dev
+    build:
+      context: ..
+      dockerfile: Dockerfile
     container_name: switchyard-dev
     ports:
       - "127.0.0.1:20129:20128"
     environment:
       TZ: Asia/Baghdad
-      DIRECT_ALLOWED_HOSTS: ""
     volumes:
-      - omniroute-direct-rehearsal:/data
+      - switchyard-dev-data:/data
     restart: "no"
 
 volumes:
-  omniroute-direct-rehearsal:
-    external: true
+  switchyard-dev-data:
+    name: switchyard-dev-data
