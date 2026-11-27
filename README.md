@@ -4,7 +4,9 @@ A personal LLM router. Coding tools such as omp send one OpenAI-style request
 with a `provider/model` name. Switchyard picks the account or key that serves it
 and shows what happened on a small dashboard.
 
-It started as a fork of OmniRoute, cut down to what one person needs.
+It is a from-scratch rebuild: routing, cooldown, OAuth, protocol translation and
+usage accounting are ported from CLIProxyAPI (Go) and OmniRoute (TypeScript),
+both MIT.
 
 ## What it does
 
@@ -26,19 +28,32 @@ It started as a fork of OmniRoute, cut down to what one person needs.
 
 ## Running it
 
-Requires Node 24 or newer.
+Requires Node 24 or newer (it runs TypeScript directly, no build step).
 
 ```sh
 npm install
-npm run build:ui
-npm start            # http://127.0.0.1:20128
+npm run build:ui      # bundles the dashboard into ui/dist
+SWITCHYARD_SECRET_KEY=<32 bytes as base64 or hex> npm start   # http://127.0.0.1:20128
 npm test
 npm run typecheck
 ```
 
-Docker: `deploy/compose.dev.yml` runs a rehearsal copy on port 20129, and
-`deploy/compose.prod.yml` runs production on 20128. `docs/cutover.md` covers
-moving over from OmniRoute.
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SWITCHYARD_PORT` | `20128` | Listen port |
+| `SWITCHYARD_HOST` | `127.0.0.1` | Listen address (`0.0.0.0` in Docker) |
+| `SWITCHYARD_DATA_DIR` | `./data` | Directory holding `switchyard.db` |
+| `SWITCHYARD_SECRET_KEY` | — | **Required.** 32 bytes, base64 or hex; encrypts stored credentials |
+| `SWITCHYARD_TAILSCALE_HOST` | — | Extra allowed Host header (Tailscale Serve name) |
+| `SWITCHYARD_UPSTREAM_PROXY` | — | HTTP proxy for all upstream calls |
+
+Docker: `deploy/compose.prod.yml` runs production on `127.0.0.1:20128` against
+the existing `switchyard-data` volume; `deploy/compose.dev.yml` runs a
+rehearsal copy on `127.0.0.1:20129`. On first start the container entrypoint
+reads or generates `switchyard-secret.key` in the data dir and, when it finds
+the old `direct.sqlite` plus `secret.key`, imports them once into
+`switchyard.db`. `docs/cutover.md` is the step-by-step production cutover and
+rollback runbook.
 
 Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
@@ -48,7 +63,10 @@ Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 | Path | What lives there |
 | --- | --- |
 | `src/` | Fastify server, routing, providers, OAuth, quota, usage, SQLite storage |
-| `ui/` | Preact dashboard, bundled with esbuild |
+| `ui/` | Preact dashboard, bundled with esbuild into `ui/dist` |
+| `scripts/import-switchyard/` | One-time importer from the old Switchyard database |
+| `deploy/` | Dockerfile assets: compose files and container entrypoint |
 | `test/` | `node:test` suites |
+| `docs/cutover.md` | Production cutover and rollback runbook |
 | `DESIGN.md` | The UI design system |
 | `PRODUCT.md` | Who it is for and what success looks like |
