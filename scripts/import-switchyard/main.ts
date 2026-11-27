@@ -18,6 +18,11 @@ import { importUsage, type UsageImportCounts } from "./usage.ts";
 // base64 parts, AES-256-GCM, 32-byte key that lived in <dataDir>/secret.key.
 // OLD_SECRET_KEY accepts that key as 64 hex chars or base64/base64url.
 
+// Providers dropped on import: the owner's custom "amd" OpenAI-compatible
+// endpoint is gone, so neither its provider row/config nor its accounts are
+// carried over. Usage history rows are still imported verbatim.
+export const DROPPED_PROVIDERS: ReadonlySet<string> = new Set(["amd"]);
+
 const OLD_VERSION = "v1";
 const OLD_KEY_BYTES = 32;
 const OLD_IV_BYTES = 12;
@@ -149,8 +154,8 @@ function setSettingIfChanged(db: DatabaseSync, key: string, value: unknown): boo
 }
 
 export type ImportCounts = {
-	providers: { total: number; inserted: number; unchanged: number };
-	accounts: { total: number; inserted: number; unchanged: number; skippedNoSecret: number };
+	providers: { total: number; inserted: number; unchanged: number; skipped: number };
+	accounts: { total: number; inserted: number; unchanged: number; skippedNoSecret: number; skippedProvider: number };
 	quota: QuotaImportCounts;
 	settings: { written: number };
 	usage: UsageImportCounts;
@@ -170,8 +175,8 @@ export function runImport(options: {
 	const now = Date.now();
 
 	const counts: ImportCounts = {
-		providers: { total: 0, inserted: 0, unchanged: 0 },
-		accounts: { total: 0, inserted: 0, unchanged: 0, skippedNoSecret: 0 },
+		providers: { total: 0, inserted: 0, unchanged: 0, skipped: 0 },
+		accounts: { total: 0, inserted: 0, unchanged: 0, skippedNoSecret: 0, skippedProvider: 0 },
 		quota: { total: 0, inserted: 0, skippedNoAccount: 0 },
 		settings: { written: 0 },
 		usage: { dailyUsageRows: 0, accountUsageRows: 0, hourlyUsageRows: 0 },
@@ -200,6 +205,10 @@ export function runImport(options: {
 		withTransaction(newDb, () => {
 			for (const p of providers) {
 				counts.providers.total += 1;
+				if (DROPPED_PROVIDERS.has(p.id)) {
+					counts.providers.skipped += 1;
+					continue;
+				}
 				const existing = getProvider(newDb, p.id);
 				if (existing !== null && existing.label === p.name && existing.enabled) {
 					counts.providers.unchanged += 1;
@@ -220,6 +229,10 @@ export function runImport(options: {
 
 			for (const row of credentialRows) {
 				counts.accounts.total += 1;
+				if (DROPPED_PROVIDERS.has(row.providerId)) {
+					counts.accounts.skippedProvider += 1;
+					continue;
+				}
 				if (row.secret === null) {
 					counts.accounts.skippedNoSecret += 1;
 					continue;
@@ -231,7 +244,9 @@ export function runImport(options: {
 					id,
 					provider: providerId(row.providerId),
 					label: accountLabelFor(row),
-					priority: row.priority,
+					// Flat priority (migration 006): the old per-credential
+					// ordering is dropped so every account shares one tier.
+					priority: 1,
 					enabled: row.enabled === 1,
 					secret: newBox.seal(plain),
 				});
@@ -281,10 +296,10 @@ function parseArgs(argv: string[]): { fromDb: string; toDir: string } {
 function printSummary(counts: ImportCounts): void {
 	console.log("import-switchyard summary");
 	console.log(
-		`  providers: ${counts.providers.total} total, ${counts.providers.inserted} written, ${counts.providers.unchanged} unchanged`,
+		`  providers: ${counts.providers.total} total, ${counts.providers.inserted} written, ${counts.providers.unchanged} unchanged, ${counts.providers.skipped} skipped`,
 	);
 	console.log(
-		`  accounts:  ${counts.accounts.total} total, ${counts.accounts.inserted} written, ${counts.accounts.unchanged} unchanged, ${counts.accounts.skippedNoSecret} skipped (no secret)`,
+		`  accounts:  ${counts.accounts.total} total, ${counts.accounts.inserted} written, ${counts.accounts.unchanged} unchanged, ${counts.accounts.skippedNoSecret} skipped (no secret), ${counts.accounts.skippedProvider} skipped (dropped provider)`,
 	);
 	console.log(
 		`  quota:     ${counts.quota.total} total, ${counts.quota.inserted} written, ${counts.quota.skippedNoAccount} skipped (no account)`,

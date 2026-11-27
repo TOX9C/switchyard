@@ -4,9 +4,9 @@ import { createApiKeyExecutor } from "./apiKey.ts";
 import type { Executor } from "./types.ts";
 import type { ProviderId } from "../domain/ids.ts";
 
-// Adapter for user-configured OpenAI-compatible providers (the owner's "amd"
-// provider is one). Base URL and default protocol come from the provider row;
-// per-model protocol is not supported for custom providers.
+// Adapter for user-configured OpenAI-compatible providers created through
+// POST /api/providers. Base URL and default protocol come from the provider
+// row; per-model protocol is not supported for custom providers.
 export function createCompatibleExecutor(options: {
 	provider: ProviderId;
 	baseUrl: string;

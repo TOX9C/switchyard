@@ -20,19 +20,19 @@ test("custom provider rows become compatible executors", async () => {
 	const { fetchFn, calls } = fetchStub();
 	const executors = createExecutors(
 		[
-			{ id: providerId("amd"), baseUrl: "https://amd.example.com/v1", defaultProtocol: "anthropic" },
+			{ id: providerId("custom"), baseUrl: "https://custom.example.com/v1", defaultProtocol: "anthropic" },
 			{ id: providerId("local"), baseUrl: null, defaultProtocol: null },
 		],
 		[],
 		{ fetch: fetchFn },
 	);
-	assert.equal(executors.has(providerId("amd")), true);
+	assert.equal(executors.has(providerId("custom")), true);
 	// No base URL means no executor can be built.
 	assert.equal(executors.has(providerId("local")), false);
-	const amd = executors.get(providerId("amd"));
-	assert.ok(amd);
-	await amd.execute(testCall(), testContext());
-	assert.equal(calls[0].url, "https://amd.example.com/v1/messages");
+	const custom = executors.get(providerId("custom"));
+	assert.ok(custom);
+	await custom.execute(testCall(), testContext());
+	assert.equal(calls[0].url, "https://custom.example.com/v1/messages");
 });
 
 test("provider row base_url overrides the builtin default", async () => {

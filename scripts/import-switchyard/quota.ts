@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { accountIdFor, type OldCredentialRow } from "./main.ts";
+import { accountIdFor, DROPPED_PROVIDERS, type OldCredentialRow } from "./main.ts";
 
 // One-time copy of the old quota_history table into quota_samples.
 // Old rows are per connection pool with `fraction` = fraction left (0..1);
@@ -69,6 +69,13 @@ export function importQuotaHistory(oldDb: DatabaseSync, newDb: DatabaseSync): Qu
 	`);
 	for (const row of rows) {
 		counts.total += 1;
+		const providerPart = row.connectionKey.slice(0, row.connectionKey.indexOf("/"));
+		// Dropped providers (amd) have no accounts, so their samples would be
+		// orphaned; count them with the other unmappable rows.
+		if (DROPPED_PROVIDERS.has(providerPart)) {
+			counts.skippedNoAccount += 1;
+			continue;
+		}
 		let account = accountCache.get(row.connectionKey);
 		if (account === undefined) {
 			account = accountIdForConnection(oldDb, row.connectionKey);

@@ -119,32 +119,35 @@ test("imports providers, accounts and credentials from the old database", () => 
 		buildOldDb(oldDb);
 
 		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
-		assert.deepEqual(counts.providers, { total: 3, inserted: 3, unchanged: 0 });
-		assert.deepEqual(counts.accounts, { total: 5, inserted: 4, unchanged: 0, skippedNoSecret: 1 });
+		// "amd" is a dropped provider: its provider row, config and both
+		// credential rows are skipped; usage history still imports verbatim.
+		assert.deepEqual(counts.providers, { total: 3, inserted: 2, unchanged: 0, skipped: 1 });
+		assert.deepEqual(counts.accounts, {
+			total: 5,
+			inserted: 3,
+			unchanged: 0,
+			skippedNoSecret: 0,
+			skippedProvider: 2,
+		});
 
 		const db = new DatabaseSync(join(toDir, "switchyard.db"), { readOnly: true });
 		const providers = listProviders(db);
 		assert.deepEqual(
 			providers.map((p) => [p.id, p.label, p.enabled]),
 			[
-				["amd", "AMD", true],
 				["antigravity", "Antigravity", true],
 				["nvidia", "NVIDIA NIM", true],
 			],
 		);
 
 		assert.equal(getSetting(db, "provider_alias.agy"), "antigravity");
-		assert.deepEqual(getSetting(db, "provider_config.amd"), {
-			kind: "openai-compatible",
-			baseUrl: "https://example.com/v1",
-			protocol: "openai-chat",
-		});
+		assert.equal(getSetting(db, "provider_config.amd"), null);
 		assert.equal(getSetting(db, "provider_config.nvidia"), null);
 		assert.equal(getSetting(db, "provider_config.antigravity"), null);
 
 		const box = loadSecretBox(env());
 		const credentials = new Map<string, unknown>();
-		for (const provider of ["nvidia", "antigravity", "amd"]) {
+		for (const provider of ["nvidia", "antigravity"]) {
 			for (const account of listAccountsByProvider(db, provider)) {
 				credentials.set(account.id, JSON.parse(box.open(account.secret)));
 				const raw = db
@@ -157,10 +160,9 @@ test("imports providers, accounts and credentials from the old database", () => 
 			}
 		}
 
-		assert.equal(credentials.size, 4);
+		assert.equal(credentials.size, 3);
 		assert.deepEqual(credentials.get("nvidia--main--key-a"), { kind: "api-key", key: "nvapi-secret-a" });
 		assert.deepEqual(credentials.get("nvidia--main--key-b"), { kind: "api-key", key: "nvapi-secret-b" });
-		assert.deepEqual(credentials.get("amd--default--key-1"), { kind: "api-key", key: "amd-secret-1" });
 		assert.deepEqual(credentials.get("antigravity--personal--oauth"), {
 			kind: "oauth",
 			accessToken: "agy-access",
@@ -171,7 +173,8 @@ test("imports providers, accounts and credentials from the old database", () => 
 
 		const keyB = listAccountsByProvider(db, "nvidia").find((a) => a.id === "nvidia--main--key-b");
 		assert.ok(keyB !== undefined);
-		assert.equal(keyB.priority, 5);
+		// Flat priority: the old per-credential ordering (0..5) is dropped.
+		assert.equal(keyB.priority, 1);
 		assert.equal(keyB.enabled, false);
 		assert.equal(keyB.label, "NIM main");
 		db.close();
@@ -194,7 +197,7 @@ test("running the import twice changes nothing", () => {
 		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
 		assert.deepEqual(counts.providers.inserted, 0);
 		assert.deepEqual(counts.accounts.inserted, 0);
-		assert.deepEqual(counts.accounts.unchanged, 4);
+		assert.deepEqual(counts.accounts.unchanged, 3);
 		assert.equal(counts.settings.written, 0);
 
 		const after = dumpTables(dbPath);
