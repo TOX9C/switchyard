@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+	formatBytes,
+	formatCount,
+	formatDuration,
+	formatPercent,
+	formatRelative,
+	formatTimeLeft,
+	formatTokens,
+	formatTps,
+	UNKNOWN,
+} from "../../ui/format.ts";
+
+test("tokens format compactly and never fake unknowns", () => {
+	assert.equal(formatTokens(0), "0");
+	assert.equal(formatTokens(999), "999");
+	assert.equal(formatTokens(1500), "1.5K");
+	assert.equal(formatTokens(24_000), "24K");
+	assert.equal(formatTokens(3_400_000), "3.4M");
+	assert.equal(formatTokens(null), UNKNOWN);
+	assert.equal(formatTokens(undefined), UNKNOWN);
+	assert.equal(formatTokens(Number.NaN), UNKNOWN);
+});
+
+test("durations stay honest for null and sub-second values", () => {
+	assert.equal(formatDuration(null), UNKNOWN);
+	assert.equal(formatDuration(-5), UNKNOWN);
+	assert.equal(formatDuration(0), "0ms");
+	assert.equal(formatDuration(842), "842ms");
+	assert.equal(formatDuration(12_400), "12s");
+	assert.equal(formatDuration(95_000), "1m 35s");
+	assert.equal(formatDuration(3_720_000), "1h 2m");
+});
+
+test("tps, bytes, percent and counts", () => {
+	assert.equal(formatTps(null), UNKNOWN);
+	assert.equal(formatTps(42.34), "42.3");
+	assert.equal(formatTps(8.26), "8.3");
+	assert.equal(formatBytes(null), UNKNOWN);
+	assert.equal(formatBytes(512), "512 B");
+	assert.equal(formatBytes(2048), "2.0 KB");
+	assert.equal(formatBytes(5 * 1024 * 1024), "5.0 MB");
+	assert.equal(formatPercent(null), UNKNOWN);
+	assert.equal(formatPercent(0.42), "42%");
+	assert.equal(formatPercent(1), "100%");
+	assert.equal(formatCount(null), UNKNOWN);
+	assert.equal(formatCount(1234567), "1,234,567");
+});
+
+test("relative time reads as in/ago", () => {
+	const now = 1_800_000_000_000;
+	assert.equal(formatRelative(now + 5 * 60_000, now), "in 5m");
+	assert.equal(formatRelative(now - 2 * 3_600_000, now), "2h ago");
+	assert.equal(formatRelative(null, now), UNKNOWN);
+	assert.equal(formatTimeLeft(now + 3_600_000, now), "in 1h");
+	assert.equal(formatTimeLeft(now - 1, now), "now");
+	assert.equal(formatTimeLeft(null, now), "no expiry");
+});

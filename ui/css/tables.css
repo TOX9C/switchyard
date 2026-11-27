@@ -1,0 +1,84 @@
+/* ---------- tables ---------- */
+
+.tbl-wrap {
+	border: 1px solid var(--line);
+	border-radius: var(--radius-card);
+	overflow: auto;
+	background: var(--card);
+}
+
+.tbl {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 12.5px;
+}
+
+.tbl th {
+	text-align: left;
+	font-weight: 500;
+	font-size: 11px;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
+	color: var(--faint);
+	padding: 10px 12px;
+	border-bottom: 1px solid var(--line);
+	white-space: nowrap;
+	user-select: none;
+}
+
+.tbl th.sortable {
+	cursor: pointer;
+}
+
+.tbl th.sortable:hover {
+	color: var(--fg-2);
+}
+
+.tbl th .sort-arrow {
+	margin-left: 4px;
+	font-size: 9px;
+}
+
+.tbl td {
+	padding: 9px 12px;
+	border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+	color: var(--fg-2);
+	white-space: nowrap;
+	vertical-align: middle;
+}
+
+.tbl tr:last-child td {
+	border-bottom: 0;
+}
+
+.tbl tbody tr {
+	transition: background 100ms var(--ease);
+}
+
+.tbl tbody tr.clickable {
+	cursor: pointer;
+}
+
+.tbl tbody tr.clickable:hover {
+	background: rgba(255, 255, 255, 0.025);
+}
+
+.tbl .num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.dim {
+	color: var(--faint);
+}
+
+.muted {
+	color: var(--muted);
+}
+
+.truncate {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 260px;
+}
+

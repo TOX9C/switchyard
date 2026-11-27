@@ -1,0 +1,68 @@
+import { build } from "esbuild";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const uiDir = join(root, "ui");
+const outDir = join(uiDir, "dist");
+const assetsDir = join(outDir, "assets");
+const LIMIT = 250_000;
+
+rmSync(outDir, { recursive: true, force: true });
+mkdirSync(assetsDir, { recursive: true });
+
+const result = await build({
+	entryPoints: [join(uiDir, "main.tsx")],
+	bundle: true,
+	minify: true,
+	target: "es2022",
+	format: "esm",
+	jsx: "automatic",
+	jsxImportSource: "preact",
+	outdir: assetsDir,
+	entryNames: "[name].[hash]",
+	assetNames: "[name].[hash]",
+	metafile: true,
+	loader: { ".woff2": "file" },
+	logLevel: "warning",
+});
+
+let jsPath: string | undefined;
+let cssPath: string | undefined;
+let jsBytes = 0;
+let cssBytes = 0;
+for (const [path, out] of Object.entries(result.metafile.outputs)) {
+	if (out.entryPoint !== undefined) {
+		jsPath = path;
+		jsBytes = out.bytes;
+	} else if (path.endsWith(".css")) {
+		cssPath = path;
+		cssBytes = out.bytes;
+	}
+}
+
+if (jsPath === undefined) {
+	console.error("build-ui: no JS output produced");
+	process.exit(1);
+}
+
+const assetUrl = (abs: string) => "/assets/" + abs.split("/").pop();
+let html = readFileSync(join(uiDir, "index.html"), "utf8");
+html = html
+	.replaceAll("{{JS_URL}}", assetUrl(jsPath))
+	.replaceAll("{{CSS_URL}}", cssPath === undefined ? "" : assetUrl(cssPath));
+if (cssPath === undefined) {
+	html = html.replace(/\s*<link rel="stylesheet" href="" \/>/, "");
+}
+writeFileSync(join(outDir, "index.html"), html);
+
+const total = jsBytes + cssBytes;
+console.log(`ui js:  ${jsBytes} bytes (${assetUrl(jsPath)})`);
+console.log(`ui css: ${cssBytes} bytes${cssPath === undefined ? " (none)" : ` (${assetUrl(cssPath)})`}`);
+console.log(`ui js+css decoded: ${total} bytes (limit ${LIMIT})`);
+if (total > LIMIT) {
+	console.error("build-ui: FAIL — decoded JS+CSS exceeds 250 KB");
+	process.exit(1);
+}
+console.log("build-ui: ok");
