@@ -7,6 +7,11 @@ import type { Pipeline, PipelineDeps } from "../pipeline/index.ts";
 import { usageRoutes } from "./api-usage.ts";
 import { logRoutes } from "./api-logs.ts";
 import { quotaApi } from "./api-quota.ts";
+import { providerRoutes } from "./api-providers.ts";
+import { accountRoutes } from "./api-accounts.ts";
+import { settingsRoutes } from "./api-settings.ts";
+import { oauthRoutes } from "./api-oauth.ts";
+import { overviewRoutes } from "./api-overview.ts";
 import { v1Routes } from "./v1.ts";
 import { buildServer } from "./server.ts";
 
@@ -34,5 +39,20 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 			...(deps.now === undefined ? {} : { now: deps.now }),
 		}),
 	);
+	const now = deps.now;
+	await app.register(providerRoutes({ db: deps.db, ...(now === undefined ? {} : { now }) }));
+	await app.register(
+		accountRoutes({ db: deps.db, secrets: deps.secrets, ...(now === undefined ? {} : { now }) }),
+	);
+	await app.register(settingsRoutes({ db: deps.db, ...(now === undefined ? {} : { now }) }));
+	await app.register(
+		oauthRoutes({
+			db: deps.db,
+			secrets: deps.secrets,
+			...(deps.oauthFetch === undefined ? {} : { oauthFetch: deps.oauthFetch }),
+			...(now === undefined ? {} : { now }),
+		}),
+	);
+	await app.register(overviewRoutes({ db: deps.db, ...(now === undefined ? {} : { now }) }));
 	return app;
 }

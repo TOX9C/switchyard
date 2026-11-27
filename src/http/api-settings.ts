@@ -1,0 +1,130 @@
+// Settings admin API: the known dashboard settings keys with defaults and
+// validation. Stored as individual settings rows; GET always returns the
+// effective values, PATCH applies a validated subset.
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { DatabaseSync } from "node:sqlite";
+import { listProviders } from "../storage/providers.ts";
+import { getSetting, putSetting } from "../storage/settings.ts";
+import { defaultStrategyFor } from "../pipeline/deps.ts";
+import { isRecord } from "../pipeline/prepare.ts";
+
+export type SettingsRoutesDeps = {
+	db: DatabaseSync;
+	now?: () => number;
+};
+
+const BUILTIN_PROVIDER_IDS: ReadonlySet<string> = new Set([
+	"nvidia",
+	"opencode-go",
+	"opencode-zen",
+	"antigravity",
+	"claude-code",
+]);
+
+const STRATEGIES: ReadonlySet<string> = new Set(["round-robin", "fill-first", "soonest-reset"]);
+const REBIND_ON: ReadonlySet<string> = new Set(["any", "quota", "never"]);
+const STRATEGY_PREFIX = "routing.strategy.";
+
+export const DEFAULTS = {
+	"routing.sessionTtlMs": 300_000,
+	"routing.rebindOn": "any",
+	"pipeline.firstByteTimeoutMs": 120_000,
+	"logs.retentionDays": 7,
+	"logs.retentionBytes": 2 * 1024 * 1024 * 1024,
+	"logs.retentionFailedDays": 30,
+} as const;
+
+type ScalarKey = keyof typeof DEFAULTS;
+
+const SCALAR_KEYS = new Set<string>(Object.keys(DEFAULTS));
+
+function sendError(reply: FastifyReply, message: string) {
+	return reply.code(400).send({ error: { code: "INVALID_REQUEST", message } });
+}
+
+function isScalarKey(key: string): key is ScalarKey {
+	return SCALAR_KEYS.has(key);
+}
+
+function intInRange(value: unknown, min: number, max: number): value is number {
+	return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function validateScalar(key: ScalarKey, value: unknown): string | null {
+	switch (key) {
+		case "routing.sessionTtlMs":
+			return intInRange(value, 1_000, 86_400_000) ? null : "routing.sessionTtlMs must be an integer between 1000 and 86400000";
+		case "pipeline.firstByteTimeoutMs":
+			return intInRange(value, 1_000, 600_000) ? null : "pipeline.firstByteTimeoutMs must be an integer between 1000 and 600000";
+		case "logs.retentionDays":
+			return intInRange(value, 1, 3_650) ? null : "logs.retentionDays must be an integer between 1 and 3650";
+		case "logs.retentionFailedDays":
+			return intInRange(value, 1, 3_650) ? null : "logs.retentionFailedDays must be an integer between 1 and 3650";
+		case "logs.retentionBytes":
+			return intInRange(value, 0, 1024 * 1024 * 1024 * 1024) ? null : "logs.retentionBytes must be an integer between 0 and 1099511627776";
+		case "routing.rebindOn":
+			return typeof value === "string" && REBIND_ON.has(value) ? null : "routing.rebindOn must be one of any, quota, never";
+		default:
+			return "unknown setting";
+	}
+}
+
+function strategyKeyProvider(key: string): string | null {
+	if (!key.startsWith(STRATEGY_PREFIX)) return null;
+	const provider = key.slice(STRATEGY_PREFIX.length);
+	return provider === "" ? null : provider;
+}
+
+function knownStrategyProviders(db: DatabaseSync): Set<string> {
+	const ids = new Set<string>(BUILTIN_PROVIDER_IDS);
+	for (const provider of listProviders(db)) ids.add(provider.id);
+	return ids;
+}
+
+function effectiveSettings(db: DatabaseSync): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const key of SCALAR_KEYS) {
+		const stored = getSetting<unknown>(db, key);
+		out[key] = stored ?? DEFAULTS[key as ScalarKey];
+	}
+	for (const provider of listProviders(db)) {
+		const stored = getSetting<unknown>(db, `${STRATEGY_PREFIX}${provider.id}`);
+		out[`${STRATEGY_PREFIX}${provider.id}`] =
+			typeof stored === "string" && stored !== "" ? stored : defaultStrategyFor(provider.id);
+	}
+	return out;
+}
+
+export function settingsRoutes(deps: SettingsRoutesDeps) {
+	const now = deps.now ?? (() => Date.now());
+	return async function routes(app: FastifyInstance): Promise<void> {
+		app.get("/api/settings", async () => effectiveSettings(deps.db));
+
+		app.patch("/api/settings", async (request: FastifyRequest, reply: FastifyReply) => {
+			const body = isRecord(request.body) ? request.body : null;
+			if (body === null) return sendError(reply, "body must be a JSON object");
+			const providers = knownStrategyProviders(deps.db);
+			for (const [key, value] of Object.entries(body)) {
+				if (isScalarKey(key)) {
+					const problem = validateScalar(key, value);
+					if (problem !== null) return sendError(reply, problem);
+					putSetting(deps.db, key, value, now());
+					continue;
+				}
+				const provider = strategyKeyProvider(key);
+				if (provider !== null && providers.has(provider)) {
+					if (value === null) {
+						deps.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+					} else if (typeof value === "string" && STRATEGIES.has(value)) {
+						putSetting(deps.db, key, value, now());
+					} else {
+						return sendError(reply, `${key} must be one of round-robin, fill-first, soonest-reset, or null`);
+					}
+					continue;
+				}
+				return sendError(reply, `unknown setting "${key}"`);
+			}
+			return effectiveSettings(deps.db);
+		});
+	};
+}
