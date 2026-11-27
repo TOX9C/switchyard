@@ -1,0 +1,365 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { loadAccountState, saveAccountState } from "../../src/storage/accounts.ts";
+import { readCall } from "../../src/logs/rows.ts";
+import { createAccountState, createModelState } from "../../src/domain/state.ts";
+import { putSetting } from "../../src/storage/settings.ts";
+import { modelId } from "../../src/domain/ids.ts";
+import {
+	addAccount,
+	chatBody,
+	chatCompletion,
+	collectSink,
+	input,
+	jsonUpstream,
+	makeHarness,
+	openAIChunk,
+	SSE_DONE,
+	stubExecutor,
+	sseUpstream,
+} from "./helpers.ts";
+
+function lastCall(db: import("node:sqlite").DatabaseSync) {
+	const row = db.prepare("SELECT id FROM calls ORDER BY started_at DESC LIMIT 1").get() as
+		| { id: string }
+		| undefined;
+	return row === undefined ? null : readCall(db, row.id);
+}
+
+test("openai-chat non-stream success writes call and usage rows", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion("hello")));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+	const body = res.body as { choices: { message: { content: string } }[] };
+	assert.equal(body.choices[0]!.message.content, "hello");
+
+	const call = lastCall(h.db);
+	assert.ok(call !== null);
+	assert.equal(call.state, "done");
+	assert.equal(call.accountId, "acct-a");
+	assert.equal(call.status, 200);
+	assert.ok(call.tokens !== null);
+
+	const usage = h.db
+		.prepare(
+			"SELECT requests, failures, input_uncached, output_non_reasoning FROM daily_usage",
+		)
+		.all() as Array<{
+		requests: number;
+		failures: number;
+		input_uncached: number;
+		output_non_reasoning: number;
+	}>;
+	assert.equal(usage.length, 1);
+	assert.equal(usage[0]!.requests, 1);
+	assert.equal(usage[0]!.failures, 0);
+	assert.equal(usage[0]!.input_uncached, 3);
+	assert.equal(usage[0]!.output_non_reasoning, 2);
+});
+
+test("anthropic client protocol translates request and response", async (t) => {
+	const executor = stubExecutor("nvidia", () =>
+		jsonUpstream(chatCompletion("claude says hi")),
+	);
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const res = await h.pipeline.handleJson(
+		input("anthropic", {
+			model: "nvidia/test-model",
+			max_tokens: 64,
+			messages: [{ role: "user", content: "hi" }],
+		}),
+	);
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+	const body = res.body as { type?: string; content?: unknown };
+	assert.equal(body.type, "message");
+	// The upstream request was translated to openai-chat shape.
+	const sent = executor.calls[0]!.call.body as { model?: string; messages?: unknown };
+	assert.equal(sent.model, "test-model");
+	assert.ok(Array.isArray(sent.messages));
+});
+
+test("openai-responses client protocol succeeds", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion("resp ok")));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const res = await h.pipeline.handleJson(
+		input("openai-responses", { model: "nvidia/test-model", input: "hi" }),
+	);
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+	assert.equal(typeof res.body, "object");
+});
+
+test("429 on account A retries on account B and benches only that model", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account }) => {
+		if (account.id === "acct-a") {
+			return jsonUpstream(
+				{ error: { message: "rate limited", type: "rate_limit" } },
+				{ status: 429, headers: { "retry-after": "30" } },
+			);
+		}
+		return jsonUpstream(chatCompletion("from b"));
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+	assert.equal(executor.calls.length, 2);
+	assert.equal(executor.calls[0]!.account.id, "acct-a");
+	assert.equal(executor.calls[1]!.account.id, "acct-b");
+
+	const stateA = loadAccountState(h.db, "acct-a");
+	const modelState = stateA.models.get(modelId("test-model"));
+	assert.ok(modelState !== undefined);
+	assert.equal(modelState.reason, "quota");
+	assert.ok((modelState.retryAfter ?? 0) > Date.now());
+
+	// A different model on the same account is not benched and still serves.
+	const res2 = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/other-model")));
+	assert.equal(res2.kind, "json");
+	if (res2.kind !== "json") return;
+	assert.equal(res2.status, 200);
+	assert.equal(executor.calls[2]!.account.id, "acct-a");
+});
+
+test("400 is returned immediately without retry", async (t) => {
+	const executor = stubExecutor("nvidia", () =>
+		jsonUpstream({ error: { message: "bad request" } }, { status: 400 }),
+	);
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 400);
+	assert.equal(executor.calls.length, 1);
+	const call = lastCall(h.db);
+	assert.equal(call?.state, "failed");
+	assert.equal(call?.failure, "bad_request");
+});
+
+test("all accounts blocked returns 429 with retryAfterSeconds", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	saveAccountState(
+		h.db,
+		"acct-a",
+		createAccountState({
+			accountRetryAfter: Date.now() + 60_000,
+			accountReason: "unauthorized",
+		}),
+	);
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 429);
+	assert.ok(res.retryAfterSeconds !== null && res.retryAfterSeconds > 0);
+	assert.equal(executor.calls.length, 0);
+	const body = res.body as { error?: { type?: string } };
+	assert.equal(body.error?.type, "rate_limit_error");
+});
+
+test("unknown provider returns 404", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = makeHarness(t, [executor]);
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nope/model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 404);
+});
+
+test("no enabled accounts returns 503", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia", enabled: false });
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 503);
+});
+
+test("session stickiness keeps one account across requests", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+
+	const headers = { "x-session-id": "sticky-1" };
+	for (let i = 0; i < 2; i++) {
+		const res = await h.pipeline.handleJson(
+			input("openai-chat", chatBody("nvidia/test-model"), headers),
+		);
+		assert.equal(res.kind, "json");
+	}
+	assert.equal(executor.calls.length, 2);
+	assert.equal(executor.calls[0]!.account.id, "acct-a");
+	assert.equal(executor.calls[1]!.account.id, "acct-a");
+
+	// A different session binds the other account.
+	await h.pipeline.handleJson(
+		input("openai-chat", chatBody("nvidia/test-model"), { "x-session-id": "sticky-2" }),
+	);
+	assert.equal(executor.calls[2]!.account.id, "acct-b");
+});
+
+test("provider alias resolves agy to antigravity", async (t) => {
+	const executor = stubExecutor("antigravity", () => jsonUpstream(chatCompletion()));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "agy-1", provider: "antigravity" });
+	putSetting(h.db, "provider_alias.agy", "antigravity");
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("agy/gemini-3")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+	assert.equal(executor.calls.length, 1);
+});
+
+test("stream success emits client events and usage", async (t) => {
+	const executor = stubExecutor("nvidia", () =>
+		sseUpstream(`${openAIChunk("hi")}data: ${JSON.stringify({ usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\n${SSE_DONE}`),
+	);
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	const sink = collectSink();
+
+	const res = await h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true })),
+		sink,
+	);
+	assert.equal(res.kind, "done");
+	assert.ok(sink.events.length >= 2);
+	const call = lastCall(h.db);
+	assert.equal(call?.state, "done");
+	assert.equal(call?.firstByteAt !== null, true);
+});
+
+test("stream dropped before first byte retries on next account", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account }) => {
+		if (account.id === "acct-a") return sseUpstream("");
+		return sseUpstream(`${openAIChunk("from b")}${SSE_DONE}`);
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const sink = collectSink();
+
+	const res = await h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true })),
+		sink,
+	);
+	assert.equal(res.kind, "done");
+	assert.equal(executor.calls.length, 2);
+	assert.ok(sink.events.some((e) => e.data.includes("from b")));
+	const stateA = loadAccountState(h.db, "acct-a");
+	assert.equal(stateA.models.get(modelId("test-model"))?.reason, "stream_truncated");
+});
+
+test("stream truncated after bytes ends with error event and failed call", async (t) => {
+	const executor = stubExecutor("nvidia", () =>
+		sseUpstream(openAIChunk("partial")),
+	);
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	const sink = collectSink();
+
+	const res = await h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true })),
+		sink,
+	);
+	assert.equal(res.kind, "done");
+	assert.equal(executor.calls.length, 1);
+	const last = sink.events[sink.events.length - 1]!;
+	assert.ok(last.data.includes('"error"'));
+	const call = lastCall(h.db);
+	assert.equal(call?.state, "failed");
+	assert.equal(call?.failure, "stream_truncated");
+});
+
+test("client abort aborts the upstream signal", async (t) => {
+	let upstreamSignal: AbortSignal | null = null;
+	const executor = stubExecutor("nvidia", ({ signal }) => {
+		upstreamSignal = signal;
+		return {
+			status: 200,
+			headers: new Headers({ "content-type": "text/event-stream" }),
+			body: new ReadableStream<Uint8Array>({ start() {} }),
+		};
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	const controller = new AbortController();
+	const sink = collectSink();
+
+	const pending = h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true }), {}, controller.signal),
+		sink,
+	);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	controller.abort();
+	const res = await pending;
+	assert.equal(res.kind, "done");
+	assert.equal((upstreamSignal as AbortSignal | null)?.aborted, true);
+	const call = lastCall(h.db);
+	assert.equal(call?.state, "cancelled");
+});
+
+test("model bench does not block account-level serving of other models", async (t) => {
+	const executor = stubExecutor("nvidia", ({ call }) => {
+		if (call.model === "bad-model") {
+			return jsonUpstream({ error: { message: "not found" } }, { status: 404 });
+		}
+		return jsonUpstream(chatCompletion());
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/bad-model")));
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/good-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+});
+
+test("per-model pre-seeded bench leaves other models available", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	saveAccountState(
+		h.db,
+		"acct-a",
+		createAccountState({
+			models: [
+				[
+					modelId("bench-model"),
+					createModelState({ retryAfter: Date.now() + 60_000, reason: "quota" }),
+				],
+			],
+		}),
+	);
+	const blocked = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/bench-model")));
+	assert.equal(blocked.kind, "json");
+	if (blocked.kind === "json") assert.equal(blocked.status, 429);
+	const ok = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/free-model")));
+	assert.equal(ok.kind, "json");
+	if (ok.kind === "json") assert.equal(ok.status, 200);
+});
