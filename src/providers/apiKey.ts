@@ -1,0 +1,121 @@
+// Ported from cliproxy/internal/runtime/executor/openai_compat_executor.go @ 47f18e4
+import { modelId, type ModelId } from "../domain/ids.ts";
+import type { UpstreamFetch, UpstreamFetchResponse } from "../net/proxy.ts";
+import type { Protocol } from "../protocols/types.ts";
+import type { ExecuteContext, Executor, UpstreamCall, UpstreamResponse } from "./types.ts";
+
+export type RouteSpec = {
+	baseUrl: string;
+	protocol: Protocol;
+};
+
+// Endpoint path and auth header per upstream wire protocol, matching the old
+// adapter: Bearer for the OpenAI wires, x-api-key + anthropic-version for
+// Anthropic, x-goog-api-key for Gemini.
+export function endpointPath(protocol: Protocol, model: ModelId, stream: boolean): string {
+	switch (protocol) {
+		case "openai-chat":
+			return "/chat/completions";
+		case "openai-responses":
+			return "/responses";
+		case "anthropic":
+			return "/messages";
+		case "gemini":
+			return `/models/${model}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`;
+	}
+}
+
+function authHeaders(protocol: Protocol, key: string): Record<string, string> {
+	if (key === "") return {};
+	switch (protocol) {
+		case "anthropic":
+			return { "x-api-key": key, "anthropic-version": "2023-06-01" };
+		case "gemini":
+			return { "x-goog-api-key": key };
+		default:
+			return { authorization: `Bearer ${key}` };
+	}
+}
+
+function isJsonProtocol(protocol: Protocol): boolean {
+	return protocol !== "gemini";
+}
+
+function requestBody(call: UpstreamCall, protocol: Protocol): string {
+	if (typeof call.body === "string") return call.body;
+	if (isJsonProtocol(protocol) && typeof call.body === "object" && call.body !== null) {
+		return JSON.stringify({ ...(call.body as Record<string, unknown>), stream: call.stream });
+	}
+	return JSON.stringify(call.body);
+}
+
+export type ApiKeyExecutorOptions = {
+	provider: Executor["provider"];
+	// Base URL used for GET /models and as the default route base.
+	providerBaseUrl: string;
+	defaultProtocol: Protocol;
+	// Per-model route override (OpenCode protocol/host table). When absent the
+	// default route is used for every model.
+	routeFor?(model: ModelId): RouteSpec;
+	// Extra headers added to every upstream call (OpenCode fingerprint ids).
+	extraHeaders?(call: UpstreamCall): Record<string, string>;
+	fetchFn: UpstreamFetch;
+};
+
+async function credentialKey(ctx: ExecuteContext): Promise<string> {
+	const credential = await ctx.credential();
+	return credential.kind === "api-key" ? credential.key : credential.accessToken;
+}
+
+export function createApiKeyExecutor(options: ApiKeyExecutorOptions): Executor {
+	const routeFor = options.routeFor;
+	const route = (model: ModelId): RouteSpec =>
+		routeFor?.(model) ?? { baseUrl: options.providerBaseUrl, protocol: options.defaultProtocol };
+
+	return {
+		provider: options.provider,
+		protocolFor(model) {
+			return route(model).protocol;
+		},
+		async execute(call: UpstreamCall, ctx: ExecuteContext): Promise<UpstreamResponse> {
+			const spec = route(call.model);
+			const baseUrl = spec.baseUrl.replace(/\/+$/, "");
+			if (baseUrl === "") throw new Error(`${options.provider}: missing provider baseURL`);
+			const key = await credentialKey(ctx);
+			const headers: Record<string, string> = {
+				"content-type": "application/json",
+				...(options.extraHeaders?.(call) ?? {}),
+				...authHeaders(spec.protocol, key),
+			};
+			if (call.stream) {
+				headers.accept = "text/event-stream";
+				headers["cache-control"] = "no-cache";
+			}
+			const res = await options.fetchFn(`${baseUrl}${endpointPath(spec.protocol, call.model, call.stream)}`, {
+				method: "POST",
+				headers,
+				body: requestBody(call, spec.protocol),
+				signal: ctx.signal,
+			});
+			return { status: res.status, headers: res.headers, body: res.body };
+		},
+		async listModels(ctx: ExecuteContext): Promise<ModelId[]> {
+			const baseUrl = options.providerBaseUrl.replace(/\/+$/, "");
+			if (baseUrl === "") throw new Error(`${options.provider}: missing provider baseURL`);
+			const key = await credentialKey(ctx);
+			const res: UpstreamFetchResponse = await options.fetchFn(`${baseUrl}/models`, {
+				method: "GET",
+				headers: { accept: "application/json", ...authHeaders(options.defaultProtocol, key) },
+				signal: ctx.signal,
+			});
+			if (res.status < 200 || res.status >= 300) {
+				throw new Error(`${options.provider}: model listing failed with HTTP ${res.status}`);
+			}
+			const data = (JSON.parse(await res.text()) as { data?: { id?: unknown }[] }).data ?? [];
+			return data
+				.map((entry) => entry.id)
+				.filter((id): id is string => typeof id === "string")
+				.map((id) => modelId(id));
+		},
+	};
+}
