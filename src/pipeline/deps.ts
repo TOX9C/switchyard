@@ -16,7 +16,9 @@ import { getSetting } from "../storage/settings.ts";
 import type { CallRecorder } from "../logs/recorder.ts";
 
 export const DEFAULT_SESSION_TTL_MS = 5 * 60_000;
-export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 90_000;
+// NVIDIA queues some models (Kimi K3.1 Pro) for about 90 s before the first
+// byte, so the limit must sit well above that. CLIProxyAPI sets none at all.
+export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 300_000;
 export const MAX_ATTEMPTS = 8;
 
 // Providers whose quota windows make soonest-reset the sensible default.

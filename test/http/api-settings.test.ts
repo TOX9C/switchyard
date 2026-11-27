@@ -43,7 +43,7 @@ test("GET /api/settings returns defaults and per-provider strategies", async (t)
 	const settings = res.json() as Record<string, unknown>;
 	assert.equal(settings["routing.sessionTtlMs"], 42_000);
 	assert.equal(settings["routing.rebindOn"], "any");
-	assert.equal(settings["pipeline.firstByteTimeoutMs"], 120_000);
+	assert.equal(settings["routing.firstByteTimeoutMs"], 300_000);
 	assert.equal(settings["logs.retentionDays"], 7);
 	assert.equal(settings["logs.retentionBytes"], 2 * 1024 * 1024 * 1024);
 	assert.equal(settings["logs.retentionFailedDays"], 30);
@@ -93,7 +93,7 @@ test("PATCH /api/settings rejects unknown keys and bad values", async (t) => {
 		{ "routing.sessionTtlMs": 1.5 },
 		{ "routing.sessionTtlMs": "60000" },
 		{ "routing.rebindOn": "sometimes" },
-		{ "pipeline.firstByteTimeoutMs": 0 },
+		{ "routing.firstByteTimeoutMs": 0 },
 		{ "logs.retentionDays": 0 },
 		{ "logs.retentionBytes": -1 },
 		{ "logs.retentionFailedDays": 3.14 },

@@ -1,6 +1,7 @@
 // Settings admin API: the known dashboard settings keys with defaults and
 // validation. Stored as individual settings rows; GET always returns the
 // effective values, PATCH applies a validated subset.
+import { DEFAULT_FIRST_BYTE_TIMEOUT_MS, DEFAULT_SESSION_TTL_MS } from "../pipeline/deps.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import { listProviders } from "../storage/providers.ts";
@@ -26,9 +27,9 @@ const REBIND_ON: ReadonlySet<string> = new Set(["any", "quota", "never"]);
 const STRATEGY_PREFIX = "routing.strategy.";
 
 export const DEFAULTS = {
-	"routing.sessionTtlMs": 300_000,
+	"routing.sessionTtlMs": DEFAULT_SESSION_TTL_MS,
 	"routing.rebindOn": "any",
-	"pipeline.firstByteTimeoutMs": 120_000,
+	"routing.firstByteTimeoutMs": DEFAULT_FIRST_BYTE_TIMEOUT_MS,
 	"logs.retentionDays": 7,
 	"logs.retentionBytes": 2 * 1024 * 1024 * 1024,
 	"logs.retentionFailedDays": 30,
@@ -54,8 +55,8 @@ function validateScalar(key: ScalarKey, value: unknown): string | null {
 	switch (key) {
 		case "routing.sessionTtlMs":
 			return intInRange(value, 1_000, 86_400_000) ? null : "routing.sessionTtlMs must be an integer between 1000 and 86400000";
-		case "pipeline.firstByteTimeoutMs":
-			return intInRange(value, 1_000, 600_000) ? null : "pipeline.firstByteTimeoutMs must be an integer between 1000 and 600000";
+		case "routing.firstByteTimeoutMs":
+			return intInRange(value, 1_000, 600_000) ? null : "routing.firstByteTimeoutMs must be an integer between 1000 and 600000";
 		case "logs.retentionDays":
 			return intInRange(value, 1, 3_650) ? null : "logs.retentionDays must be an integer between 1 and 3650";
 		case "logs.retentionFailedDays":
