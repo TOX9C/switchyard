@@ -1,0 +1,18 @@
+{
+	"candidates": [
+		{
+			"content": {
+				"role": "model",
+				"parts": [
+					{ "text": "Let me check. ", "thought": true },
+					{ "text": "The answer is 42.", "thoughtSignature": "sig-abc" },
+					{ "functionCall": { "name": "get_weather", "args": { "city": "Paris" } }, "thoughtSignature": "sig-fn" }
+				]
+			},
+			"finishReason": "STOP"
+		}
+	],
+	"usageMetadata": { "promptTokenCount": 30, "candidatesTokenCount": 12, "thoughtsTokenCount": 5, "cachedContentTokenCount": 6 },
+	"responseId": "resp-1",
+	"modelVersion": "gemini-2.5-pro"
+}

@@ -1,0 +1,17 @@
+{
+	"id": "chatcmpl-1",
+	"object": "chat.completion",
+	"model": "gpt-4o",
+	"choices": [
+		{
+			"index": 0,
+			"message": {
+				"role": "assistant",
+				"content": "Hello! How can I help?",
+				"reasoning_content": "thinking about it"
+			},
+			"finish_reason": "stop"
+		}
+	],
+	"usage": { "prompt_tokens": 20, "completion_tokens": 8, "prompt_tokens_details": { "cached_tokens": 4 } }
+}
