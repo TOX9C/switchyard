@@ -13,6 +13,7 @@ export type LogsQuery = {
 	model?: string;
 	account?: string;
 	client?: string;
+	session?: string;
 	q?: string;
 	sort?: "time" | "duration" | "tps" | "tokens";
 	order?: "asc" | "desc";

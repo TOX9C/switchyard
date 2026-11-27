@@ -17,13 +17,19 @@ type Spec = {
 	validate?: (value: unknown) => string | null;
 };
 
+// Client-side mirrors of the ranges enforced by src/http/api-settings.ts.
+const intIn = (min: number, max: number) => (v: unknown) =>
+	typeof v === "number" && Number.isInteger(v) && v >= min && v <= max
+		? null
+		: `must be an integer between ${min} and ${max}`;
+
 const KNOWN: Spec[] = [
 	{
 		key: "routing.sessionTtlMs",
 		label: "Session TTL",
 		desc: "How long a client session stays bound to one account, in milliseconds.",
 		kind: "number",
-		validate: (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? null : "must be a positive number"),
+		validate: intIn(1_000, 86_400_000),
 	},
 	{
 		key: "routing.rebindOn",
@@ -34,25 +40,32 @@ const KNOWN: Spec[] = [
 		validate: (v) => (typeof v === "string" && ["any", "quota", "never"].includes(v) ? null : "must be any, quota or never"),
 	},
 	{
+		key: "routing.firstByteTimeoutMs",
+		label: "First-byte timeout",
+		desc: "How long a request waits for the first upstream byte before failing over, in milliseconds.",
+		kind: "number",
+		validate: intIn(1_000, 600_000),
+	},
+	{
 		key: "logs.retentionDays",
 		label: "Log retention (days)",
 		desc: "Completed calls older than this are pruned.",
 		kind: "number",
-		validate: (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? null : "must be ≥ 0"),
+		validate: intIn(1, 3_650),
 	},
 	{
 		key: "logs.retentionBytes",
 		label: "Log retention (bytes)",
 		desc: "Total call-log storage cap; oldest rows prune first.",
 		kind: "number",
-		validate: (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? null : "must be ≥ 0"),
+		validate: intIn(0, 1_099_511_627_776),
 	},
 	{
 		key: "logs.retentionFailedDays",
 		label: "Failed log retention (days)",
 		desc: "Failed and cancelled calls are kept longer for debugging.",
 		kind: "number",
-		validate: (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? null : "must be ≥ 0"),
+		validate: intIn(1, 3_650),
 	},
 ];
 

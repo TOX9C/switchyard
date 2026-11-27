@@ -1,9 +1,14 @@
-import { del, get, patch, post } from "./http.ts";
+import { del, get, patch, post, qs } from "./http.ts";
 import type {
+	AccountResponse,
 	AccountView,
 	AccountsResponse,
+	ClearedResponse,
+	DeletedResponse,
+	ModelClearedResponse,
 	OAuthCompleteResponse,
 	OAuthStartResponse,
+	ProviderResponse,
 	ProviderView,
 	ProvidersResponse,
 } from "./types.ts";
@@ -18,9 +23,11 @@ export function getAccounts(signal?: AbortSignal): Promise<AccountsResponse> {
 
 export function updateProvider(
 	id: string,
-	patchBody: Partial<Pick<ProviderView, "enabled" | "strategy" | "baseUrl" | "defaultProtocol" | "label">>,
-): Promise<unknown> {
-	return patch(`/api/providers/${encodeURIComponent(id)}`, patchBody);
+	patchBody: Partial<
+		Pick<ProviderView, "enabled" | "baseUrl" | "defaultProtocol" | "label"> & { strategy: string | null }
+	>,
+): Promise<ProviderResponse> {
+	return patch<ProviderResponse>(`/api/providers/${encodeURIComponent(id)}`, patchBody);
 }
 
 export function updateAccount(
@@ -29,33 +36,59 @@ export function updateAccount(
 		enabled?: boolean;
 		priority?: number;
 		label?: string;
-		clearAccountBench?: boolean;
-		clearModelBench?: string;
 	},
-): Promise<unknown> {
-	return patch(`/api/accounts/${encodeURIComponent(id)}`, patchBody);
+): Promise<AccountResponse> {
+	return patch<AccountResponse>(`/api/accounts/${encodeURIComponent(id)}`, patchBody);
 }
 
 export function addAccount(body: {
-	providerId: string;
+	provider: string;
+	apiKey: string;
 	label?: string;
-	secret: string;
 	priority?: number;
-}): Promise<unknown> {
-	return post("/api/accounts", body);
+	enabled?: boolean;
+}): Promise<AccountResponse> {
+	return post<AccountResponse>("/api/accounts", body);
 }
 
-export function deleteAccount(id: string): Promise<unknown> {
-	return del(`/api/accounts/${encodeURIComponent(id)}`);
+export function deleteAccount(id: string): Promise<DeletedResponse> {
+	return del<DeletedResponse>(`/api/accounts/${encodeURIComponent(id)}`);
+}
+
+export function clearAccountBench(id: string): Promise<ClearedResponse> {
+	return post<ClearedResponse>(`/api/accounts/${encodeURIComponent(id)}/clear`, {});
+}
+
+export function clearModelBench(id: string, model: string): Promise<ModelClearedResponse> {
+	return post<ModelClearedResponse>(
+		`/api/accounts/${encodeURIComponent(id)}/models/clear${qs({ model })}`,
+		{});
 }
 
 export function oauthStart(providerId: string): Promise<OAuthStartResponse> {
 	return post<OAuthStartResponse>(`/api/oauth/${encodeURIComponent(providerId)}/start`, {});
 }
 
-export function oauthComplete(providerId: string, redirectUrl: string): Promise<OAuthCompleteResponse> {
-	return post<OAuthCompleteResponse>(`/api/oauth/${encodeURIComponent(providerId)}/complete`, {
-		redirectUrl,
-	});
+// `code` accepts a bare code, Claude's `code#state` paste, or the full
+// redirect URL — the server extracts the state itself.
+export function oauthComplete(providerId: string, code: string): Promise<OAuthCompleteResponse> {
+	return post<OAuthCompleteResponse>(`/api/oauth/${encodeURIComponent(providerId)}/complete`, { code });
 }
 
+// ---- AccountView display helpers ----
+
+export function accountTitle(account: AccountView): string {
+	return account.label !== "" ? account.label : account.id;
+}
+
+export function accountKeyTail(account: AccountView): string | null {
+	return account.credential.kind === "api-key" ? account.credential.keyTail : null;
+}
+
+export function accountEmail(account: AccountView): string | null {
+	return account.credential.kind === "oauth" ? account.credential.email : null;
+}
+
+export function accountTokenExpiresAt(account: AccountView): number | null {
+	return account.credential.kind === "oauth" ? account.credential.expiresAt : null;
+}

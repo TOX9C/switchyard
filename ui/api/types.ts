@@ -174,56 +174,115 @@ export type QuotaRefreshResult = QuotaSnapshot & {
 	accountsSampled: number;
 };
 
-// ---- Management APIs (parallel worker; shapes per the rebuild brief) ----
+// ---- Management APIs: mirrors src/http/api-*.ts exactly ----
 
 export type ProviderView = {
 	id: string;
 	label: string;
 	enabled: boolean;
+	custom: boolean;
+	oauthCapable: boolean;
 	aliases: string[];
 	baseUrl: string | null;
 	defaultProtocol: string | null;
 	strategy: string;
-	accounts: { enabled: number; benched: number; broken: number };
+	accounts: { total: number; enabled: number; benched: number; broken: number };
 };
+
+export type CredentialView =
+	| { kind: "api-key"; keyTail: string }
+	| { kind: "oauth"; email: string | null; expiresAt: number | null }
+	| { kind: "unknown" };
+
+export type AccountBench = { reason: string | null; until: number; active: boolean };
 
 export type ModelBench = {
 	model: string;
-	reason: string;
-	until: number;
-	lastStatus: number | null;
-	lastSummary: string | null;
+	reason: string | null;
+	until: number | null;
+	active: boolean;
+	lastError: { status: number | null; summary: string } | null;
 };
-
-export type AccountBench = { reason: string; until: number } | null;
 
 export type AccountView = {
 	id: string;
-	providerId: string;
+	provider: string;
 	label: string;
 	priority: number;
 	enabled: boolean;
-	keyHint?: string | null;
-	email?: string | null;
-	tokenExpiresAt: number | null;
-	accountBench: AccountBench;
-	modelBenches: ModelBench[];
+	credential: CredentialView;
+	bench: AccountBench | null;
+	models: ModelBench[];
 	lastUsedAt: number | null;
 };
 
 export type ProvidersResponse = { providers: ProviderView[] };
+export type ProviderResponse = { provider: ProviderView };
 export type AccountsResponse = { accounts: AccountView[] };
+export type AccountResponse = { account: AccountView };
+export type DeletedResponse = { deleted: true };
+export type ClearedResponse = { cleared: true };
+export type ModelClearedResponse = { cleared: boolean };
 export type SettingsResponse = Record<string, unknown>;
 
-export type OverviewProblem = Record<string, unknown>;
-
-export type OverviewResponse = {
-	brokenAccounts: OverviewProblem[];
-	benchedAccounts: OverviewProblem[];
-	failedLastHour: { count: number; latest: OverviewProblem[] };
-	exhaustedPools: OverviewProblem[];
-	today: { requests: number; tokens: unknown };
+export type OverviewBenchEntry = {
+	accountId: string;
+	provider: string;
+	label: string;
+	reason: string | null;
+	until: number;
 };
 
-export type OAuthStartResponse = { authUrl?: string; url?: string; state?: string };
-export type OAuthCompleteResponse = { ok?: boolean; accountId?: string };
+export type OverviewModelBenchEntry = OverviewBenchEntry & { model: string };
+
+export type OverviewFailedCall = {
+	id: string;
+	startedAt: number;
+	provider: string;
+	model: string;
+	accountLabel: string | null;
+	status: number | null;
+	failure: string | null;
+	errorSummary: string | null;
+};
+
+export type OverviewExhaustedPool = {
+	providerId: string;
+	accountId: string;
+	accountLabel: string | null;
+	pool: string;
+	model: string | null;
+	usedFraction: number | null;
+	remaining: number | null;
+	resetAt: number | null;
+	at: number;
+};
+
+export type OverviewResponse = {
+	generatedAt: number;
+	accounts: {
+		broken: OverviewBenchEntry[];
+		benched: OverviewBenchEntry[];
+		modelBenches: OverviewModelBenchEntry[];
+	};
+	failedCalls: {
+		lastHour: number;
+		latest: OverviewFailedCall[];
+	};
+	exhaustedPools: OverviewExhaustedPool[];
+	today: {
+		requests: number;
+		failures: number;
+		inputTokens: number;
+		outputTokens: number;
+		totalTokens: number;
+	};
+};
+
+export type OAuthStartResponse = { authUrl: string; state: string; redirectUri: string };
+export type OAuthCompleteResponse = {
+	provider: string;
+	accountId: string;
+	label: string;
+	email: string | null;
+};

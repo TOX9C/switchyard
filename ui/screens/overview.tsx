@@ -1,74 +1,92 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { JSX } from "preact";
+import type { ComponentChildren, JSX } from "preact";
 import { subscribeLogs } from "../api/logs.ts";
 import { getOverview } from "../api/overview.ts";
-import type { OverviewResponse } from "../api/types.ts";
+import type {
+	OverviewBenchEntry,
+	OverviewExhaustedPool,
+	OverviewFailedCall,
+	OverviewModelBenchEntry,
+	OverviewResponse,
+} from "../api/types.ts";
 import { Card, CardHeader, Empty, Icon, ProviderMark } from "../components.tsx";
-import { isRecord } from "../api/http.ts";
-import { formatCount, formatRelative, formatTokens, UNKNOWN } from "../format.ts";
+import { formatCount, formatPercent, formatRelative, formatTokens } from "../format.ts";
 
-// Defensive summaries for the parallel-worker overview payload: items are
-// records whose exact fields land with /api/overview; we read common keys.
-function pickString(item: Record<string, unknown>, keys: string[]): string | null {
-	for (const k of keys) {
-		const v = item[k];
-		if (typeof v === "string" && v !== "") return v;
-		if (typeof v === "number") return String(v);
-	}
-	return null;
-}
-
-function ProblemRow(props: { item: unknown; tone: "bad" | "low" }): JSX.Element {
-	const rec = isRecord(props.item) ? props.item : {};
-	const name =
-		pickString(rec, ["label", "name", "accountLabel", "email"]) ??
-		pickString(rec, ["accountId", "id", "providerId", "pool", "model"]) ??
-		"item";
-	const metaParts: string[] = [];
-	const provider = pickString(rec, ["providerId", "provider"]);
-	const model = pickString(rec, ["model"]);
-	const reason = pickString(rec, ["reason", "error", "errorSummary", "failure", "summary"]);
-	const until = typeof rec.until === "number" ? rec.until : typeof rec.resetAt === "number" ? rec.resetAt : null;
-	if (provider !== null) metaParts.push(provider);
-	if (model !== null) metaParts.push(model);
-	if (reason !== null) metaParts.push(reason);
-	if (until !== null) metaParts.push(`until ${formatRelative(until, Date.now())}`);
+function BenchRow(props: { item: OverviewBenchEntry | OverviewModelBenchEntry; tone: "bad" | "low" }): JSX.Element {
+	const model = "model" in props.item ? props.item.model : null;
 	return (
 		<div class="problem">
 			<span class={`dot ${props.tone}`} />
-			{provider !== null && <ProviderMark id={provider} />}
-			<span class="p-name">{name}</span>
-			<span class="p-meta">{metaParts.join(" · ")}</span>
+			<ProviderMark id={props.item.provider} />
+			<span class="p-name">{props.item.label}</span>
+			<span class="p-meta">
+				{props.item.provider}
+				{model !== null && ` · ${model}`}
+				{props.item.reason !== null && ` · ${props.item.reason}`}
+				{` · until ${formatRelative(props.item.until, Date.now())}`}
+			</span>
 			<span class="spacer" />
 		</div>
 	);
 }
 
-function ProblemCard(props: { title: string; icon: string; items: unknown[]; tone: "bad" | "low"; empty?: string }): JSX.Element {
+function FailedCallRow(props: { item: OverviewFailedCall }): JSX.Element {
+	const c = props.item;
+	const meta = [
+		c.provider,
+		c.accountLabel,
+		c.status !== null ? `HTTP ${c.status}` : null,
+		c.failure,
+		c.errorSummary,
+		formatRelative(c.startedAt, Date.now()),
+	].filter((part): part is string => part !== null && part !== "");
 	return (
-		<Card>
-			<CardHeader title={props.title} sub={props.items.length === 0 ? props.empty : `${props.items.length} item${props.items.length === 1 ? "" : "s"}`} />
-			{props.items.length === 0 ? (
-				<div class="ok-banner"><Icon name="check" size={15} /> {props.empty ?? "None"}</div>
-			) : (
-				<div class="problem-list">
-					{props.items.map((item, i) => <ProblemRow key={i} item={item} tone={props.tone} />)}
-				</div>
-			)}
-		</Card>
+		<div class="problem">
+			<span class="dot bad" />
+			<ProviderMark id={c.provider} />
+			<span class="p-name mono">{c.model}</span>
+			<span class="p-meta">{meta.join(" · ")}</span>
+			<span class="spacer" />
+		</div>
 	);
 }
 
-function tokenTotal(tokens: unknown): string {
-	if (typeof tokens === "number" && Number.isFinite(tokens)) return formatTokens(tokens);
-	if (isRecord(tokens)) {
-		const total = tokens.total;
-		if (typeof total === "number") return formatTokens(total);
-		const parts = ["input", "output", "uncached", "cacheRead", "cacheWrite", "reasoning", "nonReasoning"]
-			.map((k) => (typeof tokens[k] === "number" ? tokens[k] as number : 0));
-		return formatTokens(parts.reduce((a, b) => a + b, 0));
-	}
-	return UNKNOWN;
+function PoolRow(props: { item: OverviewExhaustedPool }): JSX.Element {
+	const p = props.item;
+	const meta = [
+		p.providerId,
+		p.accountLabel ?? p.accountId,
+		p.model,
+		p.usedFraction !== null ? `${formatPercent(p.usedFraction)} used` : null,
+		p.resetAt !== null ? `resets ${formatRelative(p.resetAt, Date.now())}` : null,
+	].filter((part): part is string => part !== null && part !== "");
+	return (
+		<div class="problem">
+			<span class="dot low" />
+			<ProviderMark id={p.providerId} />
+			<span class="p-name mono">{p.pool}</span>
+			<span class="p-meta">{meta.join(" · ")}</span>
+			<span class="spacer" />
+		</div>
+	);
+}
+
+function ProblemCard(props: {
+	title: string;
+	count: number;
+	empty: string;
+	children: ComponentChildren;
+}): JSX.Element {
+	return (
+		<Card>
+			<CardHeader title={props.title} sub={props.count === 0 ? props.empty : `${props.count} item${props.count === 1 ? "" : "s"}`} />
+			{props.count === 0 ? (
+				<div class="ok-banner"><Icon name="check" size={15} /> {props.empty}</div>
+			) : (
+				<div class="problem-list">{props.children}</div>
+			)}
+		</Card>
+	);
 }
 
 export function OverviewScreen(): JSX.Element {
@@ -106,14 +124,13 @@ export function OverviewScreen(): JSX.Element {
 		return unsub;
 	}, []);
 
-	const problemCount =
-		(data?.brokenAccounts.length ?? 0) +
-		(data?.benchedAccounts.length ?? 0) +
-		(data?.failedLastHour.count ?? 0) +
-		(data?.exhaustedPools.length ?? 0);
-
-	const todayRequests = data?.today.requests ?? null;
-	const todayTokens = data === null ? null : tokenTotal(data.today.tokens);
+	const problemCount = data === null
+		? 0
+		: data.accounts.broken.length +
+			data.accounts.benched.length +
+			data.accounts.modelBenches.length +
+			data.failedCalls.latest.length +
+			data.exhaustedPools.length;
 
 	return (
 		<div class="page">
@@ -125,7 +142,7 @@ export function OverviewScreen(): JSX.Element {
 				{inFlight > 0 && <span class="chip chip-live"><span class="live-dot live" />{inFlight} in flight</span>}
 			</header>
 
-			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error} — the overview API may still be rolling out; other screens are unaffected.</div>}
+			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
 			{data === null && error === null && <Empty title="Loading…" />}
 
 			{data !== null && (
@@ -136,23 +153,34 @@ export function OverviewScreen(): JSX.Element {
 						</div>
 					) : (
 						<div class="grid-2">
-							<ProblemCard title="Broken accounts" icon="alert" tone="bad" items={data.brokenAccounts} empty="No broken accounts" />
-							<ProblemCard title="Benched accounts" icon="clock" tone="low" items={data.benchedAccounts} empty="Nothing benched" />
-							<ProblemCard title="Failed requests · last hour" icon="alert" tone="bad" items={data.failedLastHour.latest} empty="No failures in the last hour" />
-							<ProblemCard title="Exhausted pools" icon="quota" tone="low" items={data.exhaustedPools} empty="No exhausted pools" />
+							<ProblemCard title="Broken accounts" count={data.accounts.broken.length} empty="No broken accounts">
+								{data.accounts.broken.map((b) => <BenchRow key={b.accountId} item={b} tone="bad" />)}
+							</ProblemCard>
+							<ProblemCard title="Benched accounts" count={data.accounts.benched.length} empty="Nothing benched">
+								{data.accounts.benched.map((b) => <BenchRow key={b.accountId} item={b} tone="low" />)}
+							</ProblemCard>
+							<ProblemCard title="Model benches" count={data.accounts.modelBenches.length} empty="No model benches">
+								{data.accounts.modelBenches.map((b) => <BenchRow key={`${b.accountId}:${b.model}`} item={b} tone="low" />)}
+							</ProblemCard>
+							<ProblemCard title="Failed requests · last hour" count={data.failedCalls.lastHour} empty="No failures in the last hour">
+								{data.failedCalls.latest.map((c) => <FailedCallRow key={c.id} item={c} />)}
+							</ProblemCard>
+							<ProblemCard title="Exhausted pools" count={data.exhaustedPools.length} empty="No exhausted pools">
+								{data.exhaustedPools.map((p) => <PoolRow key={`${p.providerId}:${p.accountId}:${p.pool}`} item={p} />)}
+							</ProblemCard>
 						</div>
 					)}
 
 					<div class="tiles">
 						<div class="tile">
 							<div class="tile-k">Requests today</div>
-							<div class="tile-v">{todayRequests === null ? UNKNOWN : formatCount(todayRequests)}</div>
-							<div class="tile-s">{data.failedLastHour.count} failed in the last hour</div>
+							<div class="tile-v">{formatCount(data.today.requests)}</div>
+							<div class="tile-s">{data.today.failures} failed today · {data.failedCalls.lastHour} failed in the last hour</div>
 						</div>
 						<div class="tile">
 							<div class="tile-k">Tokens today</div>
-							<div class="tile-v">{todayTokens ?? UNKNOWN}</div>
-							<div class="tile-s">as reported by usage accounting</div>
+							<div class="tile-v">{formatTokens(data.today.totalTokens)}</div>
+							<div class="tile-s">{formatTokens(data.today.inputTokens)} in · {formatTokens(data.today.outputTokens)} out</div>
 						</div>
 					</div>
 				</>

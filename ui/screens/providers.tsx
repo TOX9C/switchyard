@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import {
+	accountEmail,
+	accountKeyTail,
+	accountTitle,
+	accountTokenExpiresAt,
 	addAccount,
+	clearAccountBench,
+	clearModelBench,
 	deleteAccount,
 	getAccounts,
 	getProviders,
@@ -20,13 +26,7 @@ const STRATEGIES = [
 	{ value: "soonest-reset", label: "Soonest reset" },
 ] as const;
 
-const OAUTH_PROVIDERS = new Set(["antigravity", "agy", "claude-code"]);
-
-function accountTitle(a: AccountView): string {
-	return a.label || a.email || a.keyHint || a.id;
-}
-
-function AccountRow(props: { account: AccountView; provider: string; now: number; onChanged: () => void }): JSX.Element {
+function AccountRow(props: { account: AccountView; now: number; onChanged: () => void }): JSX.Element {
 	const { account: a, now, onChanged } = props;
 	const [priority, setPriority] = useState(String(a.priority));
 	const [busy, setBusy] = useState(false);
@@ -51,44 +51,55 @@ function AccountRow(props: { account: AccountView; provider: string; now: number
 		void run(() => updateAccount(a.id, { priority: n }));
 	};
 
+	const keyTail = accountKeyTail(a);
+	const email = accountEmail(a);
+	const tokenExpiresAt = accountTokenExpiresAt(a);
+	const title = accountTitle(a);
+	// The API lists every recorded model state; only entries with a bench
+	// timestamp are worth showing (active or recently expired).
+	const modelBenches = a.models.filter((m) => m.until !== null);
+
 	return (
 		<div class="acct">
 			<div class="acct-h">
-				<span class="acct-name">{accountTitle(a)}</span>
-				{a.keyHint != null && a.keyHint !== "" && <span class="mono dim">{a.keyHint}</span>}
-				{a.email != null && <span class="dim">{a.email}</span>}
+				<span class="acct-name">{title}</span>
+				{keyTail !== null && <span class="mono dim">{keyTail}</span>}
+				{email !== null && <span class="dim">{email}</span>}
 				<span class="acct-meta">
 					{idShort(a.id)}
-					{a.tokenExpiresAt !== null && ` · token ${a.tokenExpiresAt > now ? `expires ${formatTimeLeft(a.tokenExpiresAt, now)}` : "expired"}`}
+					{tokenExpiresAt !== null && ` · token ${tokenExpiresAt > now ? `expires ${formatTimeLeft(tokenExpiresAt, now)}` : "expired"}`}
 					{a.lastUsedAt !== null && ` · last used ${formatDateTime(a.lastUsedAt)}`}
 				</span>
 				<span class="spacer" style={{ flex: 1 }} />
-				<Toggle on={a.enabled} label={`Enable ${accountTitle(a)}`} onChange={(on) => void run(() => updateAccount(a.id, { enabled: on }))} />
+				<Toggle on={a.enabled} label={`Enable ${title}`} onChange={(on) => void run(() => updateAccount(a.id, { enabled: on }))} />
 				<Btn size="sm" variant="danger" disabled={busy} onClick={() => void run(() => deleteAccount(a.id))}>Delete</Btn>
 			</div>
 
-			{a.accountBench !== null && (
+			{a.bench !== null && (
 				<div class="bench-list">
-					<div class="bench">
+					<div class={a.bench.active ? "bench" : "bench dim"}>
 						<Icon name="alert" size={13} />
-						<span>Account benched — {a.accountBench.reason}</span>
-						<span class="dim">{formatTimeLeft(a.accountBench.until, now)}</span>
+						<span>Account benched{a.bench.reason !== null ? ` — ${a.bench.reason}` : ""}</span>
+						<span class="dim">{a.bench.active ? formatTimeLeft(a.bench.until, now) : "expired"}</span>
 						<span class="spacer" style={{ flex: 1 }} />
-						<Btn size="sm" disabled={busy} onClick={() => void run(() => updateAccount(a.id, { clearAccountBench: true }))}>Clear bench</Btn>
+						<Btn size="sm" disabled={busy} onClick={() => void run(() => clearAccountBench(a.id))}>Clear bench</Btn>
 					</div>
 				</div>
 			)}
 
-			{a.modelBenches.length > 0 && (
+			{modelBenches.length > 0 && (
 				<div class="bench-list">
-					{a.modelBenches.map((b) => (
-						<div class="bench" key={b.model}>
+					{modelBenches.map((b) => (
+						<div class={b.active ? "bench" : "bench dim"} key={b.model}>
 							<Icon name="alert" size={13} />
 							<span class="model">{b.model}</span>
-							<span>{b.reason}{b.lastStatus !== null ? ` · HTTP ${b.lastStatus}` : ""}{b.lastSummary !== null ? ` — ${b.lastSummary}` : ""}</span>
-							<span class="dim">{formatTimeLeft(b.until, now)}</span>
+							<span>
+								{b.reason ?? "benched"}
+								{b.lastError !== null ? ` · HTTP ${b.lastError.status ?? "?"} — ${b.lastError.summary}` : ""}
+							</span>
+							<span class="dim">{b.active ? formatTimeLeft(b.until ?? 0, now) : "expired"}</span>
 							<span class="spacer" style={{ flex: 1 }} />
-							<Btn size="sm" disabled={busy} onClick={() => void run(() => updateAccount(a.id, { clearModelBench: b.model }))}>Clear</Btn>
+							<Btn size="sm" disabled={busy} onClick={() => void run(() => clearModelBench(a.id, b.model))}>Clear</Btn>
 						</div>
 					))}
 				</div>
@@ -128,7 +139,11 @@ function AddKeyForm(props: { providerId: string; onAdded: () => void }): JSX.Ele
 		setBusy(true);
 		setError(null);
 		try {
-			await addAccount({ providerId: props.providerId, secret: secret.trim(), ...(label.trim() === "" ? {} : { label: label.trim() }) });
+			await addAccount({
+				provider: props.providerId,
+				apiKey: secret.trim(),
+				...(label.trim() === "" ? {} : { label: label.trim() }),
+			});
 			setSecret("");
 			setLabel("");
 			setDone(true);
@@ -168,9 +183,8 @@ function OAuthBox(props: { providerId: string; onDone: () => void }): JSX.Elemen
 		setError(null);
 		try {
 			const res = await oauthStart(props.providerId);
-			const url = res.authUrl ?? res.url ?? null;
-			setAuthUrl(url);
-			if (url !== null) window.open(url, "_blank", "noopener");
+			setAuthUrl(res.authUrl);
+			window.open(res.authUrl, "_blank", "noopener");
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "failed to start sign-in");
 		} finally {
@@ -233,17 +247,7 @@ function ProviderCard(props: {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
-	const counts = useMemo(() => {
-		let enabled = 0, benched = 0, broken = 0;
-		for (const a of props.accounts) {
-			if (!a.enabled) continue;
-			enabled += 1;
-			if (a.accountBench !== null) benched += 1;
-			if (a.modelBenches.some((b) => b.lastStatus !== null && b.lastStatus >= 400)) broken += 1;
-		}
-		return { enabled, benched, broken, total: props.accounts.length };
-	}, [props.accounts]);
-
+	const counts = p.accounts;
 	const summary = `${counts.total} account${counts.total === 1 ? "" : "s"} · ${counts.enabled} enabled · ${counts.benched} benched · ${counts.broken} broken`;
 
 	const saveStrategy = async (value: string) => {
@@ -295,17 +299,17 @@ function ProviderCard(props: {
 						{error !== null && <span class="field-error">{error}</span>}
 					</div>
 
-					{OAUTH_PROVIDERS.has(p.id) && <OAuthBox providerId={p.id} onDone={onChanged} />}
+					{p.oauthCapable && <OAuthBox providerId={p.id} onDone={onChanged} />}
 
 					{props.accounts.length === 0 ? (
-						<Empty icon="key" title="No accounts" sub="Add an API key or sign in with OAuth." />
+						<Empty icon="key" title="No accounts" sub={p.oauthCapable ? "Sign in with OAuth to add an account." : "Add an API key to start routing."} />
 					) : (
 						props.accounts.map((a) => (
-							<AccountRow key={a.id} account={a} provider={p.id} now={now} onChanged={onChanged} />
+							<AccountRow key={a.id} account={a} now={now} onChanged={onChanged} />
 						))
 					)}
 
-					<AddKeyForm providerId={p.id} onAdded={onChanged} />
+					{!p.oauthCapable && <AddKeyForm providerId={p.id} onAdded={onChanged} />}
 				</div>
 			)}
 		</Card>
@@ -334,9 +338,9 @@ export function ProvidersScreen(): JSX.Element {
 	const byProvider = useMemo(() => {
 		const map = new Map<string, AccountView[]>();
 		for (const a of accounts) {
-			const list = map.get(a.providerId) ?? [];
+			const list = map.get(a.provider) ?? [];
 			list.push(a);
-			map.set(a.providerId, list);
+			map.set(a.provider, list);
 		}
 		return map;
 	}, [accounts]);
