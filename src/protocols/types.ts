@@ -1,0 +1,35 @@
+import type { SseEvent } from "./sse.ts";
+
+// Wire formats. Antigravity speaks Gemini inside an envelope; its executor
+// wraps and unwraps, so translators only target "gemini".
+export type Protocol = "openai-chat" | "openai-responses" | "anthropic" | "gemini";
+export type ClientProtocol = "openai-chat" | "openai-responses" | "anthropic";
+
+export type TranslateContext = {
+	model: string;
+	stream: boolean;
+};
+
+// Raw usage as the upstream reported it. Token accounting reads it later.
+export type RawUsage = { protocol: Protocol; usage: unknown };
+
+export type StreamEnd = {
+	events: SseEvent[];
+	// True when the upstream sent its terminal frame ([DONE], message_stop,
+	// response.completed, Gemini finishReason). False means stream_truncated.
+	terminated: boolean;
+	usage: RawUsage | null;
+};
+
+export interface StreamTranslator {
+	push(event: SseEvent): SseEvent[];
+	finish(): StreamEnd;
+}
+
+export interface Translator {
+	readonly from: ClientProtocol;
+	readonly to: Protocol;
+	request(body: unknown, ctx: TranslateContext): unknown;
+	response(body: unknown, ctx: TranslateContext): { body: unknown; usage: RawUsage | null };
+	stream(ctx: TranslateContext): StreamTranslator;
+}
