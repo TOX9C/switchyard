@@ -9,6 +9,7 @@ import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts
 import { deleteProvider, getProvider, listProviders, updateProviderConfig, upsertProvider, type ProviderRecord } from "../storage/providers.ts";
 import { getSetting, putSetting } from "../storage/settings.ts";
 import { KNOWN_PROTOCOLS, isRecord } from "../pipeline/prepare.ts";
+import { STRATEGIES, STRATEGY_NAMES } from "../routing/strategies.ts";
 
 export type ProviderRoutesDeps = {
 	db: DatabaseSync;
@@ -24,7 +25,6 @@ const BUILTIN_PROVIDER_IDS: ReadonlySet<string> = new Set([
 ]);
 
 const OAUTH_CAPABLE: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
-const STRATEGIES: ReadonlySet<string> = new Set(["round-robin", "fill-first", "soonest-reset"]);
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const PROVIDER_ALIAS_PREFIX = "provider_alias.";
 const STRATEGY_PREFIX = "routing.strategy.";
@@ -140,6 +140,12 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			return { providers: listProviders(deps.db).map((record) => providerView(deps.db, record, aliases, at)) };
 		});
 
+		// The selectable account-fallback strategies, straight from
+		// src/routing/strategies.ts so the UI never hard-codes the list.
+		app.get("/api/providers/strategies", async () => ({
+			strategies: STRATEGIES.map(({ name, description }) => ({ name, description })),
+		}));
+
 		app.post("/api/providers", async (request: FastifyRequest, reply: FastifyReply) => {
 			const body = isRecord(request.body) ? request.body : null;
 			if (body === null) return sendError(reply, 400, "body must be a JSON object");
@@ -213,10 +219,10 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			if (body.strategy !== undefined) {
 				if (body.strategy === null) {
 					deps.db.prepare("DELETE FROM settings WHERE key = ?").run(`${STRATEGY_PREFIX}${record.id}`);
-				} else if (typeof body.strategy === "string" && STRATEGIES.has(body.strategy)) {
+				} else if (typeof body.strategy === "string" && STRATEGY_NAMES.has(body.strategy)) {
 					putSetting(deps.db, `${STRATEGY_PREFIX}${record.id}`, body.strategy, now());
 				} else {
-					return sendError(reply, 400, "strategy must be one of round-robin, fill-first, soonest-reset, or null");
+					return sendError(reply, 400, `strategy must be one of ${STRATEGIES.map((s) => s.name).join(", ")}, or null`);
 				}
 			}
 			const at = now();

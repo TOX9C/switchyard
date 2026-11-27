@@ -8,6 +8,7 @@ import { listProviders } from "../storage/providers.ts";
 import { getSetting, putSetting } from "../storage/settings.ts";
 import { defaultStrategyFor } from "../pipeline/deps.ts";
 import { isRecord } from "../pipeline/prepare.ts";
+import { STRATEGIES, STRATEGY_NAMES } from "../routing/strategies.ts";
 
 export type SettingsRoutesDeps = {
 	db: DatabaseSync;
@@ -22,7 +23,6 @@ const BUILTIN_PROVIDER_IDS: ReadonlySet<string> = new Set([
 	"claude-code",
 ]);
 
-const STRATEGIES: ReadonlySet<string> = new Set(["round-robin", "fill-first", "soonest-reset"]);
 const REBIND_ON: ReadonlySet<string> = new Set(["any", "quota", "never"]);
 const STRATEGY_PREFIX = "routing.strategy.";
 
@@ -116,10 +116,10 @@ export function settingsRoutes(deps: SettingsRoutesDeps) {
 				if (provider !== null && providers.has(provider)) {
 					if (value === null) {
 						deps.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
-					} else if (typeof value === "string" && STRATEGIES.has(value)) {
+					} else if (typeof value === "string" && STRATEGY_NAMES.has(value)) {
 						putSetting(deps.db, key, value, now());
 					} else {
-						return sendError(reply, `${key} must be one of round-robin, fill-first, soonest-reset, or null`);
+						return sendError(reply, `${key} must be one of ${STRATEGIES.map((s) => s.name).join(", ")}, or null`);
 					}
 					continue;
 				}

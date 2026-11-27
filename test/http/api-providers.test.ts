@@ -99,6 +99,31 @@ test("GET /api/providers lists providers with aliases, config, strategy and acco
 	assert.equal(antigravity.oauthCapable, true);
 });
 
+test("GET /api/providers/strategies lists every selectable strategy", async (t) => {
+	const { app } = await makeApp(t);
+	const res = await app.inject({ method: "GET", url: "/api/providers/strategies" });
+	assert.equal(res.statusCode, 200);
+	const { strategies } = res.json() as { strategies: { name: string; description: string }[] };
+	assert.deepEqual(
+		strategies.map((s) => s.name),
+		[
+			"priority",
+			"fill-first",
+			"round-robin",
+			"p2c",
+			"random",
+			"least-used",
+			"cost-optimized",
+			"expiry-first",
+			"strict-random",
+			"soonest-reset",
+		],
+	);
+	for (const strategy of strategies) {
+		assert.ok(strategy.description.length > 0, strategy.name);
+	}
+});
+
 test("PATCH /api/providers/:id updates enabled, label, base_url, protocol and strategy", async (t) => {
 	const { app, db } = await makeApp(t);
 	upsertProvider(db, { id: "nvidia" });
@@ -143,7 +168,7 @@ test("PATCH /api/providers/:id rejects bad input and missing providers", async (
 		{ base_url: "not a url" },
 		{ base_url: "ftp://x" },
 		{ default_protocol: "xmlrpc" },
-		{ strategy: "random" },
+		{ strategy: "chaos" },
 	]) {
 		const res = await app.inject({ method: "PATCH", url: "/api/providers/nvidia", payload });
 		assert.equal(res.statusCode, 400, JSON.stringify(payload));
