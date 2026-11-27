@@ -21,8 +21,9 @@ docker images switchyard:prod    # note the size for the report
 ## 1. Back up the production volume
 
 `switchyard-data` is mounted at `/data` and holds `direct.sqlite` (old main
-db), `logs.sqlite` (old request logs, not imported) and `secret.key` (32 raw
-bytes, the old encryption key).
+db), `logs.sqlite` (old request logs, imported into `calls`/`call_attempts`
+plus per-call artifacts) and `secret.key` (32 raw bytes, the old encryption
+key).
 
 ```bash
 mkdir -p "$HOME/switchyard-backups"

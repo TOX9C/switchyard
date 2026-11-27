@@ -1,5 +1,6 @@
 import { createDecipheriv } from "node:crypto";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { providerId } from "../../src/domain/ids.ts";
@@ -10,6 +11,7 @@ import { getAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { getProvider, upsertProvider } from "../../src/storage/providers.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { getSetting, putSetting } from "../../src/storage/settings.ts";
+import { importLogs, type LogImportCounts } from "./logs.ts";
 import { importQuotaHistory, type QuotaImportCounts } from "./quota.ts";
 import { importUsage, type UsageImportCounts } from "./usage.ts";
 
@@ -154,18 +156,22 @@ export type ImportCounts = {
 	quota: QuotaImportCounts;
 	settings: { written: number };
 	usage: UsageImportCounts;
+	logs: LogImportCounts;
 };
 
 export function runImport(options: {
 	fromDb: string;
 	toDir: string;
+	fromLogs?: string;
 	env?: NodeJS.ProcessEnv;
 }): ImportCounts {
 	const env = options.env ?? process.env;
 	const oldBox = loadOldBox(env);
 	const newBox = loadSecretBox(env);
 
+	const logsPath = options.fromLogs ?? join(dirname(options.fromDb), "logs.sqlite");
 	const oldDb = new DatabaseSync(options.fromDb, { readOnly: true });
+	const logsDb = existsSync(logsPath) ? new DatabaseSync(logsPath, { readOnly: true }) : null;
 	const newDb = openDb(resolve(options.toDir, "switchyard.db"));
 	const now = Date.now();
 
@@ -175,6 +181,7 @@ export function runImport(options: {
 		quota: { total: 0, inserted: 0, skippedNoAccount: 0 },
 		settings: { written: 0 },
 		usage: { dailyUsageRows: 0, accountUsageRows: 0, hourlyUsageRows: 0 },
+		logs: { total: 0, inserted: 0, unchanged: 0, skippedAmd: 0, skippedInvalid: 0, artifactErrors: 0, missing: logsDb === null },
 	};
 
 	try {
@@ -252,30 +259,35 @@ export function runImport(options: {
 
 			counts.quota = importQuotaHistory(oldDb, newDb);
 			counts.usage = importUsage(oldDb, newDb);
+			if (logsDb !== null) {
+				counts.logs = importLogs({ oldDb, newDb, logsDb, dataDir: options.toDir });
+			}
 		});
 	} finally {
 		oldDb.close();
+		logsDb?.close();
 		newDb.close();
 	}
 	return counts;
 }
 
-function parseArgs(argv: string[]): { fromDb: string; toDir: string } {
+function parseArgs(argv: string[]): { fromDb: string; toDir: string; fromLogs?: string } {
 	const args = new Map<string, string>();
 	for (let i = 0; i < argv.length; i += 2) {
 		const flag = argv[i];
 		const value = argv[i + 1];
 		if (flag === undefined || value === undefined || !flag.startsWith("--")) {
-			throw new Error("usage: node scripts/import-switchyard/main.ts --from <old.db> --to <new data dir>");
+			throw new Error("usage: node scripts/import-switchyard/main.ts --from <old.db> [--logs <logs.sqlite>] --to <new data dir>");
 		}
 		args.set(flag.slice(2), value);
 	}
 	const fromDb = args.get("from");
 	const toDir = args.get("to");
 	if (fromDb === undefined || toDir === undefined) {
-		throw new Error("usage: node scripts/import-switchyard/main.ts --from <old.db> --to <new data dir>");
+		throw new Error("usage: node scripts/import-switchyard/main.ts --from <old.db> [--logs <logs.sqlite>] --to <new data dir>");
 	}
-	return { fromDb: resolve(fromDb), toDir: resolve(toDir) };
+	const fromLogs = args.get("logs");
+	return { fromDb: resolve(fromDb), toDir: resolve(toDir), fromLogs: fromLogs === undefined ? undefined : resolve(fromLogs) };
 }
 
 function printSummary(counts: ImportCounts): void {
@@ -293,6 +305,13 @@ function printSummary(counts: ImportCounts): void {
 	console.log(
 		`  usage:     ${counts.usage.dailyUsageRows} daily_usage rows, ${counts.usage.accountUsageRows} account rows, ${counts.usage.hourlyUsageRows} hourly_usage rows`,
 	);
+	if (counts.logs.missing) {
+		console.log("  logs:     skipped (logs.sqlite not found)");
+	} else {
+		console.log(
+			`  logs:     ${counts.logs.total} total, ${counts.logs.inserted} written, ${counts.logs.unchanged} unchanged, ${counts.logs.skippedAmd} skipped (amd), ${counts.logs.skippedInvalid} skipped (invalid), ${counts.logs.artifactErrors} artifact errors`,
+		);
+	}
 }
 
 const invoked = process.argv[1] !== undefined
@@ -300,8 +319,8 @@ const invoked = process.argv[1] !== undefined
 	: false;
 if (invoked) {
 	try {
-		const { fromDb, toDir } = parseArgs(process.argv.slice(2));
-		printSummary(runImport({ fromDb, toDir }));
+		const { fromDb, toDir, fromLogs } = parseArgs(process.argv.slice(2));
+		printSummary(runImport({ fromDb, toDir, fromLogs }));
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : error);
 		process.exitCode = 1;
