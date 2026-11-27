@@ -4,29 +4,31 @@
 
 export type Json = unknown;
 
+// Keys can come from the client or upstream ("constructor", "__proto__").
+// Look up own properties only, and write with defineProperty so "__proto__"
+// becomes a plain property instead of a prototype change.
+export function hasOwnKey(obj: object, key: string): boolean {
+	return Object.hasOwn(obj, key);
+}
+
+export function putKey(obj: Record<string, unknown>, key: string, value: unknown): void {
+	Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 const MISSING = Symbol("missing");
 
 function isIndexable(v: unknown): v is Record<string, unknown> | unknown[] {
 	return typeof v === "object" && v !== null;
 }
 
-const UNSAFE_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
-
 function segments(path: string): string[] {
 	return path.split(".");
 }
 
-// Paths can carry upstream-supplied keys (tool names, schema properties).
-// A path through a prototype key is treated as absent, so set and del never
-// reach Object.prototype.
-function unsafe(path: string): boolean {
-	return segments(path).some((p) => UNSAFE_KEYS.has(p));
-}
 
 // get returns the value at path, or undefined when absent. JSON null is a
 // present value and is returned as null.
 export function get(root: unknown, path: string): unknown {
-	if (unsafe(path)) return undefined;
 	let cur: unknown = root;
 	for (const seg of segments(path)) {
 		if (Array.isArray(cur)) {
@@ -35,7 +37,7 @@ export function get(root: unknown, path: string): unknown {
 			cur = cur[idx];
 		} else if (isIndexable(cur)) {
 			const obj = cur as Record<string, unknown>;
-			if (!(seg in obj)) return undefined;
+			if (!hasOwnKey(obj, seg)) return undefined;
 			cur = obj[seg];
 		} else {
 			return undefined;
@@ -60,7 +62,7 @@ function parentOf(root: unknown, path: string): { parent: unknown; key: string; 
 			cur = cur[idx];
 		} else if (isIndexable(cur)) {
 			const obj = cur as Record<string, unknown>;
-			if (!(seg in obj)) return null;
+			if (!hasOwnKey(obj, seg)) return null;
 			cur = obj[seg];
 		} else {
 			return null;
@@ -71,7 +73,6 @@ function parentOf(root: unknown, path: string): { parent: unknown; key: string; 
 
 // set assigns value at path, creating objects/arrays as needed. "-1" appends.
 export function set(root: unknown, path: string, value: unknown): void {
-	if (unsafe(path)) return;
 	const parts = segments(path);
 	let cur: unknown = root;
 	for (let i = 0; i < parts.length - 1; i++) {
@@ -87,8 +88,8 @@ export function set(root: unknown, path: string, value: unknown): void {
 		}
 		if (!isIndexable(cur)) return;
 		const obj = cur as Record<string, unknown>;
-		if (!(seg in obj) || !isIndexable(obj[seg])) {
-			obj[seg] = wantArray ? [] : {};
+		if (!hasOwnKey(obj, seg) || !isIndexable(obj[seg])) {
+			putKey(obj, seg, wantArray ? [] : {});
 		}
 		cur = obj[seg];
 	}
@@ -102,13 +103,12 @@ export function set(root: unknown, path: string, value: unknown): void {
 		return;
 	}
 	if (isIndexable(cur)) {
-		(cur as Record<string, unknown>)[last] = value;
+		putKey(cur as Record<string, unknown>, last, value);
 	}
 }
 
 // del removes the value at path.
 export function del(root: unknown, path: string): void {
-	if (unsafe(path)) return;
 	const loc = parentOf(root, path);
 	if (loc === null) return;
 	const { parent, key } = loc;

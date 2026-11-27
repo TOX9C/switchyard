@@ -2,7 +2,9 @@
 // with gjson-style key escaping (\. \* \? \\) so keys containing dots or
 // wildcards stay addressable, matching the upstream ojson/gjson semantics.
 
-import { isObject } from "./json.ts";
+import { hasOwnKey, isObject, putKey } from "./json.ts";
+
+export { hasOwnKey, putKey };
 
 export type SchemaNode = Record<string, unknown> | unknown[] | unknown;
 
@@ -77,7 +79,7 @@ export function getPath(root: unknown, path: string): unknown {
 			if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
 			cur = cur[idx];
 		} else if (isObj(cur)) {
-			if (!(key in cur)) return undefined;
+			if (!hasOwnKey(cur, key)) return undefined;
 			cur = (cur as Record<string, unknown>)[key];
 		} else {
 			return undefined;
@@ -101,7 +103,7 @@ function parentLoc(root: unknown, path: string): { parent: unknown; key: string 
 			if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return null;
 			cur = cur[idx];
 		} else if (isObj(cur)) {
-			if (!(k in (cur as Record<string, unknown>))) return null;
+			if (!hasOwnKey(cur, k)) return null;
 			cur = (cur as Record<string, unknown>)[k];
 		} else {
 			return null;
@@ -128,8 +130,8 @@ export function setPath(root: unknown, path: string, value: unknown): void {
 		}
 		if (!isObj(cur)) return;
 		const obj = cur as Record<string, unknown>;
-		if (!(seg in obj) || !isObj(obj[seg]) && !Array.isArray(obj[seg])) {
-			obj[seg] = wantArray ? [] : {};
+		if (!hasOwnKey(obj, seg) || !isObj(obj[seg]) && !Array.isArray(obj[seg])) {
+			putKey(obj, seg, wantArray ? [] : {});
 		}
 		cur = obj[seg];
 	}
@@ -139,7 +141,7 @@ export function setPath(root: unknown, path: string, value: unknown): void {
 		if (Number.isInteger(idx) && idx >= 0) cur[idx] = value;
 		return;
 	}
-	if (isObj(cur)) (cur as Record<string, unknown>)[last] = value;
+	if (isObj(cur)) putKey(cur as Record<string, unknown>, last, value);
 }
 
 export function delPath(root: unknown, path: string): boolean {
@@ -155,7 +157,7 @@ export function delPath(root: unknown, path: string): boolean {
 		return false;
 	}
 	if (isObj(loc.parent)) {
-		if (!(loc.key in (loc.parent as Record<string, unknown>))) return false;
+		if (!hasOwnKey(loc.parent, loc.key)) return false;
 		delete (loc.parent as Record<string, unknown>)[loc.key];
 		return true;
 	}
