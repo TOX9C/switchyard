@@ -1,6 +1,6 @@
 # Cutover runbook: old Switchyard -> rebuilt Switchyard
 
-**Requires explicit user approval. No task runs this automatically.**
+**Done on 2026-11-28.** Kept as the record of how it was run and how to roll back.
 
 The rebuilt app ships as `switchyard:prod` and replaces the old Switchyard
 container. Both are named `switchyard` and both publish `127.0.0.1:20128`, so
@@ -113,33 +113,21 @@ dashboard.
 
 ## 5. Rollback
 
-```bash
-docker compose -f deploy/compose.prod.yml down   # removes only the new container
-docker rename switchyard-old switchyard
-docker start switchyard
-```
-
-The old container comes back exactly as it was: `direct.sqlite`, `logs.sqlite`
-and `secret.key` were never modified (the importer opens the old database
-read-only), and `switchyard.db`, `switchyard-secret.key`, `switchyard.db-wal`
-and `switchyard.db-shm` are simply ignored by the old app. Usage and settings
-changes made while the new app ran stay only in `switchyard.db`.
-
-If you roll back and later want to cut over again, delete the new-app files so
-the entrypoint re-imports from `direct.sqlite` (which kept receiving writes
-meanwhile):
+`docker compose up` removes the renamed `switchyard-old` container, because it
+carries the same compose project and service labels. Tag the old image before
+the swap (`docker tag switchyard:prod switchyard:old-prod`) so rollback can
+recreate it. The old data files are only read by the import, so they are
+still intact:
 
 ```bash
-docker run --rm -v switchyard-data:/data alpine:3.20 \
-  rm -f /data/switchyard.db /data/switchyard.db-wal /data/switchyard.db-shm
+docker compose -f deploy/compose.prod.yml down
+docker run -d --name switchyard --restart unless-stopped \
+  -p 127.0.0.1:20128:20128 -v switchyard-data:/data \
+  -e TZ=Asia/Baghdad -e DIRECT_ALLOWED_HOSTS=apollos.tailb76b8b.ts.net \
+  switchyard:old-prod
 ```
 
-## Afterwards
-
-- Keep `switchyard-old` stopped for a few days, then `docker rm switchyard-old`
-  and `docker rename switchyard-dev-old switchyard-dev && docker start
-  switchyard-dev` if you want the old rehearsal back.
-- Delete the rehearsal volume and scratch data when confident:
-  `docker volume rm switchyard-dev-data` — it holds a copy of encrypted
-  credentials.
-- Keep the backup tarball until the new deployment has been stable.
+The 2026-11-28 cutover took a volume backup at
+`~/switchyard-backups/switchyard-data-20261128-045718.tar.gz` and a bundle of
+every git ref plus uncommitted worktree diffs at
+`~/switchyard-backups/git-20261128-045824/`.
