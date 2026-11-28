@@ -1,0 +1,157 @@
+// Ported from cliproxy/internal/runtime/executor/codex_executor_execute.go,
+// codex_executor_stream.go and codex_executor_request.go @ 47f18e4 (HTTP path
+// only). Codex speaks the OpenAI Responses API against the ChatGPT backend;
+// the upstream only serves SSE, so non-stream calls are aggregated from the
+// terminal response.completed event. Dropped upstream features: websockets,
+// hosted image generation, SIWC credentials, request compression, cloaking.
+import { modelId, providerId, type ModelId } from "../domain/ids.ts";
+import type { OAuthFetch } from "../oauth/http.ts";
+import { defaultOAuthFetch } from "../oauth/http.ts";
+import type {
+	Credential,
+	ExecuteContext,
+	Executor,
+	UpstreamCall,
+	UpstreamResponse,
+} from "./types.ts";
+import {
+	aggregateCodexSse,
+	jsonStream,
+	patchCodexSseStream,
+	shapeCodexRequestBody,
+} from "./codex-wire.ts";
+
+export const CODEX_CHATGPT_BASE_URL = "https://chatgpt.com/backend-api/codex";
+export const CODEX_API_BASE_URL = "https://api.openai.com/v1";
+
+// Wire identity pinned to the Codex CLI release CLIProxyAPI impersonates.
+const CODEX_USER_AGENT = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)";
+const CODEX_ORIGINATOR = "codex-tui";
+
+// Model catalog ported from cliproxy/internal/registry/models/
+// codex_client_models.json @ 47f18e4; the ChatGPT backend has no /models
+// endpoint, so the executor reports this static list.
+const CODEX_MODELS: readonly string[] = [
+	"gpt-6-chat-thinking",
+	"gpt-6.2-sol",
+	"gpt-6.2-astra",
+	"gpt-6.1-terra",
+	"gpt-reserve",
+	"gpt-6.1-sol",
+	"gpt-6-astra",
+	"gpt-6-sol",
+	"gpt-6-luna",
+	"gpt-5.6-sol",
+	"gpt-5.6-terra",
+	"gpt-5.6-luna",
+	"codex-auto-review",
+	"gpt-5.5",
+];
+
+export type CodexExecutorDeps = {
+	fetch?: OAuthFetch;
+};
+
+function metaOf(credential: Credential): Readonly<Record<string, string>> {
+	return credential.kind === "oauth" ? credential.meta : {};
+}
+
+function baseUrl(credential: Credential): string {
+	const custom = metaOf(credential)["base_url"]?.trim();
+	if (custom !== undefined && custom !== "") return custom.replace(/\/+$/, "");
+	return credential.kind === "api-key" ? CODEX_API_BASE_URL : CODEX_CHATGPT_BASE_URL;
+}
+
+function tokenOf(credential: Credential): string {
+	return credential.kind === "oauth" ? credential.accessToken : credential.key;
+}
+
+// applyCodexHeadersWithSIWC (non-SIWC branch): OAuth accounts get the codex-tui
+// identity plus Chatgpt-Account-Id; api-key accounts authenticate against the
+// plain OpenAI Responses endpoint with no ChatGPT headers.
+function codexHeaders(
+	credential: Credential,
+	token: string,
+	shaped: Record<string, unknown>,
+	sessionId: string | null,
+): Record<string, string> {
+	const headers: Record<string, string> = {
+		"content-type": "application/json",
+		accept: "text/event-stream",
+		connection: "Keep-Alive",
+		"user-agent": CODEX_USER_AGENT,
+	};
+	if (token !== "") headers.authorization = `Bearer ${token}`;
+	const isApiKey = credential.kind === "api-key";
+	if (!isApiKey) {
+		headers.originator = CODEX_ORIGINATOR;
+		const accountId = metaOf(credential)["account_id"]?.trim();
+		if (accountId !== undefined && accountId !== "") headers["chatgpt-account-id"] = accountId;
+		// applyCodexRoutingHint: "model=<slug>" plus ";tier=<service_tier>".
+		let hint = "model=";
+		if (typeof shaped.model === "string") hint += shaped.model;
+		const tier = shaped.service_tier;
+		if (typeof tier === "string" && tier.trim() !== "") hint += `;tier=${tier.trim()}`;
+		headers["x-codex-routing-hint"] = hint;
+	}
+	if (sessionId !== null && sessionId !== "") headers["session-id"] = sessionId;
+	return headers;
+}
+
+export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
+	const fetchImpl = deps.fetch ?? defaultOAuthFetch;
+
+	const execute = async (call: UpstreamCall, ctx: ExecuteContext): Promise<UpstreamResponse> => {
+		const credential = await ctx.credential();
+		const shaped = shapeCodexRequestBody(call.body, call.sessionId);
+		const upstreamBody = JSON.stringify(shaped);
+		const token = tokenOf(credential);
+		const url = `${baseUrl(credential)}/responses`;
+		const res = await fetchImpl(url, {
+			method: "POST",
+			headers: codexHeaders(credential, token, shaped, call.sessionId),
+			body: upstreamBody,
+			signal: ctx.signal,
+		});
+		if (res.status < 200 || res.status >= 300) {
+			return { status: res.status, headers: res.headers, body: res.body };
+		}
+		if (call.stream) {
+			return {
+				status: res.status,
+				headers: res.headers,
+				body: patchCodexSseStream(res.body ?? new ReadableStream<Uint8Array>()),
+			};
+		}
+		if (res.body === null) {
+			return { status: 502, headers: res.headers, body: jsonStream(JSON.stringify({ error: { message: "upstream returned no body" } })) };
+		}
+		const aggregated = await aggregateCodexSse(res.body, ctx.signal);
+		if (aggregated.kind === "response") {
+			return { status: res.status, headers: res.headers, body: jsonStream(JSON.stringify(aggregated.response)) };
+		}
+		if (aggregated.kind === "error") {
+			return {
+				status: aggregated.status,
+				headers: res.headers,
+				body: jsonStream(JSON.stringify(aggregated.error)),
+			};
+		}
+		return {
+			status: 502,
+			headers: res.headers,
+			body: jsonStream(JSON.stringify({ error: { message: "upstream stream ended before response.completed" } })),
+		};
+	};
+
+	const listModels = async (_ctx: ExecuteContext): Promise<ModelId[]> => {
+		return CODEX_MODELS.map((id) => modelId(id));
+	};
+
+	return {
+		provider: providerId("codex"),
+		protocolFor: () => "openai-responses",
+		execute,
+		listModels,
+	};
+}

@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { accountId, modelId, providerId } from "../../src/domain/ids.ts";
+import { sealedSecret } from "../../src/domain/account.ts";
+import { createCodexExecutor } from "../../src/providers/codex.ts";
+import { shapeCodexRequestBody } from "../../src/providers/codex-wire.ts";
+import type { Credential, ExecuteContext, UpstreamCall } from "../../src/providers/types.ts";
+import type { OAuthFetch } from "../../src/oauth/http.ts";
+
+const OAUTH: Credential = {
+	kind: "oauth",
+	accessToken: "at-test",
+	refreshToken: "rt",
+	expiresAt: null,
+	meta: { account_id: "acc_123", email: "dev@example.com", plan_type: "plus" },
+};
+
+function ctx(credential: Credential = OAUTH): ExecuteContext {
+	return {
+		account: {
+			id: accountId("acc-1"),
+			provider: providerId("codex"),
+			label: "codex",
+			priority: 0,
+			enabled: true,
+			secret: sealedSecret("sealed"),
+		},
+		credential: async () => credential,
+		signal: new AbortController().signal,
+	};
+}
+
+function call(overrides: Partial<UpstreamCall> = {}): UpstreamCall {
+	return {
+		protocol: "openai-responses",
+		model: modelId("gpt-5.5"),
+		body: { model: "gpt-5.5", input: [{ type: "message", role: "user", content: "hi" }] },
+		stream: true,
+		sessionId: null,
+		...overrides,
+	};
+}
+
+type Seen = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
+
+function recordingFetch(res: Response | (() => Response)): { fetchImpl: OAuthFetch; seen: Seen[] } {
+	const seen: Seen[] = [];
+	const fetchImpl: OAuthFetch = async (url, init) => {
+		seen.push({
+			url,
+			headers: init.headers,
+			body: JSON.parse(String(init.body)) as Record<string, unknown>,
+		});
+		return typeof res === "function" ? res() : res;
+	};
+	return { fetchImpl, seen };
+}
+
+test("execute posts shaped body to the ChatGPT codex backend with codex headers", async () => {
+	const sse = 'data: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":{"total_tokens":3}}}\n\n';
+	const { fetchImpl, seen } = recordingFetch(() => new Response(sse, { status: 200 }));
+	const executor = createCodexExecutor({ fetch: fetchImpl });
+	const res = await executor.execute(
+		call({
+			body: {
+				model: "gpt-5.5",
+				previous_response_id: "prev_1",
+				stream_options: { include_usage: true },
+				max_output_tokens: 4,
+				parallel_tool_calls: true,
+				input: [{ type: "message", id: "msg abc", role: "user", content: "hi" }],
+			},
+			sessionId: "sess-1",
+		}),
+		ctx(),
+	);
+	assert.equal(res.status, 200);
+	assert.equal(seen.length, 1);
+	const req = seen[0]!;
+	assert.equal(req.url, "https://chatgpt.com/backend-api/codex/responses");
+	const h = req.headers;
+	assert.equal(h.authorization, "Bearer at-test");
+	assert.equal(h.originator, "codex-tui");
+	assert.equal(h["chatgpt-account-id"], "acc_123");
+	assert.equal(h["x-codex-routing-hint"], "model=gpt-5.5");
+	assert.equal(h["session-id"], "sess-1");
+	assert.match(h["user-agent"], /^codex-tui\//);
+
+	const body = req.body;
+	assert.equal(body.stream, true);
+	assert.equal(body.instructions, "");
+	assert.equal(body.max_output_tokens, 16);
+	assert.equal("previous_response_id" in body, false);
+	assert.equal("stream_options" in body, false);
+	assert.equal("parallel_tool_calls" in body, false);
+	assert.equal(body.prompt_cache_key, "sess-1");
+	const input = body.input as Record<string, unknown>[];
+	assert.equal(input[0]!.id, "msg_abc");
+});
+
+async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {
+	const reader = stream.getReader();
+	const chunks: Uint8Array[] = [];
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		chunks.push(value);
+	}
+	const total = chunks.reduce((n, c) => n + c.length, 0);
+	const merged = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		merged.set(chunk, offset);
+		offset += chunk.length;
+	}
+	return new TextDecoder().decode(merged);
+}
+
+test("stream patch rebuilds response.output from output_item.done", async () => {
+	const sse = [
+		'data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1","type":"message"}}',
+		"",
+		'data: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[]}}',
+		"",
+		"",
+	].join("\n");
+	const { fetchImpl } = recordingFetch(() => new Response(sse, { status: 200 }));
+	const executor = createCodexExecutor({ fetch: fetchImpl });
+	const res = await executor.execute(call(), ctx());
+	const text = await readAll(res.body!);
+	const completed = text
+		.split("\n")
+		.find((line) => line.includes("response.completed"));
+	assert.ok(completed !== undefined);
+	const event = JSON.parse(completed!.slice(5).trim()) as {
+		response: { output: { id: string }[] };
+	};
+	assert.equal(event.response.output.length, 1);
+	assert.equal(event.response.output[0]!.id, "msg_1");
+});
+
+test("non-stream call aggregates the SSE terminal event into JSON", async () => {
+	const sse = [
+		'data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_9","type":"message"}}',
+		"",
+		'data: {"type":"response.completed","response":{"id":"r2","status":"completed","output":[],"usage":{"total_tokens":7}}}',
+		"",
+		"",
+	].join("\n");
+	const { fetchImpl } = recordingFetch(() => new Response(sse, { status: 200 }));
+	const executor = createCodexExecutor({ fetch: fetchImpl });
+	const res = await executor.execute(call({ stream: false }), ctx());
+	assert.equal(res.status, 200);
+	const body = JSON.parse(await readAll(res.body!)) as {
+		id: string;
+		output: { id: string }[];
+		usage: { total_tokens: number };
+	};
+	assert.equal(body.id, "r2");
+	assert.equal(body.output[0]!.id, "msg_9");
+	assert.equal(body.usage.total_tokens, 7);
+});
+
+test("non-stream surfaces upstream terminal failures with a mapped status", async () => {
+	const sse = 'data: {"type":"error","error":{"type":"invalid_request_error","message":"bad input"}}\n\n';
+	const { fetchImpl } = recordingFetch(() => new Response(sse, { status: 200 }));
+	const executor = createCodexExecutor({ fetch: fetchImpl });
+	const res = await executor.execute(call({ stream: false }), ctx());
+	assert.equal(res.status, 400);
+});
+
+test("non-2xx upstream responses pass through untouched", async () => {
+	const { fetchImpl } = recordingFetch(() => new Response('{"error":{"message":"nope"}}', { status: 429 }));
+	const executor = createCodexExecutor({ fetch: fetchImpl });
+	const res = await executor.execute(call(), ctx());
+	assert.equal(res.status, 429);
+});
+
+test("api-key credentials hit api.openai.com without ChatGPT headers", async () => {
+	const { fetchImpl, seen } = recordingFetch(() => new Response("data: {}\n\n", { status: 200 }));
+	const executor = createCodexExecutor({ fetch: fetchImpl });
+	const credential: Credential = { kind: "api-key", key: "sk-test" };
+	const res = await executor.execute(call(), ctx(credential));
+	assert.equal(res.status, 200);
+	assert.equal(seen[0]!.url, "https://api.openai.com/v1/responses");
+	const h = seen[0]!.headers;
+	assert.equal(h.authorization, "Bearer sk-test");
+	assert.equal(h.originator, undefined);
+	assert.equal(h["chatgpt-account-id"], undefined);
+	assert.equal(h["x-codex-routing-hint"], undefined);
+});
+
+test("meta.base_url overrides the ChatGPT backend", async () => {
+	const { fetchImpl, seen } = recordingFetch(() => new Response("data: {}\n\n", { status: 200 }));
+	const executor = createCodexExecutor({ fetch: fetchImpl });
+	const credential: Credential = {
+		kind: "oauth",
+		accessToken: "at",
+		refreshToken: null,
+		expiresAt: null,
+		meta: { base_url: "https://example.com/backend/" },
+	};
+	await executor.execute(call(), ctx(credential));
+	assert.equal(seen[0]!.url, "https://example.com/backend/responses");
+});
+
+test("listModels returns the codex catalog and protocolFor is openai-responses", async () => {
+	const executor = createCodexExecutor({ fetch: async () => new Response("{}") });
+	assert.equal(executor.provider, "codex");
+	assert.equal(executor.protocolFor(modelId("gpt-5.5")), "openai-responses");
+	const models = await executor.listModels(ctx());
+	assert.ok(models.includes(modelId("gpt-5.5")));
+	assert.ok(models.includes(modelId("gpt-6-sol")));
+});
+
+test("shapeCodexRequestBody reconciles web_search_call history", () => {
+	const shaped = shapeCodexRequestBody(
+		{
+			model: "gpt-5.5",
+			input: [{ type: "web_search_call", id: "ws_1" }],
+			tools: [{ type: "function", name: "f" }],
+		},
+		null,
+	);
+	const tools = shaped.tools as { type: string }[];
+	assert.equal(tools.at(-1)!.type, "web_search");
+});
+
+test("shapeCodexRequestBody keeps stream_options.reasoning_summary_delivery", () => {
+	const shaped = shapeCodexRequestBody(
+		{ model: "m", stream_options: { include_usage: true, reasoning_summary_delivery: "auto" } },
+		null,
+	);
+	assert.deepEqual(shaped.stream_options, { reasoning_summary_delivery: "auto" });
+});
