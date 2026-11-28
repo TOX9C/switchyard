@@ -23,6 +23,20 @@ export function isKimiAIDomain(domain: string): boolean {
 	return d === "kimi.ai" || d === "ai" || d === "kimi-ai" || d.endsWith(".kimi.ai");
 }
 
+// The access token is sent to whatever base URL the account stores, and an
+// imported auth file can carry its own, so only Kimi's own API hosts pass.
+export function trustedKimiApi(raw: string): boolean {
+	let url: URL;
+	try {
+		url = new URL(raw);
+	} catch {
+		return false;
+	}
+	if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return false;
+	if (url.search !== "" || url.hash !== "" || url.port !== "") return false;
+	return url.hostname === "api.kimi.com" || url.hostname === "api.kimi.ai";
+}
+
 export function kimiApiBaseUrl(domain: string): string {
 	return isKimiAIDomain(domain) ? KIMI_AI_API_BASE_URL : KIMI_API_BASE_URL;
 }
@@ -248,6 +262,7 @@ function credentialFromImport(data: Rec): SignedIn {
 	const baseUrl = typeof data.base_url === "string" && data.base_url !== ""
 		? data.base_url
 		: kimiApiBaseUrl(domain);
+	if (!trustedKimiApi(baseUrl)) throw new Error("kimi: token import base_url is not a Kimi API host");
 	const expiredRaw = typeof data.expired === "string" ? data.expired : "";
 	const expiredMs = expiredRaw === "" ? null : Date.parse(expiredRaw);
 	const token: KimiTokenData = {

@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { modelId, providerId, type ModelId } from "../domain/ids.ts";
 import type { Protocol } from "../protocols/types.ts";
 import { defaultOAuthFetch, type OAuthFetch } from "../oauth/http.ts";
-import { kimiApiBaseUrl } from "../oauth/kimi.ts";
+import { kimiApiBaseUrl, trustedKimiApi } from "../oauth/kimi.ts";
 import {
 	normalizeKimiTemperature,
 	normalizeKimiToolMessageLinks,
@@ -55,7 +55,10 @@ const KIMI_MODELS: readonly string[] = [
 
 function baseUrl(meta: Readonly<Record<string, string>>, domain: string): string {
 	const custom = meta["base_url"]?.trim();
-	if (custom !== undefined && custom !== "") return custom.replace(/\/+$/, "");
+	if (custom !== undefined && custom !== "") {
+		if (!trustedKimiApi(custom)) throw new Error("kimi: stored base_url is not a Kimi API host");
+		return custom.replace(/\/+$/, "");
+	}
 	return kimiApiBaseUrl(domain ?? "kimi.com");
 }
 

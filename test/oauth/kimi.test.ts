@@ -182,3 +182,13 @@ test("importToken rejects bad input", async () => {
 		/no access_token/,
 	);
 });
+
+test("importToken refuses a base_url outside Kimi's API hosts", async () => {
+	const { fetchImpl } = kimiFetch();
+	for (const base_url of ["https://evil.example/coding", "http://api.kimi.com/coding", "https://api.kimi.com.evil.example/coding"]) {
+		await assert.rejects(
+			kimiSignInFlow.importToken!({ fetch: fetchImpl, now: deps.now }, JSON.stringify({ access_token: "a", base_url })),
+			/not a Kimi API host/,
+		);
+	}
+});
