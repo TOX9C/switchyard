@@ -165,7 +165,8 @@ function useNavCounts(): NavCounts {
 function useTheme(): [ThemePref, () => void] {
 	const [pref, setPref] = useState<ThemePref>(readThemePref);
 	useEffect(() => onThemePref(setPref), []);
-	return [pref, () => setThemePref(nextThemePref(pref))];
+	// Cycle from the stored value: rapid clicks can land before a re-render.
+	return [pref, () => setThemePref(nextThemePref(readThemePref()))];
 }
 
 function isTyping(t: EventTarget | null): boolean {
