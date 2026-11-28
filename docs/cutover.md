@@ -113,21 +113,10 @@ dashboard.
 
 ## 5. Rollback
 
-`docker compose up` removes the renamed `switchyard-old` container, because it
-carries the same compose project and service labels. Tag the old image before
-the swap (`docker tag switchyard:prod switchyard:old-prod`) so rollback can
-recreate it. The old data files are only read by the import, so they are
-still intact:
-
-```bash
-docker compose -f deploy/compose.prod.yml down
-docker run -d --name switchyard --restart unless-stopped \
-  -p 127.0.0.1:20128:20128 -v switchyard-data:/data \
-  -e TZ=Asia/Baghdad -e DIRECT_ALLOWED_HOSTS=apollos.tailb76b8b.ts.net \
-  switchyard:old-prod
-```
-
-The 2026-11-28 cutover took a volume backup at
-`~/switchyard-backups/switchyard-data-20261128-045718.tar.gz` and a bundle of
-every git ref plus uncommitted worktree diffs at
-`~/switchyard-backups/git-20261128-045824/`.
+The old container and its image (`switchyard:old-prod`) were deleted after the
+2026-11-28 cutover. A rollback means rebuilding the old app from git history,
+which is still on `main` before the rebuild and in the backup bundle at
+`~/switchyard-backups/git-20261128-045824/all-refs.bundle`. The old data files
+(`direct.sqlite`, `logs.sqlite`, `secret.key`) are still in `switchyard-data`,
+because the import only reads them. A full copy of the volume from just before
+the swap is at `~/switchyard-backups/switchyard-data-20261128-045718.tar.gz`.
