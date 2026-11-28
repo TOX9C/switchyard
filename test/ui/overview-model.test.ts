@@ -4,7 +4,6 @@ import {
 	accountHealth,
 	attentionItems,
 	poolHealth,
-	poolName,
 	splitFigure,
 } from "../../ui/screens/overview-model.ts";
 import type { OverviewResponse, PoolProjection, QuotaAccountView } from "../../ui/api/types.ts";
@@ -38,18 +37,6 @@ function overview(over: Partial<OverviewResponse> = {}): OverviewResponse {
 		...over,
 	};
 }
-
-test("poolName drops the provider prefix and reads the window as a word", () => {
-	assert.equal(poolName("antigravity:gemini:weekly", "antigravity"), "Gemini weekly");
-	assert.equal(poolName("antigravity:gemini", "antigravity"), "Gemini");
-	assert.equal(poolName("antigravity:claude-gpt:5h", "antigravity"), "Claude + GPT 5h");
-	assert.equal(poolName("antigravity:other", "antigravity"), "Other");
-});
-
-test("poolName handles pools without a provider prefix", () => {
-	assert.equal(poolName("five_hour", "claude-code"), "Five hour");
-	assert.equal(poolName("", "claude-code"), "claude-code");
-});
 
 test("pool percent is the mean remaining fraction, never a sum", () => {
 	const [p] = poolHealth([pool({ used: [0, 0, 0, 0, 0, 0, 0] })]);

@@ -1,5 +1,6 @@
 import type { OverviewResponse, PoolProjection, QuotaAccountView } from "../api/types.ts";
 import { formatRelative } from "../format.ts";
+import { LOW_REMAINING, poolName, poolRemaining } from "./quotas-model.ts";
 
 // Pure view model for the Overview screen: pool and account quota health,
 // the attention list, and figure splitting for stat tiles.
@@ -40,30 +41,6 @@ export type AttentionItem = {
 	model?: string;
 };
 
-const LOW = 0.2;
-
-// Pool families whose id does not title-case into their product name.
-const FAMILY_NAMES: Readonly<Record<string, string>> = {
-	"claude-gpt": "Claude + GPT",
-	gpt: "GPT",
-};
-
-function titleCase(word: string): string {
-	const spaced = word.replace(/[-_]+/g, " ").trim();
-	return spaced.charAt(0).toUpperCase() + spaced.slice(1);
-}
-
-// "antigravity:gemini:weekly" -> "Gemini weekly". The provider prefix is
-// dropped; the first remaining segment is the family, the rest the window.
-export function poolName(pool: string, providerId: string): string {
-	const prefix = `${providerId}:`;
-	const rest = pool.startsWith(prefix) ? pool.slice(prefix.length) : pool;
-	const [family, ...window] = rest.split(":").filter((s) => s !== "");
-	if (family === undefined) return providerId;
-	const head = FAMILY_NAMES[family] ?? titleCase(family);
-	return [head, ...window.map((w) => w.replace(/[-_]+/g, " "))].join(" ");
-}
-
 function clamp01(v: number): number {
 	return Math.min(1, Math.max(0, v));
 }
@@ -71,7 +48,7 @@ function clamp01(v: number): number {
 export function healthTone(remaining: number | null): HealthTone {
 	if (remaining === null) return "dim";
 	if (remaining <= 0) return "bad";
-	if (remaining < LOW) return "warn";
+	if (remaining < LOW_REMAINING) return "warn";
 	return "ok";
 }
 
@@ -86,8 +63,7 @@ function byTightest(a: { remaining: number | null }, b: { remaining: number | nu
 export function poolHealth(pools: readonly PoolProjection[]): PoolHealth[] {
 	return pools
 		.map((p) => {
-			const known = p.accounts.flatMap((a) => (a.usedFraction === null ? [] : [1 - clamp01(a.usedFraction)]));
-			const remaining = known.length === 0 ? null : known.reduce((s, v) => s + v, 0) / known.length;
+			const remaining = poolRemaining(p);
 			return {
 				key: `${p.providerId}:${p.pool}`,
 				name: poolName(p.pool, p.providerId),

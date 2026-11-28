@@ -37,6 +37,8 @@ test("pool names drop the provider prefix and read as words", () => {
 	assert.equal(poolName("antigravity:claude-gpt:5h", "antigravity"), "Claude + GPT 5-hour");
 	assert.equal(poolName("antigravity:other", "antigravity"), "Other");
 	assert.equal(poolName("codex:primary", "codex"), "Primary");
+	assert.equal(poolName("five_hour", "claude-code"), "Five hour");
+	assert.equal(poolName("", "claude-code"), "claude-code");
 });
 
 test("pool remaining is the mean across accounts, never a sum over 100%", () => {

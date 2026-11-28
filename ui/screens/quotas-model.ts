@@ -29,9 +29,8 @@ export function remainingOf(usedFraction: number | null): number | null {
 // remainingFraction is a sum over accounts, so it is never shown as is.
 export function poolRemaining(pool: PoolProjection): number | null {
 	const known = pool.accounts.map((a) => remainingOf(a.usedFraction)).filter((r): r is number => r !== null);
-	if (known.length > 0) return known.reduce((n, r) => n + r, 0) / known.length;
-	if (pool.accountCount > 0) return Math.min(1, Math.max(0, pool.remainingFraction / pool.accountCount));
-	return null;
+	// No account with known usage reads as unknown, not as full.
+	return known.length === 0 ? null : known.reduce((n, r) => n + r, 0) / known.length;
 }
 
 export type HealthCounts = { healthy: number; low: number; exhausted: number };
@@ -72,9 +71,9 @@ function capitalize(word: string): string {
 }
 
 function familyName(segment: string): string {
-	const words = segment.split("-").filter((w) => w !== "");
+	const words = segment.split(/[-_]/).filter((w) => w !== "");
 	if (words.length > 1 && words.every((w) => FAMILY[w] !== undefined)) return words.map((w) => FAMILY[w]).join(" + ");
-	return words.map((w) => FAMILY[w] ?? capitalize(w)).join(" ");
+	return words.map((w, i) => FAMILY[w] ?? (i === 0 ? capitalize(w) : w)).join(" ");
 }
 
 function periodName(segment: string): string {
@@ -90,7 +89,7 @@ export function poolName(pool: string, providerId: string): string {
 	const segs = pool.split(":").filter((s) => s !== "");
 	if (segs[0] === providerId && segs.length > 1) segs.shift();
 	const [family, ...rest] = segs;
-	if (family === undefined) return pool;
+	if (family === undefined) return providerId;
 	return [familyName(family), ...rest.map(periodName)].join(" ");
 }
 
