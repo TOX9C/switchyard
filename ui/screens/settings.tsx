@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
-import { getSettings, patchSettings } from "../api/settings.ts";
-import { getProviders } from "../api/providers.ts";
-import type { ProviderView } from "../api/types.ts";
-import { Btn, Card, CardHeader, Empty, Icon } from "../components.tsx";
+import pkg from "../../package.json" with { type: "json" };
 import { isRecord } from "../api/http.ts";
+import { getProviders } from "../api/providers.ts";
+import { getSettings, patchSettings } from "../api/settings.ts";
+import type { ProviderView } from "../api/types.ts";
+import { Btn, Card, CardHeader, Empty, Icon, ProviderLogo } from "../components.tsx";
+import { PricingCard } from "./settings-pricing.tsx";
 
 type Kind = "number" | "select" | "text" | "bool" | "json";
 
@@ -23,7 +25,14 @@ const intIn = (min: number, max: number) => (v: unknown) =>
 		? null
 		: `must be an integer between ${min} and ${max}`;
 
-const KNOWN: Spec[] = [
+const ROUTING_SPECS: Spec[] = [
+	{
+		key: "routing.firstByteTimeoutMs",
+		label: "First-byte timeout",
+		desc: "How long a request waits for the first upstream byte before failing over, in milliseconds.",
+		kind: "number",
+		validate: intIn(1_000, 600_000),
+	},
 	{
 		key: "routing.sessionTtlMs",
 		label: "Session TTL",
@@ -39,13 +48,9 @@ const KNOWN: Spec[] = [
 		options: ["any", "quota", "never"],
 		validate: (v) => (typeof v === "string" && ["any", "quota", "never"].includes(v) ? null : "must be any, quota or never"),
 	},
-	{
-		key: "routing.firstByteTimeoutMs",
-		label: "First-byte timeout",
-		desc: "How long a request waits for the first upstream byte before failing over, in milliseconds.",
-		kind: "number",
-		validate: intIn(1_000, 600_000),
-	},
+];
+
+const RETENTION_SPECS: Spec[] = [
 	{
 		key: "logs.retentionDays",
 		label: "Log retention (days)",
@@ -69,7 +74,32 @@ const KNOWN: Spec[] = [
 	},
 ];
 
-const STRATEGY_OPTIONS = ["round-robin", "fill-first", "soonest-reset"] as const;
+// Mirrors src/routing/strategies.ts STRATEGIES (same order as Providers screen).
+const STRATEGY_OPTIONS = [
+	"round-robin",
+	"fill-first",
+	"priority",
+	"least-used",
+	"p2c",
+	"random",
+	"strict-random",
+	"cost-optimized",
+	"expiry-first",
+	"soonest-reset",
+] as const;
+
+const STRATEGY_LABELS: Record<string, string> = {
+	"round-robin": "Round robin",
+	"fill-first": "Fill first",
+	priority: "Priority",
+	"least-used": "Least used",
+	p2c: "Power of two choices",
+	random: "Random",
+	"strict-random": "Strict random",
+	"cost-optimized": "Cost optimized",
+	"expiry-first": "Expiry first",
+	"soonest-reset": "Soonest reset",
+};
 
 function inferKind(value: unknown): Kind {
 	if (typeof value === "number") return "number";
@@ -217,37 +247,19 @@ export function SettingsScreen(): JSX.Element {
 		}
 	};
 
-	const specs = useMemo(() => {
-		const list = [...KNOWN];
-		// Per-provider routing strategy rows.
-		for (const p of providers) {
-			const key = `routing.strategy.${p.id}`;
-			if (!list.some((s) => s.key === key)) {
-				list.push({
-					key,
-					label: `Strategy · ${p.label || p.id}`,
-					desc: "Account selection strategy for this provider.",
-					kind: "select",
-					options: STRATEGY_OPTIONS,
-					validate: (v) => (typeof v === "string" ? null : "must be a string"),
-				});
-			}
-		}
-		// Any remaining keys render generically.
-		if (settings !== null) {
-			for (const key of Object.keys(settings)) {
-				if (!list.some((s) => s.key === key) && !key.startsWith("provider_config.") && !key.startsWith("provider_alias.")) {
-					list.push({
-						key,
-						label: key,
-						desc: "Custom setting.",
-						kind: inferKind(settings[key]),
-					});
-				}
-			}
+	const knownKeys = useMemo(
+		() => new Set([...ROUTING_SPECS, ...RETENTION_SPECS].map((s) => s.key)),
+		[],
+	);
+	const otherSpecs = useMemo(() => {
+		const list: Spec[] = [];
+		if (settings === null) return list;
+		for (const key of Object.keys(settings)) {
+			if (knownKeys.has(key) || key.startsWith("routing.strategy.") || key.startsWith("provider_config.") || key.startsWith("provider_alias.")) continue;
+			list.push({ key, label: key, desc: "Custom setting.", kind: inferKind(settings[key]) });
 		}
 		return list;
-	}, [providers, settings]);
+	}, [settings, knownKeys]);
 
 	return (
 		<div class="page">
@@ -264,9 +276,47 @@ export function SettingsScreen(): JSX.Element {
 			{settings !== null && (
 				<>
 					<Card>
-						<CardHeader title="Routing & logs" />
+						<CardHeader title="Routing" sub="Failover timing, session stickiness and per-provider account strategy" />
 						<div class="settings-list">
-							{specs.map((spec) => (
+							{ROUTING_SPECS.map((spec) => (
+								<SettingRow key={spec.key} spec={spec} value={settings[spec.key]} onSave={save} />
+							))}
+						</div>
+						{providers.length > 0 && (
+							<div class="settings-strategies">
+								<div class="setting-key" style={{ marginBottom: 4 }}>Account strategy</div>
+								{providers.map((p) => {
+									const key = `routing.strategy.${p.id}`;
+									const value = typeof settings[key] === "string" ? (settings[key] as string) : p.strategy;
+									return (
+										<div class="setting-row strategy-row" key={p.id}>
+											<span class="state-cell">
+												<ProviderLogo id={p.id} size={18} />
+												<span class="truncate" style={{ maxWidth: 200 }}>{p.label || p.id}</span>
+											</span>
+											<div class="setting-control">
+												<select
+													class="select"
+													value={value}
+													onChange={(e) => void save(key, (e.target as HTMLSelectElement).value)}
+												>
+													{STRATEGY_OPTIONS.map((s) => (
+														<option key={s} value={s}>{STRATEGY_LABELS[s] ?? s}</option>
+													))}
+												</select>
+											</div>
+											<span class="dim" style={{ fontSize: "12px" }}>within {p.label || p.id}</span>
+										</div>
+									);
+								})}
+							</div>
+						)}
+					</Card>
+
+					<Card>
+						<CardHeader title="Retention" sub="How long call logs and payloads are kept" />
+						<div class="settings-list">
+							{RETENTION_SPECS.map((spec) => (
 								<SettingRow key={spec.key} spec={spec} value={settings[spec.key]} onSave={save} />
 							))}
 							<div class="setting-row">
@@ -279,9 +329,41 @@ export function SettingsScreen(): JSX.Element {
 							</div>
 						</div>
 					</Card>
-					<p class="dim" style={{ fontSize: "12px", margin: 0 }}>
-						Provider endpoints and aliases are managed per provider on the Providers screen.
-					</p>
+
+					<PricingCard />
+
+					{otherSpecs.length > 0 && (
+						<Card>
+							<CardHeader title="Other settings" sub="Stored keys without a dedicated editor" />
+							<div class="settings-list">
+								{otherSpecs.map((spec) => (
+									<SettingRow key={spec.key} spec={spec} value={settings[spec.key]} onSave={save} />
+								))}
+							</div>
+						</Card>
+					)}
+
+					<Card>
+						<CardHeader title="About" />
+						<div class="settings-list">
+							<div class="setting-row">
+								<div>
+									<div class="setting-key">Version</div>
+									<div class="setting-desc">Switchyard dashboard bundle</div>
+								</div>
+								<div class="setting-control"><span class="mono" style={{ fontSize: "12.5px" }}>{pkg.version}</span></div>
+								<span />
+							</div>
+							<div class="setting-row">
+								<div>
+									<div class="setting-key">Data directory</div>
+									<div class="setting-desc">Where the database and call artifacts live</div>
+								</div>
+								<div class="setting-control"><span class="dim" style={{ fontSize: "12.5px" }}>Not exposed by the API</span></div>
+								<span />
+							</div>
+						</div>
+					</Card>
 				</>
 			)}
 		</div>

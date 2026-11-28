@@ -9,6 +9,7 @@
 		"allowImportingTsExtensions": true,
 		"verbatimModuleSyntax": true,
 		"jsx": "react-jsx",
+		"resolveJsonModule": true,
 		"jsxImportSource": "preact",
 		"skipLibCheck": true
 	},
