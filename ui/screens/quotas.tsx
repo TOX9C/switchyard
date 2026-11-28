@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getPoolSeries, getQuota, refreshQuota, type PoolSharePoint, type PoolSeries } from "../api/quota.ts";
 import type { PoolProjection, QuotaAccountView, QuotaSnapshot } from "../api/types.ts";
-import { Btn, Card, CardHeader, Empty, Icon, ProviderMark } from "../components.tsx";
+import { Btn, Card, CardHeader, Empty, Icon, ProviderLogo } from "../components.tsx";
 import { providerColor } from "../components.tsx";
 import { formatClock, formatCount, formatDateTime, formatPercent, formatRelative, formatTimeLeft, UNKNOWN } from "../format.ts";
 
@@ -122,29 +122,22 @@ function PoolChart(props: { pool: PoolProjection }): JSX.Element {
 		return <div class="dim" style={{ fontSize: "12px", height: 180 }}>No recorded samples in the last {SERIES_HOURS / 24} days.</div>;
 	}
 
-	const gid = `poolgrad-${pool.providerId}-${pool.pool}`.replace(/[^a-zA-Z0-9-]/g, "-");
 	return (
 		<svg class="pool-chart" viewBox="0 0 640 180" preserveAspectRatio="none" role="img" aria-label={`Quota share for ${pool.pool}`}>
-			<defs>
-				<linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
-					<stop offset="0%" stop-color={color} stop-opacity="0.32" />
-					<stop offset="100%" stop-color={color} stop-opacity="0.02" />
-				</linearGradient>
-			</defs>
 			{[0.25, 0.5, 0.75].map((f) => (
-				<line key={f} x1={8} x2={632} y1={10 + f * 150} y2={10 + f * 150} stroke="rgba(255,255,255,0.05)" stroke-dasharray="3 5" />
+				<line key={f} x1={8} x2={632} y1={10 + f * 150} y2={10 + f * 150} stroke="#262625" stroke-dasharray="3 5" />
 			))}
-			<path d={geom.area} fill={`url(#${gid})`} />
+			<path d={geom.area} fill={color} fill-opacity="0.1" />
 			<path d={geom.recorded} fill="none" stroke={color} stroke-width="1.8" stroke-linejoin="round" />
 			{geom.projection !== null && (
 				<path d={geom.projection} fill="none" stroke={color} stroke-width="1.4" stroke-dasharray="5 4" opacity="0.75" />
 			)}
-			<line x1={geom.nowX} x2={geom.nowX} y1={10} y2={160} stroke="rgba(255,255,255,0.25)" stroke-dasharray="2 3" />
+			<line x1={geom.nowX} x2={geom.nowX} y1={10} y2={160} stroke="#6b6b66" stroke-dasharray="2 3" />
 			{geom.resetX !== null && (
-				<line x1={geom.resetX} x2={geom.resetX} y1={10} y2={160} stroke="rgba(251,191,36,0.5)" stroke-dasharray="4 4" />
+				<line x1={geom.resetX} x2={geom.resetX} y1={10} y2={160} stroke="#f0b44c" stroke-opacity="0.5" stroke-dasharray="4 4" />
 			)}
 			{geom.emptyX !== null && (
-				<line x1={geom.emptyX} x2={geom.emptyX} y1={10} y2={160} stroke="rgba(248,113,113,0.55)" stroke-dasharray="4 4" />
+				<line x1={geom.emptyX} x2={geom.emptyX} y1={10} y2={160} stroke="#ef6a5a" stroke-opacity="0.55" stroke-dasharray="4 4" />
 			)}
 		</svg>
 	);
@@ -181,7 +174,7 @@ function PoolCard(props: { pool: PoolProjection; now: number }): JSX.Element {
 	return (
 		<Card class="pool-card">
 			<div class="pool-top">
-				<ProviderMark id={pool.providerId} size={10} />
+				<ProviderLogo id={pool.providerId} />
 				<span class="pool-name mono">{pool.pool}</span>
 				<span class="chip">{pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</span>
 				<span class="spacer" />
@@ -242,7 +235,7 @@ function ReadingsTable(props: { accounts: QuotaAccountView[]; now: number }): JS
 				<tbody>
 					{rows.map(({ account, window: w }) => (
 						<tr key={`${account.accountId}-${w.pool}-${w.model ?? ""}-${w.at}`}>
-							<td><span class="state-cell"><ProviderMark id={account.providerId} />{account.label ?? account.accountId}</span></td>
+							<td><span class="state-cell"><ProviderLogo id={account.providerId} size={18} />{account.label ?? account.accountId}</span></td>
 							<td class="mono">{w.pool}</td>
 							<td class="mono">{w.model ?? "—"}</td>
 							<td class="num">{w.usedFraction === null ? UNKNOWN : formatPercent(w.usedFraction)}</td>
@@ -324,7 +317,7 @@ export function QuotasScreen(): JSX.Element {
 					</button>
 					{providers.map((p) => (
 						<button key={p} type="button" class={providerFilter === p ? "chip chip-live chip-btn on" : "chip chip-live chip-btn"} onClick={() => setProviderFilter(p)}>
-							<ProviderMark id={p} size={8} /> {p}
+							<ProviderLogo id={p} size={14} /> {p}
 						</button>
 					))}
 				</div>

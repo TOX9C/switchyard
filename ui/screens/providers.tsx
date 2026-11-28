@@ -15,7 +15,7 @@ import {
 	updateProvider,
 } from "../api/providers.ts";
 import type { AccountView, ProviderView } from "../api/types.ts";
-import { Btn, Card, Chip, Empty, Field, Icon, ProviderMark, Toggle } from "../components.tsx";
+import { Btn, Card, Chip, Empty, Field, Icon, ProviderLogo, Toggle } from "../components.tsx";
 import { formatDateTime, formatTimeLeft } from "../format.ts";
 import { OAuthBox } from "./oauth-box.tsx";
 import { AddProviderDialog } from "./add-provider.tsx";
@@ -212,7 +212,7 @@ function ProviderCard(props: {
 		<Card class={open ? "prov-card open" : "prov-card"}>
 			<div class="prov-head" onClick={() => setOpen((v) => !v)}>
 				<Icon name="chevronRight" size={14} class="chev" />
-				<ProviderMark id={p.id} size={10} />
+				<ProviderLogo id={p.id} />
 				<div>
 					<div class="prov-title">{p.label || p.id}</div>
 					<div class="prov-summary">{summary}</div>

@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getUsage } from "../api/usage.ts";
 import type { UsageAggregate, UsageGroupNode, UsageRange, UsageReport } from "../api/types.ts";
-import { Card, CardHeader, Empty, Icon, ProviderMark, Seg } from "../components.tsx";
+import { Card, CardHeader, Empty, Icon, ProviderLogo, Seg } from "../components.tsx";
 import { formatCount, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
 
 const RANGES: { value: UsageRange; label: string }[] = [
@@ -154,7 +154,7 @@ export function UsageScreen(): JSX.Element {
 				title="By provider"
 				sub="Requests grouped by upstream provider"
 				groups={providers}
-				renderName={(key) => <span class="state-cell"><ProviderMark id={key} />{key}</span>}
+				renderName={(key) => <span class="state-cell"><ProviderLogo id={key} size={18} />{key}</span>}
 			/>
 			<GroupTable
 				title="By model"

@@ -3,7 +3,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { getCall, subscribeLogs } from "../api/logs.ts";
 import type { Attempt, CallDetail, TokenBreakdown } from "../api/types.ts";
 import { buildConversation, payloadSections, type Turn } from "../conversation.ts";
-import { Card, Chip, CopyButton, Empty, Icon, IconBtn, LiveDot, Tabs, providerColor } from "../components.tsx";
+import { Card, Chip, CopyButton, Empty, Icon, IconBtn, LiveDot, ProviderLogo, Tabs, providerColor } from "../components.tsx";
 import { formatBytes, formatDateTime, formatDuration, formatTimeLeft, formatTokens, UNKNOWN } from "../format.ts";
 
 type Tab = "overview" | "payloads";
@@ -208,7 +208,7 @@ export function LogDetail(props: { id: string; onClose: () => void; onNavigate: 
 											<Kv k="First byte" v={call.firstByteAt === null ? UNKNOWN : `${formatDateTime(call.firstByteAt)} (${formatDuration(call.firstByteAt - call.startedAt)})`} />
 											<Kv k="Ended" v={call.endedAt === null ? "in flight" : formatDateTime(call.endedAt)} />
 											<Kv k="Duration" v={durationOf(call.startedAt, call.endedAt, now)} />
-											<Kv k="Provider" v={<span class="state-cell"><span class="pmark" style={{ background: providerColor(call.provider) }} />{call.provider}</span>} />
+											<Kv k="Provider" v={<span class="state-cell"><ProviderLogo id={call.provider} size={16} />{call.provider}</span>} />
 											<Kv k="Model" v={<span class="mono">{call.model}</span>} />
 											<Kv k="Client" v={`${call.client} · ${call.clientProtocol}${call.stream ? " · stream" : ""}`} />
 											<Kv k="Session" v={call.sessionId === null ? UNKNOWN : <span class="mono">{call.sessionId}</span>} />

@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import type { ComponentChildren, JSX } from "preact";
 import { Icon } from "./icons.tsx";
+import { logoSvg } from "./logos/index.ts";
 
 export { Icon };
 
@@ -14,23 +15,65 @@ export const PROVIDER_COLORS: Record<string, string> = {
 };
 
 export function providerColor(id: string): string {
-	return PROVIDER_COLORS[id] ?? "#8a8a93";
+	return PROVIDER_COLORS[id] ?? "#8a8a85";
 }
 
-export function ProviderMark(props: { id: string; size?: number }): JSX.Element {
-	const size = props.size ?? 8;
-	// Large marks carry the provider's initial until real logos land.
-	const letter = size >= 16 ? props.id.charAt(0).toUpperCase() : null;
+// The Switchyard mark: lime rounded square with the switch-track glyph,
+// matching ui/favicon.svg.
+export function Brand(props: { size?: number }): JSX.Element {
+	const s = props.size ?? 22;
 	return (
-		<span
-			class="pmark"
-			style={{
-				background: providerColor(props.id),
-				width: size,
-				height: size,
-				...(letter === null ? {} : { display: "inline-grid", placeItems: "center", borderRadius: 6, color: "#000", fontSize: Math.round(size * 0.5), fontWeight: 600, flexShrink: 0 }),
-			}}
-		>{letter}</span>
+		<svg width={s} height={s} viewBox="0 0 24 24" aria-hidden="true">
+			<rect x="1" y="1" width="22" height="22" rx="6" fill="var(--accent)" />
+			<path
+				d="M6 8h7l5 4-5 4H6"
+				fill="none"
+				stroke="var(--bg)"
+				stroke-width="2.2"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+			/>
+			<circle cx="6" cy="8" r="1.6" fill="var(--bg)" />
+			<circle cx="6" cy="16" r="1.6" fill="var(--bg)" />
+		</svg>
+	);
+}
+
+// Provider logo on a dark rounded tile; falls back to a monogram tile for
+// unknown ids. `logo` accepts a catalog logo slug; otherwise `id` is tried.
+// At size <= 14 the tile is dropped and the bare glyph is drawn instead.
+export function ProviderLogo(props: { id: string; logo?: string; size?: number; class?: string }): JSX.Element {
+	const size = props.size ?? 26;
+	const svg = logoSvg(props.logo) ?? logoSvg(props.id);
+	const cls = `plogo${props.class ? ` ${props.class}` : ""}`;
+	if (size <= 14) {
+		if (svg !== null) {
+			return (
+				<span
+					class={`${cls} bare`}
+					style={{ width: size, height: size }}
+					aria-hidden="true"
+					dangerouslySetInnerHTML={{ __html: svg }}
+				/>
+			);
+		}
+		return (
+			<span class={`${cls} bare monogram`} style={{ width: size, height: size, fontSize: Math.max(8, Math.round(size * 0.55)) }}>
+				{props.id.charAt(0).toUpperCase()}
+			</span>
+		);
+	}
+	const inner = Math.round(size * 0.56);
+	return (
+		<span class={cls} style={{ width: size, height: size }} title={props.id}>
+			<span class="plogo-in" style={{ width: inner, height: inner }}>
+				{svg !== null ? (
+					<span class="plogo-svg" dangerouslySetInnerHTML={{ __html: svg }} />
+				) : (
+					<span class="plogo-mono" style={{ fontSize: Math.round(inner * 0.52) }}>{props.id.charAt(0).toUpperCase()}</span>
+				)}
+			</span>
+		</span>
 	);
 }
 
@@ -169,16 +212,23 @@ export function Empty(props: { icon?: string; title: string; sub?: string }): JS
 	);
 }
 
+export type StatusTone = "ok" | "warn" | "bad" | "dim" | "live";
+
+// Flat status dot; no glow or pulse.
+export function StatusDot(props: { tone?: StatusTone; title?: string }): JSX.Element {
+	return <span class={`sdot sdot-${props.tone ?? "dim"}`} title={props.title} />;
+}
+
 export function LiveDot(props: { state: string }): JSX.Element {
-	const cls =
+	const tone: StatusTone =
 		props.state === "pending" || props.state === "streaming"
-			? "live-dot live"
+			? "live"
 			: props.state === "done"
-				? "live-dot ok"
+				? "ok"
 				: props.state === "cancelled"
-					? "live-dot dim"
-					: "live-dot bad";
-	return <span class={cls} title={props.state} />;
+					? "dim"
+					: "bad";
+	return <StatusDot tone={tone} title={props.state} />;
 }
 
 export function Toggle(props: { on: boolean; onChange: (on: boolean) => void; label?: string }): JSX.Element {
@@ -208,5 +258,52 @@ export function Field(props: {
 			{props.children}
 			{props.error ? <span class="field-error">{props.error}</span> : props.hint ? <span class="field-hint">{props.hint}</span> : null}
 		</label>
+	);
+}
+
+// Collapsible section: header row with a chevron that rotates 90deg when
+// open; the body spans the full width below (never a stretched grid sibling).
+export function Collapsible(props: {
+	title: string;
+	sub?: string;
+	right?: ComponentChildren;
+	defaultOpen?: boolean;
+	children?: ComponentChildren;
+}): JSX.Element {
+	const [open, setOpen] = useState(props.defaultOpen ?? false);
+	return (
+		<div class={`collapsible${open ? " open" : ""}`}>
+			<div class="collapsible-h" onClick={() => setOpen((v) => !v)} role="button" tabindex={0}
+				onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } }}>
+				<Icon name="chevronRight" size={13} class="chev" />
+				<span class="collapsible-title">{props.title}</span>
+				{props.sub !== undefined && props.sub !== "" && <span class="collapsible-sub">{props.sub}</span>}
+				<span class="spacer" />
+				<span onClick={(e) => e.stopPropagation()}>{props.right}</span>
+			</div>
+			{open && <div class="collapsible-b">{props.children}</div>}
+		</div>
+	);
+}
+
+// Sortable table header cell: click toggles direction (desc -> asc -> desc).
+export function SortHeader<T extends string>(props: {
+	label: string;
+	column: T;
+	active: T;
+	dir: "asc" | "desc";
+	onSort: (column: T) => void;
+	align?: "left" | "right";
+}): JSX.Element {
+	const on = props.active === props.column;
+	return (
+		<th
+			class={props.align === "right" ? "sortable num" : "sortable"}
+			aria-sort={on ? (props.dir === "asc" ? "ascending" : "descending") : "none"}
+			onClick={() => props.onSort(props.column)}
+		>
+			{props.label}
+			{on && <Icon name={props.dir === "asc" ? "sortAsc" : "sortDesc"} size={11} class="sort-ic" />}
+		</th>
 	);
 }

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { callToListItem, listCalls, subscribeLogs, type LogsPage as Page, type LogsQuery } from "../api/logs.ts";
 import type { Call, CallFacets, CallListItem } from "../api/types.ts";
-import { Btn, Empty, Icon, providerColor } from "../components.tsx";
+import { Btn, Empty, Icon, ProviderLogo } from "../components.tsx";
 import { formatClock, formatDateTime, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
 import { LogDetail } from "./logdetail.tsx";
 
@@ -308,7 +308,7 @@ export function LogsScreen(): JSX.Element {
 										</span>
 									</td>
 									<td class="mono" title={formatDateTime(row.startedAt)}>{formatClock(row.startedAt)}</td>
-									<td><span class="state-cell"><span class="pmark" style={{ background: providerColor(row.provider) }} />{row.provider}</span></td>
+									<td><span class="state-cell"><ProviderLogo id={row.provider} size={16} />{row.provider}</span></td>
 									<td class="mono truncate" title={row.model}>{row.model}</td>
 									<td class="truncate" title={row.accountLabel ?? row.accountId ?? ""}>{row.accountLabel ?? row.accountId ?? UNKNOWN}</td>
 									<td>{row.client}</td>

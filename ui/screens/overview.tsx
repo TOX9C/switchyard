@@ -9,7 +9,7 @@ import type {
 	OverviewModelBenchEntry,
 	OverviewResponse,
 } from "../api/types.ts";
-import { Card, CardHeader, Empty, Icon, ProviderMark } from "../components.tsx";
+import { Card, CardHeader, Empty, Icon, ProviderLogo } from "../components.tsx";
 import { formatCount, formatPercent, formatRelative, formatTokens } from "../format.ts";
 
 function BenchRow(props: { item: OverviewBenchEntry | OverviewModelBenchEntry; tone: "bad" | "low" }): JSX.Element {
@@ -17,7 +17,7 @@ function BenchRow(props: { item: OverviewBenchEntry | OverviewModelBenchEntry; t
 	return (
 		<div class="problem">
 			<span class={`dot ${props.tone}`} />
-			<ProviderMark id={props.item.provider} />
+			<ProviderLogo id={props.item.provider} size={18} />
 			<span class="p-name">{props.item.label}</span>
 			<span class="p-meta">
 				{props.item.provider}
@@ -43,7 +43,7 @@ function FailedCallRow(props: { item: OverviewFailedCall }): JSX.Element {
 	return (
 		<div class="problem">
 			<span class="dot bad" />
-			<ProviderMark id={c.provider} />
+			<ProviderLogo id={c.provider} size={18} />
 			<span class="p-name mono">{c.model}</span>
 			<span class="p-meta">{meta.join(" · ")}</span>
 			<span class="spacer" />
@@ -63,7 +63,7 @@ function PoolRow(props: { item: OverviewExhaustedPool }): JSX.Element {
 	return (
 		<div class="problem">
 			<span class="dot low" />
-			<ProviderMark id={p.providerId} />
+			<ProviderLogo id={p.providerId} size={18} />
 			<span class="p-name mono">{p.pool}</span>
 			<span class="p-meta">{meta.join(" · ")}</span>
 			<span class="spacer" />

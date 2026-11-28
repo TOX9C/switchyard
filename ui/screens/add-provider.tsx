@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { addCatalogKeys, addCustomProvider, getCatalog, oauthImport } from "../api/providers.ts";
 import type { CatalogEntry } from "../api/types.ts";
-import { Btn, Field, Icon, ProviderMark } from "../components.tsx";
+import { Btn, Field, Icon, ProviderLogo } from "../components.tsx";
 import { OAuthBox } from "./oauth-box.tsx";
 
 const GROUPS: { key: CatalogEntry["group"]; title: string }[] = [
@@ -152,7 +152,7 @@ function Detail(props: { entry: CatalogEntry; onAdded: () => void }): JSX.Elemen
 	return (
 		<div class="picker-detail">
 			<div class="picker-detail-head">
-				<ProviderMark id={entry.id} size={28} />
+				<ProviderLogo id={entry.id} logo={entry.logo} size={30} />
 				<div>
 					<div class="picker-name">{entry.name}</div>
 					<div class="dim">{entry.description}</div>
@@ -211,7 +211,7 @@ export function AddProviderDialog(props: { onClose: () => void; onAdded: () => v
 									<div class="picker-group">{g.title}</div>
 									{items.map((e) => (
 										<button type="button" key={e.id} class={`picker-row${selected?.id === e.id ? " on" : ""}`} onClick={() => setSelected(e)}>
-											<ProviderMark id={e.id} size={22} />
+											<ProviderLogo id={e.id} logo={e.logo} size={22} />
 											<span class="picker-row-name">{e.name}</span>
 											<span class="picker-methods">{e.methods.map((m) => METHOD_LABEL[m] ?? m).join(" · ")}</span>
 										</button>
