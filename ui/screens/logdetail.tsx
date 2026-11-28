@@ -3,7 +3,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { getCall, subscribeLogs } from "../api/logs.ts";
 import type { Attempt, Call, CallDetail, TokenBreakdown } from "../api/types.ts";
 import { buildConversation, payloadSections, type Turn } from "../conversation.ts";
-import { Card, CardHeader, Chip, Collapsible, CopyButton, Empty, Icon, IconBtn, ProviderLogo, StatusDot, providerColor } from "../components.tsx";
+import { callTone, Card, CardHeader, Chip, Collapsible, CopyButton, EmptyState, Icon, IconButton, ProviderLogo, StatusDot, providerColor } from "../components.tsx";
 import type { StatusTone } from "../components.tsx";
 import { formatBytes, formatDateTime, formatDuration, formatTimeLeft, formatTokens, UNKNOWN } from "../format.ts";
 
@@ -11,17 +11,10 @@ function durationOf(start: number, end: number | null, now: number): string {
 	return formatDuration(Math.max(0, (end ?? now) - start));
 }
 
-function stateTone(state: string): "ok" | "bad" | "dim" | "live" {
-	if (state === "pending" || state === "streaming") return "live";
-	if (state === "done") return "ok";
-	if (state === "cancelled") return "dim";
-	return "bad";
-}
-
 function StatusChip(props: { status: number | null; failure: string | null }): JSX.Element {
 	if (props.failure !== null) return <Chip tone="bad">{props.failure}</Chip>;
 	if (props.status === null) return <Chip tone="dim">—</Chip>;
-	const tone = props.status >= 200 && props.status < 300 ? "ok" : props.status >= 400 && props.status < 500 ? "low" : "bad";
+	const tone = props.status >= 200 && props.status < 300 ? "ok" : props.status >= 400 && props.status < 500 ? "warn" : "bad";
 	return <Chip tone={tone}>{props.status}</Chip>;
 }
 
@@ -49,7 +42,7 @@ function TokenGrid(props: { tokens: TokenBreakdown }): JSX.Element {
 			<div class="kv">
 				<div class="kv-k">Quality</div>
 				<div class="kv-v">
-					<Chip tone={t.quality === "complete" ? "ok" : t.quality === "inconsistent" ? "low" : "dim"}>{t.quality}</Chip>
+					<Chip tone={t.quality === "complete" ? "ok" : t.quality === "inconsistent" ? "warn" : "dim"}>{t.quality}</Chip>
 				</div>
 			</div>
 		</div>
@@ -104,7 +97,7 @@ function AttemptItem(props: { attempt: Attempt; index: number; now: number; prov
 					<span class="mono dim">{durationOf(a.startedAt, a.endedAt, props.now)}</span>
 					<span class="spacer" />
 					{a.benched !== null && (
-						<Chip tone="low">
+						<Chip tone="warn">
 							benched {a.benched.scope} · {a.benched.reason} · {formatTimeLeft(a.benched.until, props.now)}
 						</Chip>
 					)}
@@ -140,7 +133,7 @@ function Conversation(props: { clientRequest: unknown; clientResponse: unknown }
 		[props.clientRequest, props.clientResponse],
 	);
 	if (conv.request.length === 0 && conv.reply.length === 0) {
-		return <Empty icon="inbox" title="No conversation" sub="The recorded payloads could not be parsed into messages." />;
+		return <EmptyState icon="inbox" title="No conversation" sub="The recorded payloads could not be parsed into messages." />;
 	}
 	return (
 		<div class="conv">
@@ -235,105 +228,102 @@ export function LogDetail(props: { id: string; onClose: () => void; onNavigate: 
 
 	return (
 		<>
-			<div class="detail-scrim" onClick={props.onClose} />
-			<aside class="detail-panel">
-				<header class="detail-head">
-					<IconBtn icon="chevronLeft" title="Previous in conversation" disabled={detail?.prev == null} onClick={() => detail?.prev && props.onNavigate(detail.prev.id)} />
-					<IconBtn icon="chevronRight" title="Next in conversation" disabled={detail?.next == null} onClick={() => detail?.next && props.onNavigate(detail.next.id)} />
-					<span class="mono detail-id" title={props.id}>{props.id.slice(0, 10)}</span>
-					<CopyButton text={props.id} label="Copy ID" />
-					{call !== null && (
-						<>
-							<StatusDot tone={stateTone(call.state)} title={call.state} />
-							<Chip tone={stateTone(call.state)}>{call.state}</Chip>
-							<span class="state-cell detail-prov">
-								<ProviderLogo id={call.provider} size={16} />
-								<span>{call.provider}</span>
-								<span class="mono dim">{call.model}</span>
-							</span>
-						</>
-					)}
-					<span class="spacer" />
-					<IconBtn icon="x" title="Close" onClick={props.onClose} />
-				</header>
-				<div class="detail-body">
-					{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
-					{detail === null && error === null && <Empty title="Loading…" />}
-					{detail !== null && call !== null && (
-						<>
-							<Timings call={call} now={now} />
+			<header class="detail-head" data-sheet-drag>
+				<IconButton icon="chevronLeft" title="Previous in conversation" disabled={detail?.prev == null} onClick={() => detail?.prev && props.onNavigate(detail.prev.id)} />
+				<IconButton icon="chevronRight" title="Next in conversation" disabled={detail?.next == null} onClick={() => detail?.next && props.onNavigate(detail.next.id)} />
+				<span class="mono detail-id" title={props.id}>{props.id.slice(0, 10)}</span>
+				<CopyButton text={props.id} label="Copy ID" />
+				{call !== null && (
+					<>
+						<StatusDot tone={callTone(call.state)} title={call.state} />
+						<Chip tone={callTone(call.state)}>{call.state}</Chip>
+						<span class="state-cell detail-prov">
+							<ProviderLogo id={call.provider} size={16} />
+							<span>{call.provider}</span>
+							<span class="mono dim">{call.model}</span>
+						</span>
+					</>
+				)}
+				<span class="spacer" />
+				<IconButton icon="x" title="Close" onClick={props.onClose} />
+			</header>
+			<div class="detail-body">
+				{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
+				{detail === null && error === null && <EmptyState title="Loading…" />}
+				{detail !== null && call !== null && (
+					<>
+						<Timings call={call} now={now} />
 
-							<Card>
-								<div class="kv-grid">
-									<Kv k="Call id" v={<span class="mono">{call.id}</span>} copy={call.id} />
-									<Kv k="Client" v={`${call.client} · ${call.clientProtocol}${call.stream ? " · stream" : ""}`} />
-									<Kv k="Session" v={call.sessionId === null ? UNKNOWN : <span class="mono">{call.sessionId}</span>} />
-									<Kv k="Account" v={call.accountLabel ?? call.accountId ?? UNKNOWN} />
-									<Kv k="Sticky" v={call.sticky ?? UNKNOWN} />
-									<Kv k="Status" v={<StatusChip status={call.status} failure={call.failure} />} />
+						<Card>
+							<div class="kv-grid">
+								<Kv k="Call id" v={<span class="mono">{call.id}</span>} copy={call.id} />
+								<Kv k="Client" v={`${call.client} · ${call.clientProtocol}${call.stream ? " · stream" : ""}`} />
+								<Kv k="Session" v={call.sessionId === null ? UNKNOWN : <span class="mono">{call.sessionId}</span>} />
+								<Kv k="Account" v={call.accountLabel ?? call.accountId ?? UNKNOWN} />
+								<Kv k="Sticky" v={call.sticky ?? UNKNOWN} />
+								<Kv k="Status" v={<StatusChip status={call.status} failure={call.failure} />} />
+							</div>
+							{call.errorSummary !== null && (
+								<div class="note" style={{ marginTop: 14 }}>
+									<Icon name="alert" size={14} /> <span class="mono">{call.errorSummary}</span>
 								</div>
-								{call.errorSummary !== null && (
-									<div class="note" style={{ marginTop: 14 }}>
-										<Icon name="alert" size={14} /> <span class="mono">{call.errorSummary}</span>
-									</div>
-								)}
-								{detail.artifactState !== "none" && detail.artifactState !== "ready" && (
-									<div class="note" style={{ marginTop: 14 }}>
-										<Icon name="alert" size={14} /> Payload artifact is {detail.artifactState}{detail.artifactBytes !== null ? ` (${formatBytes(detail.artifactBytes)})` : ""}.
-									</div>
-								)}
-							</Card>
-
-							<Card>
-								<CardHeader title="Tokens" />
-								{call.tokens === null ? (
-									<p class="dim">Token usage not recorded{call.state === "pending" || call.state === "streaming" ? " yet" : " — imported calls carry no breakdown"}.</p>
-								) : (
-									<>
-										<TokenGrid tokens={call.tokens} />
-										{call.tokens.quality !== "complete" && (
-											<p class="dim" style={{ marginTop: 10, fontSize: "12px" }}>
-												{call.tokens.quality === "unclassified"
-													? "Token breakdown not recorded for this imported call; only recorded totals are shown."
-													: "Token totals are inconsistent across the recorded usage fields."}
-											</p>
-										)}
-									</>
-								)}
-							</Card>
-
-							<Card>
-								<CardHeader title="Attempts" sub={`${call.attempts.length} upstream attempt${call.attempts.length === 1 ? "" : "s"}`} />
-								{call.attempts.length === 0 ? (
-									<p class="dim">No upstream attempts recorded.</p>
-								) : (
-									<div class="timeline">
-										{call.attempts.map((a, i) => (
-											<AttemptItem key={i} attempt={a} index={i} now={now} provider={call.provider} last={i === call.attempts.length - 1} />
-										))}
-									</div>
-								)}
-							</Card>
-
-							<Card>
-								<CardHeader title="Conversation" />
-								{detail.artifact === null ? (
-									<Empty icon="inbox" title="Payloads not recorded" sub="Imported calls and calls predating capture have no upstream payloads." />
-								) : (
-									<Conversation clientRequest={detail.artifact.clientRequest} clientResponse={detail.artifact.clientResponse} />
-								)}
-							</Card>
-
-							{detail.artifact !== null && (
-								<Card>
-									<CardHeader title="Raw payloads" />
-									<PayloadSections artifact={detail.artifact} />
-								</Card>
 							)}
-						</>
-					)}
-				</div>
-			</aside>
+							{detail.artifactState !== "none" && detail.artifactState !== "ready" && (
+								<div class="note" style={{ marginTop: 14 }}>
+									<Icon name="alert" size={14} /> Payload artifact is {detail.artifactState}{detail.artifactBytes !== null ? ` (${formatBytes(detail.artifactBytes)})` : ""}.
+								</div>
+							)}
+						</Card>
+
+						<Card>
+							<CardHeader title="Tokens" />
+							{call.tokens === null ? (
+								<p class="dim">Token usage not recorded{call.state === "pending" || call.state === "streaming" ? " yet" : " — imported calls carry no breakdown"}.</p>
+							) : (
+								<>
+									<TokenGrid tokens={call.tokens} />
+									{call.tokens.quality !== "complete" && (
+										<p class="dim" style={{ marginTop: 10, fontSize: "12px" }}>
+											{call.tokens.quality === "unclassified"
+												? "Token breakdown not recorded for this imported call; only recorded totals are shown."
+												: "Token totals are inconsistent across the recorded usage fields."}
+										</p>
+									)}
+								</>
+							)}
+						</Card>
+
+						<Card>
+							<CardHeader title="Attempts" sub={`${call.attempts.length} upstream attempt${call.attempts.length === 1 ? "" : "s"}`} />
+							{call.attempts.length === 0 ? (
+								<p class="dim">No upstream attempts recorded.</p>
+							) : (
+								<div class="timeline">
+									{call.attempts.map((a, i) => (
+										<AttemptItem key={i} attempt={a} index={i} now={now} provider={call.provider} last={i === call.attempts.length - 1} />
+									))}
+								</div>
+							)}
+						</Card>
+
+						<Card>
+							<CardHeader title="Conversation" />
+							{detail.artifact === null ? (
+								<EmptyState icon="inbox" title="Payloads not recorded" sub="Imported calls and calls predating capture have no upstream payloads." />
+							) : (
+								<Conversation clientRequest={detail.artifact.clientRequest} clientResponse={detail.artifact.clientResponse} />
+							)}
+						</Card>
+
+						{detail.artifact !== null && (
+							<Card>
+								<CardHeader title="Raw payloads" />
+								<PayloadSections artifact={detail.artifact} />
+							</Card>
+						)}
+					</>
+				)}
+			</div>
 		</>
 	);
 }

@@ -5,7 +5,7 @@ import { isRecord } from "../api/http.ts";
 import { getProviders } from "../api/providers.ts";
 import { getSettings, patchSettings } from "../api/settings.ts";
 import type { ProviderView } from "../api/types.ts";
-import { Btn, Card, CardHeader, Empty, Icon, ProviderLogo } from "../components.tsx";
+import { Button, Card, CardHeader, EmptyState, Icon, ProviderLogo, Page } from "../components.tsx";
 import { PricingCard } from "./settings-pricing.tsx";
 
 type Kind = "number" | "select" | "text" | "bool" | "json";
@@ -216,9 +216,9 @@ function SettingRow(props: { spec: Spec; value: unknown; onSave: (key: string, v
 					<span class="field-error">{clientError}</span>
 				) : null}
 			</div>
-			<Btn size="sm" variant={dirty ? "primary" : "ghost"} disabled={!dirty || saving || clientError !== null} onClick={() => void save()}>
+			<Button size="sm" variant={dirty ? "primary" : "secondary"} disabled={!dirty || saving || clientError !== null} onClick={() => void save()}>
 				{saving ? "…" : saved ? "Saved" : "Save"}
-			</Btn>
+			</Button>
 		</div>
 	);
 }
@@ -262,16 +262,10 @@ export function SettingsScreen(): JSX.Element {
 	}, [settings, knownKeys]);
 
 	return (
-		<div class="page">
-			<header class="page-head">
-				<div>
-					<h1 class="page-title">Settings</h1>
-					<p class="page-sub">Router behaviour, stored in the local database</p>
-				</div>
-			</header>
+		<Page title="Settings" subtitle="Router behaviour, stored in the local database">
 
 			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
-			{settings === null && error === null && <Empty title="Loading…" />}
+			{settings === null && error === null && <EmptyState title="Loading…" />}
 
 			{settings !== null && (
 				<>
@@ -366,6 +360,6 @@ export function SettingsScreen(): JSX.Element {
 					</Card>
 				</>
 			)}
-		</div>
+		</Page>
 	);
 }

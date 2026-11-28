@@ -11,7 +11,7 @@
 	gap: 16px;
 	align-items: start;
 	padding: 14px 0;
-	border-bottom: 1px solid var(--line-2);
+	border-bottom: 1px solid var(--sep);
 }
 
 .setting-row:last-child {
@@ -19,7 +19,7 @@
 }
 
 .setting-key {
-	font-family: "Geist Mono", ui-monospace, monospace;
+	font-family: var(--mono);
 	font-size: 12.5px;
 	color: var(--fg);
 	word-break: break-all;
@@ -39,7 +39,7 @@
 }
 
 .settings-strategies {
-	border-top: 1px solid var(--line);
+	border-top: 1px solid var(--sep);
 	margin-top: 4px;
 	padding-top: 10px;
 }
@@ -55,7 +55,7 @@
 .pricing-input {
 	width: 76px;
 	padding: 4px 8px;
-	font-family: "Geist Mono", ui-monospace, monospace;
+	font-family: var(--mono);
 	font-size: 12px;
 	text-align: right;
 }

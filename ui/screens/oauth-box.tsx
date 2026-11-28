@@ -2,7 +2,7 @@ import { useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { oauthComplete, oauthPoll, oauthStart } from "../api/providers.ts";
 import type { SignInStart } from "../api/types.ts";
-import { Btn, Icon } from "../components.tsx";
+import { Button, Icon } from "../components.tsx";
 
 // OAuth sign-in box for subscription providers. Handles all SignInStart
 // kinds: paste-back redirect (Claude Code), browser redirect that completes
@@ -81,7 +81,7 @@ export function OAuthBox(props: { providerId: string; onDone: () => void }): JSX
 							: "Finish sign-in in the browser window, then refresh."}
 				</span>
 				<span class="spacer" style={{ flex: 1 }} />
-				<Btn size="sm" onClick={() => void begin()} disabled={busy !== null}>{busy === "start" ? "Starting…" : start === null ? "Sign in" : "Restart"}</Btn>
+				<Button size="sm" onClick={() => void begin()} disabled={busy !== null}>{busy === "start" ? "Starting…" : start === null ? "Sign in" : "Restart"}</Button>
 			</div>
 			{authUrl !== null && (
 				<div class="mono dim" style={{ fontSize: "11px", wordBreak: "break-all" }}>{authUrl}</div>
@@ -90,11 +90,11 @@ export function OAuthBox(props: { providerId: string; onDone: () => void }): JSX
 				<div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
 					<a class="mono" href={start.verificationUri} target="_blank" rel="noopener noreferrer">{start.verificationUri}</a>
 					<code class="mono" style={{ fontSize: "13px" }}>{start.userCode}</code>
-					<Btn size="sm" onClick={() => void poll()} disabled={busy !== null}>{busy === "poll" ? "Checking…" : done ? "Done" : "Check status"}</Btn>
+					<Button size="sm" onClick={() => void poll()} disabled={busy !== null}>{busy === "poll" ? "Checking…" : done ? "Done" : "Check status"}</Button>
 				</div>
 			)}
 			{start?.kind === "redirect" && !start.pasteBack && (
-				<Btn size="sm" onClick={props.onDone} disabled={busy !== null}>{done ? "Done" : "Refresh"}</Btn>
+				<Button size="sm" onClick={props.onDone} disabled={busy !== null}>{done ? "Done" : "Refresh"}</Button>
 			)}
 			{pasteBack && (
 				<div style={{ display: "flex", gap: 8 }}>
@@ -105,7 +105,7 @@ export function OAuthBox(props: { providerId: string; onDone: () => void }): JSX
 						value={redirect}
 						onInput={(e) => setRedirect((e.target as HTMLInputElement).value)}
 					/>
-					<Btn size="sm" variant="primary" onClick={() => void complete()} disabled={busy !== null}>{busy === "complete" ? "…" : done ? "Done" : "Complete"}</Btn>
+					<Button size="sm" variant="primary" onClick={() => void complete()} disabled={busy !== null}>{busy === "complete" ? "…" : done ? "Done" : "Complete"}</Button>
 				</div>
 			)}
 			{error !== null && <span class="field-error">{error}</span>}

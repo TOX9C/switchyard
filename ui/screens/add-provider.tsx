@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { addCatalogKeys, addCustomProvider, getCatalog, oauthImport } from "../api/providers.ts";
 import type { CatalogEntry } from "../api/types.ts";
-import { Btn, Field, Icon, ProviderLogo } from "../components.tsx";
+import { Button, Field, Icon, IconButton, ProviderLogo } from "../components.tsx";
 import { OAuthBox } from "./oauth-box.tsx";
 
 const GROUPS: { key: CatalogEntry["group"]; title: string }[] = [
@@ -58,7 +58,7 @@ export function KeysForm(props: { entry: CatalogEntry; onAdded: () => void }): J
 				)}
 				<span class="spacer" />
 				{result !== null && <span class="dim">{result}</span>}
-				<Btn variant="primary" onClick={() => void submit()} disabled={busy}>{busy ? "Adding…" : "Add keys"}</Btn>
+				<Button variant="primary" onClick={() => void submit()} disabled={busy}>{busy ? "Adding…" : "Add keys"}</Button>
 			</div>
 		</div>
 	);
@@ -92,7 +92,7 @@ export function ImportForm(props: { entry: CatalogEntry; onAdded: () => void }):
 			<div class="picker-actions">
 				<span class="spacer" />
 				{done !== null && <span class="dim">{done}</span>}
-				<Btn onClick={() => void submit()} disabled={busy}>{busy ? "Importing…" : "Import"}</Btn>
+				<Button onClick={() => void submit()} disabled={busy}>{busy ? "Importing…" : "Import"}</Button>
 			</div>
 		</div>
 	);
@@ -140,7 +140,7 @@ function CustomForm(props: { onAdded: () => void }): JSX.Element {
 			</Field>
 			<div class="picker-actions">
 				<span class="spacer" />
-				<Btn variant="primary" onClick={() => void submit()} disabled={busy}>{busy ? "Adding…" : "Add provider"}</Btn>
+				<Button variant="primary" onClick={() => void submit()} disabled={busy}>{busy ? "Adding…" : "Add provider"}</Button>
 			</div>
 		</div>
 	);
@@ -197,7 +197,7 @@ export function AddProviderDialog(props: { onClose: () => void; onAdded: () => v
 				<div class="picker-head">
 					<strong>Add provider</strong>
 					<input class="input picker-search" placeholder="Search providers" value={query} autoFocus onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
-					<button type="button" class="btn btn-ghost btn-sm" onClick={props.onClose} aria-label="Close"><Icon name="x" size={14} /></button>
+					<IconButton icon="x" title="Close" onClick={props.onClose} />
 				</div>
 				<div class="picker-body">
 					<div class="picker-list">

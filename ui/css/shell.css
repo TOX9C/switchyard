@@ -1,0 +1,463 @@
+/* ---------- shell: floating sidebar, toolbar, large title, tab bar ---------- */
+
+.app {
+	min-height: 100vh;
+}
+
+/* Heavy material, inset from the window edge. */
+.sidebar {
+	position: fixed;
+	z-index: 30;
+	top: var(--gutter);
+	bottom: var(--gutter);
+	left: var(--gutter);
+	width: var(--side-w);
+	display: flex;
+	flex-direction: column;
+	padding: 14px 10px 10px;
+	border-radius: var(--r-window);
+	background: var(--glass-thick);
+	backdrop-filter: var(--glass-blur-thick);
+	-webkit-backdrop-filter: var(--glass-blur-thick);
+	box-shadow: var(--edge), var(--shadow);
+	overflow: hidden;
+	transition: width var(--spring-move-dur) var(--spring-move);
+}
+
+.app.mini .sidebar {
+	width: var(--side-w-mini);
+}
+
+.wordmark {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	height: 30px;
+	padding: 0 2px 0 6px;
+	margin-bottom: 6px;
+	font: 600 15px/1 var(--font-display);
+	letter-spacing: -0.02em;
+	white-space: nowrap;
+}
+
+.wordmark-text {
+	flex: 1;
+	min-width: 0;
+}
+
+.brand-mark {
+	display: grid;
+	place-items: center;
+	flex: 0 0 auto;
+	border-radius: 7px;
+	background: linear-gradient(160deg, #3d9bff, #0060df);
+	box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.5), 0 2px 6px rgba(0, 96, 223, 0.35);
+}
+
+.app.mini .wordmark {
+	justify-content: center;
+	padding: 0;
+}
+
+.app.mini .wordmark .brand-mark,
+.app.mini .wordmark-text {
+	display: none;
+}
+
+.nav {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	overflow-y: auto;
+	overflow-x: hidden;
+}
+
+/* One pill springs between items; items never paint their own selection. */
+.nav-pill {
+	position: absolute;
+	top: 0;
+	left: 0;
+	border-radius: 8px;
+	background: var(--fill);
+	pointer-events: none;
+}
+
+.nav-group {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+
+.nav-label {
+	font: 600 11px/1 var(--font);
+	letter-spacing: var(--track-caption);
+	color: var(--faint);
+	padding: 14px 10px 6px;
+	white-space: nowrap;
+}
+
+.nav-item {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	height: 30px;
+	padding: 0 10px;
+	border-radius: 8px;
+	color: var(--fg-2);
+	font-weight: 500;
+	white-space: nowrap;
+	transition: background var(--spring-snappy-dur) var(--spring-snappy);
+}
+
+.nav-item svg {
+	flex: 0 0 auto;
+	color: var(--accent);
+}
+
+.nav-item:hover:not(.on) {
+	background: var(--fill-2);
+}
+
+.nav-item:active {
+	transform: scale(0.97);
+}
+
+.nav-item.on {
+	color: var(--fg);
+}
+
+.nav-count,
+.nav-kbd {
+	margin-left: auto;
+	font: 500 11px/1 var(--font);
+	font-variant-numeric: tabular-nums;
+	color: var(--muted);
+}
+
+.nav-kbd {
+	color: var(--faint);
+	opacity: 0;
+	transition: opacity var(--spring-snappy-dur) var(--spring-snappy);
+}
+
+.nav-item:hover .nav-kbd,
+.nav-item:focus-visible .nav-kbd {
+	opacity: 1;
+}
+
+.app.mini .nav-label {
+	height: 1px;
+	padding: 0;
+	margin: 10px 8px;
+	overflow: hidden;
+	color: transparent;
+	background: var(--sep);
+}
+
+.app.mini .nav-item {
+	justify-content: center;
+	padding: 0;
+}
+
+.app.mini .nav-text,
+.app.mini .nav-count,
+.app.mini .nav-kbd {
+	display: none;
+}
+
+.side-foot {
+	margin-top: auto;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 6px 4px 6px 6px;
+	border-radius: 11px;
+	background: var(--fill-2);
+}
+
+.side-status {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	padding: 4px;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	text-align: left;
+	cursor: pointer;
+}
+
+.side-status:hover {
+	background: var(--fill-2);
+}
+
+.side-status:active {
+	transform: scale(0.97);
+}
+
+.side-status .sdot {
+	margin-left: 2px;
+}
+
+.side-status-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	gap: 2px;
+}
+
+.side-status-title {
+	font-weight: 600;
+	font-size: 12px;
+	white-space: nowrap;
+}
+
+.side-status-host {
+	font: 11px/1.2 var(--mono);
+	color: var(--muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.app.mini .side-foot {
+	flex-direction: column;
+	padding: 6px 4px;
+}
+
+.app.mini .side-status {
+	justify-content: center;
+}
+
+.app.mini .side-status-text {
+	display: none;
+}
+
+/* ---------- content column ---------- */
+
+.main {
+	min-width: 0;
+	margin-left: calc(var(--side-w) + var(--gutter));
+	padding: 0 26px 56px;
+	transition: margin-left var(--spring-move-dur) var(--spring-move);
+	animation: route-in var(--spring-default-dur) var(--spring-default);
+}
+
+.app.mini .main {
+	margin-left: calc(var(--side-w-mini) + var(--gutter));
+}
+
+/* New screen rises 6px into place. No fill-mode: once done, no transform
+   lingers to trap fixed children. */
+@keyframes route-in {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+}
+
+.page {
+	max-width: 1240px;
+}
+
+.page-body {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+
+/* Sticky toolbar. Clear at rest; glass with a soft bottom edge once content
+   scrolls under it. */
+.toolbar {
+	position: sticky;
+	top: 0;
+	z-index: 20;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: var(--toolbar-h);
+	margin: 0 -26px;
+	padding: 0 26px;
+}
+
+.toolbar::before {
+	content: "";
+	position: absolute;
+	inset: 0 0 -14px;
+	z-index: -1;
+	background: var(--glass);
+	backdrop-filter: var(--glass-blur);
+	-webkit-backdrop-filter: var(--glass-blur);
+	mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
+	-webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
+	opacity: 0;
+	transition: opacity var(--spring-default-dur) var(--spring-default);
+	pointer-events: none;
+}
+
+.toolbar[data-scrolled]::before {
+	opacity: 1;
+}
+
+.toolbar-title {
+	font: 600 13px/1 var(--font-display);
+	letter-spacing: -0.01em;
+	white-space: nowrap;
+	opacity: 0;
+	transform: translateY(4px);
+	transition:
+		opacity var(--spring-snappy-dur) var(--spring-snappy),
+		transform var(--spring-default-dur) var(--spring-default);
+}
+
+.toolbar[data-condensed] .toolbar-title {
+	opacity: 1;
+	transform: none;
+}
+
+.toolbar-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.scroll-edge {
+	height: 1px;
+	margin-bottom: -1px;
+}
+
+.large-title {
+	display: flex;
+	align-items: flex-end;
+	gap: 14px;
+	padding: 6px 0 22px;
+}
+
+.large-title-text {
+	flex: 1;
+	min-width: 0;
+}
+
+.large-title h1 {
+	margin: 0;
+	font: var(--text-large-title);
+	letter-spacing: var(--track-large-title);
+}
+
+.large-title-sub {
+	margin: 4px 0 0;
+	color: var(--muted);
+	font-size: 13px;
+}
+
+/* ---------- tab bar (narrow windows) ---------- */
+
+.tabbar {
+	display: none;
+}
+
+@media (max-width: 899px) {
+	.sidebar {
+		display: none;
+	}
+
+	.main,
+	.app.mini .main {
+		margin-left: 0;
+		padding: 0 16px calc(96px + env(safe-area-inset-bottom));
+	}
+
+	.toolbar {
+		margin: 0 -16px;
+		padding: 0 16px;
+	}
+
+	.toolbar-actions {
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+
+	.large-title {
+		flex-wrap: wrap;
+		padding-bottom: 16px;
+	}
+
+	.large-title h1 {
+		font-size: 28px;
+	}
+
+	.tabbar {
+		position: fixed;
+		z-index: 30;
+		left: 50%;
+		bottom: calc(12px + env(safe-area-inset-bottom));
+		transform: translateX(-50%);
+		display: flex;
+		gap: 2px;
+		width: min(560px, calc(100vw - 24px));
+		padding: 5px;
+		border-radius: var(--r-pill);
+		background: var(--glass-thick);
+		backdrop-filter: var(--glass-blur-thick);
+		-webkit-backdrop-filter: var(--glass-blur-thick);
+		box-shadow: var(--edge), var(--shadow-lg);
+	}
+
+	.tab-pill {
+		position: absolute;
+		top: 0;
+		left: 0;
+		border-radius: var(--r-pill);
+		background: var(--fill);
+		pointer-events: none;
+	}
+
+	.tab-item {
+		position: relative;
+		z-index: 1;
+		flex: 1;
+		min-width: 0;
+		min-height: 44px;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 2px;
+		border-radius: var(--r-pill);
+		color: var(--muted);
+		font: 600 10px/1 var(--font);
+	}
+
+	.tab-item span {
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.tab-item.on {
+		color: var(--accent-text);
+	}
+
+	.tab-item:active {
+		transform: scale(0.94);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.main {
+		animation-name: route-fade;
+	}
+}
+
+@keyframes route-fade {
+	from {
+		opacity: 0;
+	}
+}

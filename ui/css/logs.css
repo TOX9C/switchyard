@@ -30,6 +30,10 @@
 	font-size: 12.5px;
 }
 
+.logs-filters .select {
+	padding-right: 28px;
+}
+
 .logs-search {
 	position: relative;
 	min-width: 200px;
@@ -49,7 +53,7 @@
 	pointer-events: none;
 }
 
-.logs-search input {
+.logs-filters .logs-search .input {
 	padding-left: 30px;
 }
 
@@ -68,14 +72,14 @@
 }
 
 .logs-chips .chip-btn.on {
-	background: var(--raised);
+	background: var(--fill);
 	color: var(--fg);
 }
 
 /* dense mono call table */
 
 .logs-tbl-wrap {
-	border-radius: var(--radius-card);
+	border-radius: var(--r-card);
 	overflow-x: auto;
 }
 
@@ -94,12 +98,12 @@
 
 .logs-tbl td.num,
 .logs-tbl td.mono {
-	font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-family: var(--mono);
 	font-size: 11.5px;
 }
 
 .logs-tbl .state-cell {
-	font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-family: var(--mono);
 	font-size: 11.5px;
 }
 
@@ -130,13 +134,13 @@
 	text-transform: uppercase;
 	padding: 1px 6px;
 	border-radius: 4px;
-	border: 1px solid var(--line-2);
+	border: 1px solid var(--sep);
 	color: var(--muted);
 }
 
 .sticky-tag.rebound {
-	color: var(--low);
-	border-color: rgba(240, 180, 76, 0.3);
+	color: var(--orange-text);
+	border-color: color-mix(in srgb, var(--orange) 35%, transparent);
 }
 
 .load-more {
@@ -145,49 +149,14 @@
 	padding: 14px;
 }
 
-/* log detail slide-over */
-
-.detail-scrim {
-	position: fixed;
-	inset: 0;
-	background: rgba(0, 0, 0, 0.55);
-	z-index: 40;
-	animation: fade 160ms var(--ease);
-}
-
-@keyframes fade {
-	from {
-		opacity: 0;
-	}
-}
-
-.detail-panel {
-	position: fixed;
-	top: 0;
-	right: 0;
-	bottom: 0;
-	width: min(920px, 100vw);
-	background: var(--bg);
-	border-left: 1px solid var(--line-2);
-	z-index: 50;
-	display: flex;
-	flex-direction: column;
-	animation: slide-in 200ms var(--ease);
-}
-
-@keyframes slide-in {
-	from {
-		transform: translateX(24px);
-		opacity: 0.4;
-	}
-}
+/* log detail, shown inside <Sheet> */
 
 .detail-head {
 	display: flex;
 	align-items: center;
 	gap: 10px;
 	padding: 12px 16px;
-	border-bottom: 1px solid var(--line);
+	border-bottom: 0.5px solid var(--sep);
 	flex-wrap: wrap;
 }
 
@@ -223,9 +192,9 @@
 }
 
 .timing {
-	border: 1px solid var(--line);
-	border-radius: var(--radius-control);
-	background: var(--card);
+	border: 1px solid var(--sep);
+	border-radius: var(--r-control);
+	background: var(--surface);
 	padding: 10px 12px;
 	min-width: 0;
 }
@@ -303,11 +272,11 @@
 }
 
 .tl-warn {
-	background: var(--low);
+	background: var(--orange);
 }
 
 .tl-bad {
-	background: var(--bad);
+	background: var(--red);
 }
 
 .tl-dim {
@@ -317,7 +286,7 @@
 .tl-line {
 	flex: 1;
 	width: 1px;
-	background: var(--line);
+	background: var(--sep);
 	margin-top: 4px;
 }
 
@@ -342,7 +311,7 @@
 .tl-err {
 	margin-top: 6px;
 	font-size: 11.5px;
-	color: var(--bad);
+	color: var(--red-text);
 	word-break: break-word;
 }
 
@@ -355,21 +324,21 @@
 }
 
 .msg {
-	border: 1px solid var(--line);
-	border-radius: var(--radius-card);
+	border: 1px solid var(--sep);
+	border-radius: var(--r-card);
 	padding: 9px 12px;
-	background: var(--card);
+	background: var(--surface);
 	max-width: 88%;
 }
 
 .msg.user {
 	margin-left: auto;
-	background: var(--raised);
-	border-color: var(--line-2);
+	background: var(--fill);
+	border-color: var(--sep);
 }
 
 .msg.assistant {
-	border-color: var(--line-2);
+	border-color: var(--sep);
 }
 
 .msg.system,
@@ -405,11 +374,11 @@
 }
 
 .msg.tool .msg-text {
-	font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-family: var(--mono);
 	font-size: 11.5px;
-	background: var(--bg);
-	border: 1px solid var(--line);
-	border-radius: var(--radius-control);
+	background: var(--fill-2);
+	border: 1px solid var(--sep);
+	border-radius: var(--r-control);
 	padding: 8px 10px;
 }
 
@@ -420,18 +389,18 @@
 .msg-reason {
 	font-size: 12px;
 	color: var(--faint);
-	border-left: 2px solid var(--line-2);
+	border-left: 2px solid var(--sep);
 	padding-left: 9px;
 	margin: 6px 0;
 	white-space: pre-wrap;
 }
 
 .tool-call {
-	font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+	font-family: var(--mono);
 	font-size: 11.5px;
-	background: var(--bg);
-	border: 1px solid var(--line);
-	border-radius: var(--radius-control);
+	background: var(--fill-2);
+	border: 1px solid var(--sep);
+	border-radius: var(--r-control);
 	padding: 8px 10px;
 	margin-top: 6px;
 	white-space: pre-wrap;
@@ -455,13 +424,13 @@
 	content: "";
 	flex: 1;
 	height: 1px;
-	background: var(--line);
+	background: var(--sep);
 }
 
 /* raw payload panes */
 
 .payloads .collapsible + .collapsible {
-	border-top: 1px solid var(--line-2);
+	border-top: 1px solid var(--sep);
 }
 
 .payloads .collapsible-h {
@@ -471,10 +440,10 @@
 .payload-json {
 	margin: 0;
 	padding: 12px 14px;
-	border: 1px solid var(--line);
-	border-radius: var(--radius-control);
-	background: var(--bg);
-	font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+	border: 1px solid var(--sep);
+	border-radius: var(--r-control);
+	background: var(--fill-2);
+	font-family: var(--mono);
 	font-size: 11.5px;
 	line-height: 1.55;
 	color: var(--fg-2);

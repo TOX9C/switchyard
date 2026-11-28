@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
-import { callToListItem, listCalls, subscribeLogs, type LogsPage as Page, type LogsQuery } from "../api/logs.ts";
+import { callToListItem, listCalls, subscribeLogs, type LogsPage, type LogsQuery } from "../api/logs.ts";
 import type { Call, CallFacets, CallListItem } from "../api/types.ts";
-import { Btn, Empty, Icon, LiveDot, ProviderLogo, Seg, SortHeader } from "../components.tsx";
+import { Button, EmptyState, Icon, LiveDot, ProviderLogo, SegmentedControl, SortHeader, Page, Sheet } from "../components.tsx";
 import { formatClock, formatDateTime, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
 import { LogDetail } from "./logdetail.tsx";
 
@@ -91,7 +91,7 @@ export function LogsScreen(): JSX.Element {
 	const [qInput, setQInput] = useState("");
 	const [sortKey, setSortKey] = useState<SortKey>("time");
 	const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
-	const [page, setPage] = useState<Page | null>(null);
+	const [page, setPage] = useState<LogsPage | null>(null);
 	const [calls, setCalls] = useState<CallListItem[]>([]);
 	const [live, setLive] = useState<Map<string, Call>>(new Map());
 	const [selected, setSelected] = useState<string | null>(null);
@@ -232,20 +232,18 @@ export function LogsScreen(): JSX.Element {
 	const total = page?.total ?? 0;
 
 	return (
-		<div class="page">
-			<header class="page-head">
-				<div>
-					<h1 class="page-title">Logs</h1>
-					<p class="page-sub">
-						{total.toLocaleString("en-US")} calls{live.size > 0 ? ` · ${live.size} in flight` : ""}
-					</p>
-				</div>
-				<Seg
+		<Page
+			title="Logs"
+			subtitle={`${total.toLocaleString("en-US")} calls${live.size > 0 ? ` · ${live.size} in flight` : ""}`}
+			actions={
+				<SegmentedControl
+					label="Call state"
 					options={[{ value: "all", label: "All" }, { value: "running", label: "Running" }, { value: "failed", label: "Failed" }]}
 					value={filters.chip}
 					onChange={(chip) => setFilter({ chip })}
 				/>
-			</header>
+			}
+		>
 
 			<div class="card logs-toolbar">
 				<div class="logs-filters">
@@ -320,10 +318,10 @@ export function LogsScreen(): JSX.Element {
 							</tr>
 						))}
 						{rows.length === 0 && !loading && (
-							<tr><td colspan={11}><Empty icon="inbox" title="No calls" sub="Requests through /v1 will appear here live." /></td></tr>
+							<tr><td colspan={11}><EmptyState icon="inbox" title="No calls" sub="Requests through /v1 will appear here live." /></td></tr>
 						)}
 						{loading && rows.length === 0 && (
-							<tr><td colspan={11}><Empty title="Loading…" /></td></tr>
+							<tr><td colspan={11}><EmptyState title="Loading…" /></td></tr>
 						)}
 					</tbody>
 				</table>
@@ -331,19 +329,15 @@ export function LogsScreen(): JSX.Element {
 
 			{calls.length < total && (
 				<div class="load-more">
-					<Btn onClick={() => void load(calls.length, true)} disabled={loading}>
+					<Button onClick={() => void load(calls.length, true)} disabled={loading}>
 						{loading ? "Loading…" : `Load more (${calls.length} of ${total.toLocaleString("en-US")})`}
-					</Btn>
+					</Button>
 				</div>
 			)}
 
-			{selected !== null && (
-				<LogDetail
-					id={selected}
-					onClose={() => setSelected(null)}
-					onNavigate={(id) => setSelected(id)}
-				/>
-			)}
-		</div>
+			<Sheet open={selected !== null} onClose={() => setSelected(null)} label="Call detail">
+				{selected !== null && <LogDetail id={selected} onClose={() => setSelected(null)} onNavigate={(id) => setSelected(id)} />}
+			</Sheet>
+		</Page>
 	);
 }

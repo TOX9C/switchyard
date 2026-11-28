@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { api, get, post } from "../api/http.ts";
-import { Btn, Card, CardHeader, Icon } from "../components.tsx";
+import { Button, Card, CardHeader, Icon } from "../components.tsx";
 import { formatDateTime, UNKNOWN } from "../format.ts";
 
 type PricingOverride = {
@@ -119,9 +119,9 @@ export function PricingCard(): JSX.Element {
 						: `USD per 1M tokens · snapshot ${data.snapshot.source || "bundled"}${data.snapshot.fetchedAt !== "" ? ` · fetched ${formatDateTime(Date.parse(data.snapshot.fetchedAt))}` : ""} · ${data.snapshot.models} models`
 				}
 				right={
-					<Btn size="sm" onClick={() => void onRefresh()} disabled={refreshing}>
+					<Button size="sm" onClick={() => void onRefresh()} disabled={refreshing}>
 						<Icon name="refresh" size={13} /> {refreshing ? "Refreshing…" : "Refresh prices"}
-					</Btn>
+					</Button>
 				}
 			/>
 			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
@@ -166,13 +166,13 @@ export function PricingCard(): JSX.Element {
 									<td>
 										{editing === row.model ? (
 											<span style={{ display: "inline-flex", gap: 6 }}>
-												<Btn size="sm" variant="primary" disabled={saving} onClick={() => void saveEdit(row.model)}>
+												<Button size="sm" variant="primary" disabled={saving} onClick={() => void saveEdit(row.model)}>
 													{saving ? "…" : "Save"}
-												</Btn>
-												<Btn size="sm" disabled={saving} onClick={() => setEditing(null)}>Cancel</Btn>
+												</Button>
+												<Button size="sm" disabled={saving} onClick={() => setEditing(null)}>Cancel</Button>
 											</span>
 										) : (
-											<Btn size="sm" onClick={() => startEdit(row)}>Edit</Btn>
+											<Button size="sm" onClick={() => startEdit(row)}>Edit</Button>
 										)}
 									</td>
 								</tr>

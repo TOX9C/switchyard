@@ -16,7 +16,7 @@ import {
 	updateProvider,
 } from "../api/providers.ts";
 import type { AccountView, CatalogEntry, ProviderView } from "../api/types.ts";
-import { Btn, Card, Chip, Empty, Field, Icon, IconBtn, ProviderLogo, StatusDot, Toggle } from "../components.tsx";
+import { Button, Card, Chip, EmptyState, Field, Icon, IconButton, ProviderLogo, StatusDot, Toggle, Page } from "../components.tsx";
 import { formatDateTime, formatTimeLeft } from "../format.ts";
 import { OAuthBox } from "./oauth-box.tsx";
 import { AddProviderDialog, ImportForm, KeysForm } from "./add-provider.tsx";
@@ -147,7 +147,7 @@ function AccountRows(props: { account: AccountView; now: number; onChanged: () =
 							<StatusDot tone={a.bench.active ? "warn" : "dim"} />
 							<span>account{a.bench.reason !== null ? ` · ${a.bench.reason}` : ""}</span>
 							<span class="dim">{a.bench.active ? formatTimeLeft(a.bench.until, now) : "expired"}</span>
-							<Btn size="sm" disabled={busy} onClick={() => void run(() => clearAccountBench(a.id))}>Clear</Btn>
+							<Button size="sm" disabled={busy} onClick={() => void run(() => clearAccountBench(a.id))}>Clear</Button>
 						</div>
 					)}
 					{modelBenches.map((b) => (
@@ -159,12 +159,12 @@ function AccountRows(props: { account: AccountView; now: number; onChanged: () =
 								{b.lastError !== null ? ` · HTTP ${b.lastError.status ?? "?"} — ${b.lastError.summary}` : ""}
 							</span>
 							<span class="dim">{b.active ? formatTimeLeft(b.until ?? 0, now) : "expired"}</span>
-							<Btn size="sm" disabled={busy} onClick={() => void run(() => clearModelBench(a.id, b.model))}>Clear</Btn>
+							<Button size="sm" disabled={busy} onClick={() => void run(() => clearModelBench(a.id, b.model))}>Clear</Button>
 						</div>
 					))}
 				</td>
 				<td class="c">
-					<IconBtn icon="trash" title={`Delete ${title}`} disabled={busy} onClick={() => void run(() => deleteAccount(a.id))} />
+					<IconButton icon="trash" title={`Delete ${title}`} disabled={busy} onClick={() => void run(() => deleteAccount(a.id))} />
 				</td>
 			</tr>
 			{error !== null && (
@@ -218,7 +218,7 @@ function AddKeyForm(props: { providerId: string; onAdded: () => void }): JSX.Ele
 			<Field label="API key" error={error}>
 				<input class="input mono" type="password" value={secret} onInput={(e) => setSecret((e.target as HTMLInputElement).value)} placeholder="sk-…" />
 			</Field>
-			<Btn variant="primary" onClick={() => void submit()} disabled={busy}>{done ? "Added" : "Add key"}</Btn>
+			<Button variant="primary" onClick={() => void submit()} disabled={busy}>{done ? "Added" : "Add key"}</Button>
 		</div>
 	);
 }
@@ -338,7 +338,7 @@ function ProviderCard(props: {
 				</div>
 				<span class="prov-chips">
 					<Chip tone="ok">{healthy} healthy</Chip>
-					{benched.length > 0 && <Chip tone="low">{benched.length} benched</Chip>}
+					{benched.length > 0 && <Chip tone="warn">{benched.length} benched</Chip>}
 					{broken.length > 0 && <Chip tone="bad">{broken.length} broken</Chip>}
 				</span>
 				<span class="spacer" />
@@ -378,7 +378,7 @@ function ProviderCard(props: {
 					</div>
 
 					{accounts.length === 0 ? (
-						<Empty
+						<EmptyState
 							icon="key"
 							title="No accounts"
 							sub={SIGN_IN_PROVIDERS.has(p.id) ? "Sign in or import a token to add an account." : "Add an API key to start routing."}
@@ -406,9 +406,9 @@ function ProviderCard(props: {
 					)}
 
 					<div class="prov-add">
-						<Btn size="sm" onClick={() => setAdding((v) => !v)}>
+						<Button size="sm" onClick={() => setAdding((v) => !v)}>
 							<Icon name={adding ? "x" : "plus"} size={12} /> {adding ? "Close" : "Add account"}
-						</Btn>
+						</Button>
 					</div>
 					{adding && <ConnectForm provider={p} onAdded={onChanged} />}
 				</div>
@@ -456,17 +456,15 @@ export function ProvidersScreen(): JSX.Element {
 	}, [accounts]);
 
 	return (
-		<div class="page">
-			<header class="page-head">
-				<div>
-					<h1 class="page-title">Providers</h1>
-					<p class="page-sub">Accounts, benches and routing strategy per upstream</p>
-				</div>
-				<span class="spacer" style={{ flex: 1 }} />
-				<Btn variant="primary" onClick={() => setAdding(true)}>
+		<Page
+			title="Providers"
+			subtitle="Accounts, benches and routing strategy per upstream"
+			actions={
+				<Button variant="primary" onClick={() => setAdding(true)}>
 					<Icon name="plus" size={14} /> Add provider
-				</Btn>
-			</header>
+				</Button>
+			}
+		>
 			{adding && <AddProviderDialog onClose={() => setAdding(false)} onAdded={reload} />}
 
 			{error !== null && (
@@ -474,10 +472,10 @@ export function ProvidersScreen(): JSX.Element {
 					<Icon name="alert" size={14} /> {error}
 				</div>
 			)}
-			{providers === null && error === null && <Empty title="Loading…" />}
+			{providers === null && error === null && <EmptyState title="Loading…" />}
 			{providers !== null && providers.length === 0 && (
 				<Card>
-					<Empty icon="providers" title="No providers" sub="Use Add provider to connect one." />
+					<EmptyState icon="providers" title="No providers" sub="Use Add provider to connect one." />
 				</Card>
 			)}
 			{(providers ?? []).map((p) => (
@@ -490,6 +488,6 @@ export function ProvidersScreen(): JSX.Element {
 					onChanged={reload}
 				/>
 			))}
-		</div>
+		</Page>
 	);
 }

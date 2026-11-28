@@ -13,7 +13,7 @@ import type {
 	PoolProjection,
 	UsageReport,
 } from "../api/types.ts";
-import { Btn, Card, CardHeader, Empty, Icon, LiveDot, ProviderLogo, StatusDot } from "../components.tsx";
+import { Button, Card, CardHeader, EmptyState, Icon, LiveDot, ProviderLogo, StatusDot, Page } from "../components.tsx";
 import {
 	formatCount,
 	formatDuration,
@@ -259,17 +259,14 @@ export function OverviewScreen(): JSX.Element {
 	const shownPools = (pools ?? []).slice(0, POOLS_SHOWN);
 
 	return (
-		<div class="page">
-			<header class="page-head">
-				<div>
-					<h1 class="page-title">Overview</h1>
-					<p class="page-sub">{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</p>
-				</div>
-				{live.size > 0 && <span class="chip chip-live"><StatusDot tone="live" />{live.size} running</span>}
-			</header>
+		<Page
+			title="Overview"
+			subtitle={new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
+			accessory={live.size > 0 && <span class="chip chip-live"><StatusDot tone="live" />{live.size} running</span>}
+		>
 
 			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
-			{overview === null && error === null && <Empty title="Loading…" />}
+			{overview === null && error === null && <EmptyState title="Loading…" />}
 
 			{overview !== null && (
 				<>
@@ -353,9 +350,9 @@ export function OverviewScreen(): JSX.Element {
 											name={b.label}
 											meta={meta}
 											action={
-												<Btn size="sm" disabled={clearing !== null} onClick={() => void clearBench(b.accountId, () => clearAccountBench(b.accountId))}>
+												<Button size="sm" disabled={clearing !== null} onClick={() => void clearBench(b.accountId, () => clearAccountBench(b.accountId))}>
 													{clearing === b.accountId ? "…" : "Clear"}
-												</Btn>
+												</Button>
 											}
 										/>
 									);
@@ -373,9 +370,9 @@ export function OverviewScreen(): JSX.Element {
 											name={`${b.label} · ${b.model}`}
 											meta={meta}
 											action={
-												<Btn size="sm" disabled={clearing !== null} onClick={() => void clearBench(key, () => clearModelBench(b.accountId, b.model))}>
+												<Button size="sm" disabled={clearing !== null} onClick={() => void clearBench(key, () => clearModelBench(b.accountId, b.model))}>
 													{clearing === key ? "…" : "Clear"}
-												</Btn>
+												</Button>
 											}
 										/>
 									);
@@ -388,6 +385,6 @@ export function OverviewScreen(): JSX.Element {
 					</Card>
 				</>
 			)}
-		</div>
+		</Page>
 	);
 }

@@ -4,7 +4,7 @@ import type { JSX } from "preact";
 import { getUsage } from "../api/usage.ts";
 import { getPricing, refreshPricing, type PricingResponse } from "../api/pricing.ts";
 import type { UsageBucket, UsageDir, UsageGroupNode, UsageRange, UsageReport, UsageSort } from "../api/types.ts";
-import { Btn, Card, CardHeader, Empty, Icon, ProviderLogo, Seg, SortHeader } from "../components.tsx";
+import { Button, Card, CardHeader, EmptyState, Icon, ProviderLogo, SegmentedControl, SortHeader, Page } from "../components.tsx";
 import { formatCount, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
 import {
 	compareUsageNodes,
@@ -206,7 +206,7 @@ function Breakdown(props: {
 			<CardHeader
 				title="Breakdown"
 				sub={groupBy === "provider" ? "provider → model → account" : "account → model"}
-				right={<Seg options={GROUPS} value={groupBy} onChange={onGroupBy} />}
+				right={<SegmentedControl options={GROUPS} value={groupBy} onChange={onGroupBy} />}
 			/>
 			<div class="tbl-wrap">
 				<table class="tbl u-tbl">
@@ -308,23 +308,22 @@ export function UsageScreen(): JSX.Element {
 	const priceStamp = pricing !== null && pricing.snapshot.fetchedAt !== "" ? pricing.snapshot.fetchedAt.slice(0, 10) : null;
 
 	return (
-		<div class="page">
-			<header class="page-head">
-				<div>
-					<h1 class="page-title">Usage</h1>
-					<p class="page-sub">
-						{report !== null
-							? `${RANGE_TEXT[report.range]}${report.fromDay !== null ? ` · ${report.fromDay}${report.toDay !== null && report.toDay !== report.fromDay ? ` → ${report.toDay}` : ""}` : ""}`
-							: "Token and request accounting"}
-					</p>
-				</div>
-				<div class="u-head-actions">
-					<Seg options={RANGES} value={range} onChange={setRange} />
-					<Btn variant="ghost" size="sm" onClick={() => void onRefreshPrices()} disabled={refreshing} title="Re-fetch the models.dev price snapshot">
+		<Page
+			title="Usage"
+			subtitle={
+				report !== null
+					? `${RANGE_TEXT[report.range]}${report.fromDay !== null ? ` · ${report.fromDay}${report.toDay !== null && report.toDay !== report.fromDay ? ` → ${report.toDay}` : ""}` : ""}`
+					: "Token and request accounting"
+			}
+			actions={
+				<>
+					<SegmentedControl label="Range" options={RANGES} value={range} onChange={setRange} />
+					<Button variant="secondary" size="sm" onClick={() => void onRefreshPrices()} disabled={refreshing} title="Re-fetch the models.dev price snapshot">
 						<Icon name="refresh" size={12} /> {refreshing ? "Refreshing…" : "Refresh prices"}
-					</Btn>
-				</div>
-			</header>
+					</Button>
+				</>
+			}
+		>
 
 			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
 			{refreshNote !== null && <div class="note"><Icon name="check" size={14} /> {refreshNote}</div>}
@@ -367,10 +366,10 @@ export function UsageScreen(): JSX.Element {
 				</div>
 			)}
 
-			{report === null && error === null && <Empty title="Loading…" />}
+			{report === null && error === null && <EmptyState title="Loading…" />}
 			{report !== null && noData && (
 				<Card>
-					<Empty icon="usage" title={`No usage ${RANGE_TEXT[report.range]}`} sub="Recorded calls and imported history appear here once they exist." />
+					<EmptyState icon="usage" title={`No usage ${RANGE_TEXT[report.range]}`} sub="Recorded calls and imported history appear here once they exist." />
 				</Card>
 			)}
 			{report !== null && !noData && report.series.length > 0 && <TokenChart report={report} />}
@@ -385,6 +384,6 @@ export function UsageScreen(): JSX.Element {
 					onSort={onSort}
 				/>
 			)}
-		</div>
+		</Page>
 	);
 }

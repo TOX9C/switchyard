@@ -1,11 +1,5 @@
 /* ---------- usage screen ---------- */
 
-.u-head-actions {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-	flex-wrap: wrap;
-}
 
 /* One quiet summary line; no cards. */
 .u-summary {
@@ -27,7 +21,7 @@
 }
 
 .u-stat .u-v {
-	font-family: "Geist Mono", ui-monospace, monospace;
+	font-family: var(--mono);
 	font-size: 12px;
 	color: var(--fg-2);
 	font-variant-numeric: tabular-nums;
@@ -39,7 +33,7 @@
 }
 
 .u-stat .u-bad {
-	color: var(--bad);
+	color: var(--red-text);
 }
 
 /* Flat token bar chart. */
@@ -64,7 +58,7 @@
 	display: flex;
 	align-items: flex-end;
 	position: relative;
-	border-bottom: 1px solid var(--line-2);
+	border-bottom: 1px solid var(--sep);
 }
 
 .u-bar {
@@ -76,7 +70,7 @@
 
 .u-lab {
 	flex: 0 0 14px;
-	font-family: "Geist Mono", ui-monospace, monospace;
+	font-family: var(--mono);
 	font-size: 9.5px;
 	color: var(--faint);
 	text-align: center;
@@ -90,8 +84,8 @@
 	bottom: calc(100% + 4px);
 	left: 50%;
 	transform: translateX(-50%);
-	background: var(--card-2);
-	border: 1px solid var(--line);
+	background: var(--fill-2);
+	border: 1px solid var(--sep);
 	border-radius: 6px;
 	padding: 5px 8px;
 	font-size: 10.5px;
@@ -100,7 +94,7 @@
 	white-space: nowrap;
 	pointer-events: none;
 	opacity: 0;
-	transition: opacity 120ms var(--ease);
+	transition: opacity var(--spring-snappy-dur) var(--spring-snappy);
 	z-index: 3;
 }
 
@@ -135,7 +129,7 @@
 }
 
 .u-chev svg {
-	transition: transform 140ms var(--ease);
+	transition: transform var(--spring-snappy-dur) var(--spring-snappy);
 }
 
 .u-chev.on svg {
@@ -175,7 +169,7 @@
 	display: block;
 	font-size: 9.5px;
 	color: var(--faint);
-	font-family: "Geist Mono", ui-monospace, monospace;
+	font-family: var(--mono);
 }
 
 .u-share-td {
@@ -192,7 +186,7 @@
 .u-share-bar {
 	flex: 1;
 	height: 5px;
-	background: var(--track);
+	background: var(--fill);
 	border-radius: 3px;
 	overflow: hidden;
 	min-width: 48px;
@@ -206,7 +200,7 @@
 }
 
 .u-share-pct {
-	font-family: "Geist Mono", ui-monospace, monospace;
+	font-family: var(--mono);
 	font-size: 10.5px;
 	color: var(--faint);
 	min-width: 34px;

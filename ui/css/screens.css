@@ -13,9 +13,9 @@
 }
 
 .tile {
-	border: 1px solid var(--line);
-	border-radius: var(--radius-card);
-	background: var(--card);
+	border: 1px solid var(--sep);
+	border-radius: var(--r-card);
+	background: var(--surface);
 	padding: 16px 18px;
 }
 
@@ -47,10 +47,10 @@
 	gap: 8px;
 	font-size: 12.5px;
 	color: var(--muted);
-	border: 1px solid var(--line);
-	border-radius: var(--radius-control);
+	border: 1px solid var(--sep);
+	border-radius: var(--r-control);
 	padding: 9px 12px;
-	background: var(--card);
+	background: var(--surface);
 }
 
 /* ---------- quotas ---------- */
@@ -134,7 +134,7 @@
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
-	border-top: 1px solid var(--line);
+	border-top: 1px solid var(--sep);
 	padding-top: 12px;
 }
 
@@ -151,7 +151,7 @@
 .acct-row .bar {
 	height: 4px;
 	border-radius: 2px;
-	background: var(--track);
+	background: var(--fill);
 	overflow: hidden;
 	min-width: 60px;
 }
@@ -183,7 +183,7 @@
 
 .prov-head .chev {
 	color: var(--faint);
-	transition: transform 140ms var(--ease);
+	transition: transform var(--spring-snappy-dur) var(--spring-snappy);
 }
 
 .prov-card.open .prov-head .chev {
@@ -207,7 +207,7 @@
 }
 
 .prov-body {
-	border-top: 1px solid var(--line);
+	border-top: 1px solid var(--sep);
 	padding: 16px 18px;
 	display: flex;
 	flex-direction: column;
@@ -224,9 +224,9 @@
 }
 
 .acct {
-	border: 1px solid var(--line);
-	border-radius: var(--radius-control);
-	background: var(--card);
+	border: 1px solid var(--sep);
+	border-radius: var(--r-control);
+	background: var(--surface);
 	padding: 12px 14px;
 	display: flex;
 	flex-direction: column;
@@ -266,15 +266,15 @@
 	gap: 10px;
 	font-size: 12px;
 	color: var(--muted);
-	border: 1px solid rgba(240, 180, 76, 0.22);
-	background: rgba(240, 180, 76, 0.06);
+	border: 0.5px solid color-mix(in srgb, var(--orange) 35%, transparent);
+	background: color-mix(in srgb, var(--orange) 10%, transparent);
 	border-radius: 8px;
 	padding: 6px 10px;
 	flex-wrap: wrap;
 }
 
 .bench .model {
-	font-family: "Geist Mono", ui-monospace, monospace;
+	font-family: var(--mono);
 	font-size: 11.5px;
 	color: var(--fg-2);
 }
@@ -287,8 +287,8 @@
 }
 
 .oauth-box {
-	border: 1px dashed var(--line-2);
-	border-radius: var(--radius-control);
+	border: 1px dashed var(--sep);
+	border-radius: var(--r-control);
 	padding: 12px 14px;
 	display: flex;
 	flex-direction: column;
@@ -315,7 +315,7 @@
 	align-items: center;
 	gap: 12px;
 	padding: 10px 0;
-	border-bottom: 1px solid var(--line-2);
+	border-bottom: 1px solid var(--sep);
 	font-size: 13px;
 }
 
@@ -331,11 +331,11 @@
 }
 
 .problem .dot.bad {
-	background: var(--bad);
+	background: var(--red);
 }
 
 .problem .dot.low {
-	background: var(--low);
+	background: var(--orange);
 }
 
 .problem .p-name {
@@ -356,7 +356,7 @@
 	display: flex;
 	align-items: center;
 	gap: 10px;
-	color: var(--ok);
+	color: var(--green-text);
 	font-size: 13.5px;
 	font-weight: 500;
 	padding: 4px 0;

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getPoolSeries, getQuota, refreshQuota, type PoolSharePoint, type PoolSeries } from "../api/quota.ts";
 import type { PoolAccountProjection, PoolProjection, QuotaSnapshot } from "../api/types.ts";
-import { Btn, Card, Empty, Icon, ProviderLogo, providerLabel, Seg, StatusDot, type StatusTone } from "../components.tsx";
+import { Button, Card, EmptyState, Icon, ProviderLogo, providerLabel, SegmentedControl, StatusDot, type StatusTone, Page } from "../components.tsx";
 import { formatRelative, UNKNOWN } from "../format.ts";
 
 const HOUR = 3_600_000;
@@ -325,32 +325,32 @@ export function QuotasScreen(): JSX.Element {
 	};
 
 	return (
-		<div class="page">
-			<header class="page-head">
-				<div>
-					<h1 class="page-title">Quotas</h1>
-					<p class="page-sub">Remaining quota per pool, totalled across accounts</p>
-				</div>
-				<div class="qhead-actions">
+		<Page
+			title="Quotas"
+			subtitle="Remaining quota per pool, totalled across accounts"
+			actions={
+				<>
 					{providers.length > 1 && (
-						<Seg
+						<SegmentedControl
+							label="Provider"
 							value={providerFilter}
 							onChange={setProviderFilter}
 							options={[{ value: "", label: "All" }, ...providers.map((p) => ({ value: p, label: p }))]}
 						/>
 					)}
-					<Btn variant="primary" onClick={() => void onRefresh()} disabled={refreshing}>
+					<Button variant="primary" onClick={() => void onRefresh()} disabled={refreshing}>
 						<Icon name="refresh" size={13} /> {refreshing ? "Sampling…" : "Refresh"}
-					</Btn>
-				</div>
-			</header>
+					</Button>
+				</>
+			}
+		>
 
 			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
 			{refreshNote !== null && <div class="note"><Icon name="check" size={14} /> {refreshNote}</div>}
 
-			{snapshot === null && error === null && <Empty title="Loading…" />}
+			{snapshot === null && error === null && <EmptyState title="Loading…" />}
 			{snapshot !== null && pools.length === 0 && (
-				<Card class="qempty-card"><Empty icon="quota" title="No quota pools" sub="Pools appear once the sampler records quota windows for a provider." /></Card>
+				<Card class="qempty-card"><EmptyState icon="quota" title="No quota pools" sub="Pools appear once the sampler records quota windows for a provider." /></Card>
 			)}
 			<div class="qpools">
 				{pools.map((p) => {
@@ -359,6 +359,6 @@ export function QuotasScreen(): JSX.Element {
 					return <PoolRow key={key} pool={p} labels={labels} now={now} open={open} onToggle={() => togglePool(p, open)} />;
 				})}
 			</div>
-		</div>
+		</Page>
 	);
 }

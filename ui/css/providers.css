@@ -16,7 +16,7 @@
 
 .prov-h .chev {
 	color: var(--faint);
-	transition: transform 140ms var(--ease);
+	transition: transform var(--spring-snappy-dur) var(--spring-snappy);
 	flex: 0 0 auto;
 }
 
@@ -66,7 +66,7 @@
 }
 
 .prov-b {
-	border-top: 1px solid var(--line);
+	border-top: 1px solid var(--sep);
 	padding: 14px 16px;
 	display: flex;
 	flex-direction: column;
@@ -89,8 +89,8 @@
 }
 
 .prov-tbl-wrap {
-	border: 1px solid var(--line-2);
-	border-radius: var(--radius-control);
+	border: 1px solid var(--sep);
+	border-radius: var(--r-control);
 	overflow-x: auto;
 }
 
@@ -127,7 +127,7 @@
 }
 
 .prov-tbl .acct-exp {
-	color: var(--bad);
+	color: var(--red-text);
 }
 
 .prov-pri {
@@ -157,7 +157,7 @@
 
 .acct-err td {
 	padding-top: 0;
-	border-bottom: 1px solid var(--line-2);
+	border-bottom: 1px solid var(--sep);
 }
 
 .prov-add {
@@ -165,9 +165,9 @@
 }
 
 .prov-connect {
-	border: 1px solid var(--line-2);
-	border-radius: var(--radius-control);
-	background: var(--card-2);
+	border: 1px solid var(--sep);
+	border-radius: var(--r-control);
+	background: var(--fill-2);
 	padding: 12px 14px;
 	display: flex;
 	flex-direction: column;
@@ -176,9 +176,9 @@
 
 /* OAuthBox, restyled flat for Graphite (also used inside the picker). */
 .oauth-box {
-	border: 1px solid var(--line-2);
-	border-radius: var(--radius-control);
-	background: var(--card);
+	border: 1px solid var(--sep);
+	border-radius: var(--r-control);
+	background: var(--surface);
 	padding: 12px 14px;
 	display: flex;
 	flex-direction: column;
