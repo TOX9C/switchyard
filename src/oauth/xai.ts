@@ -2,6 +2,7 @@
 // xAI Grok subscription sign-in is RFC 8628 device authorization against
 // https://auth.x.ai (OIDC discovery), with tokens usable on both the official
 // API (api.x.ai) and the Grok CLI chat proxy (cli-chat-proxy.grok.com).
+import { requireTrustedHttpsUrl } from "../net/trusted-url.ts";
 import { providerId } from "../domain/ids.ts";
 import {
 	defaultOAuthFetch,
@@ -41,6 +42,8 @@ function str(value: unknown): string {
 }
 
 // ValidateOAuthEndpoint: discovery endpoints must be https on *.x.ai.
+export const XAI_TRUSTED_HOSTS: readonly string[] = [".x.ai", ".grok.com"];
+
 function validateOAuthEndpoint(rawURL: string, field: string): string {
 	const url = str(rawURL);
 	if (url === "") throw new Error(`xai discovery ${field} is empty`);
@@ -223,6 +226,9 @@ function parseTokenStorage(raw: string): { accessToken: string; refreshToken: st
 		const value = str(data[key]);
 		if (value !== "") meta[key] = value;
 	}
+	// The token is sent to both of these later, so they must be xAI's own hosts.
+	if (meta["token_endpoint"] !== undefined) validateOAuthEndpoint(meta["token_endpoint"], "token_endpoint");
+	if (meta["base_url"] !== undefined) requireTrustedHttpsUrl(meta["base_url"], XAI_TRUSTED_HOSTS, "xai base_url");
 	const email = str(data["email"]);
 	const subject = str(data["sub"]);
 	if (email !== "") meta["email"] = email;
@@ -300,7 +306,7 @@ export function createXaiFlow(): SignInFlow {
 			const storedEndpoint = credential.meta["token_endpoint"];
 			const tokenEndpoint =
 				storedEndpoint !== undefined && storedEndpoint !== ""
-					? storedEndpoint
+					? validateOAuthEndpoint(storedEndpoint, "token_endpoint")
 					: (await discoverXaiEndpoints(fetchImpl)).tokenEndpoint;
 			const token = await refreshXaiToken(fetchImpl, tokenEndpoint, credential.refreshToken);
 			const meta: Record<string, string> = { ...credential.meta, token_endpoint: tokenEndpoint };

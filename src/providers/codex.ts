@@ -4,6 +4,7 @@
 // the upstream only serves SSE, so non-stream calls are aggregated from the
 // terminal response.completed event. Dropped upstream features: websockets,
 // hosted image generation, SIWC credentials, request compression, cloaking.
+import { requireTrustedHttpsUrl } from "../net/trusted-url.ts";
 import { modelId, providerId, type ModelId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
 import { defaultOAuthFetch } from "../oauth/http.ts";
@@ -56,9 +57,14 @@ function metaOf(credential: Credential): Readonly<Record<string, string>> {
 	return credential.kind === "oauth" ? credential.meta : {};
 }
 
+const CODEX_TRUSTED_HOSTS: readonly string[] = ["chatgpt.com", "api.openai.com"];
+
 function baseUrl(credential: Credential): string {
 	const custom = metaOf(credential)["base_url"]?.trim();
-	if (custom !== undefined && custom !== "") return custom.replace(/\/+$/, "");
+	if (custom !== undefined && custom !== "") {
+		requireTrustedHttpsUrl(custom, CODEX_TRUSTED_HOSTS, "codex base_url");
+		return custom.replace(/\/+$/, "");
+	}
 	return credential.kind === "api-key" ? CODEX_API_BASE_URL : CODEX_CHATGPT_BASE_URL;
 }
 

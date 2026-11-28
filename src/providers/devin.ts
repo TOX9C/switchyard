@@ -3,6 +3,7 @@
 // server.codeium.com; this executor accepts openai-chat bodies, encodes them
 // as GetChatMessageRequest protobuf, and decodes the frame stream back into
 // chat.completion JSON / SSE chunks.
+import { requireTrustedHttpsUrl } from "../net/trusted-url.ts";
 import { gunzipSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import { modelId, providerId } from "../domain/ids.ts";
@@ -59,8 +60,12 @@ function devinMeta(credential: Credential): Record<string, string> {
 	return credential.kind === "oauth" ? credential.meta : {};
 }
 
+// Devin's CLI talks to Codeium's server and Devin's own API.
+const DEVIN_TRUSTED_HOSTS: readonly string[] = [".codeium.com", ".devin.ai", ".windsurf.com"];
+
 function devinBaseURL(credential: Credential): string {
 	const custom = devinMeta(credential)["base_url"]?.trim();
+	if (custom !== undefined && custom !== "") requireTrustedHttpsUrl(custom, DEVIN_TRUSTED_HOSTS, "devin base_url");
 	return (custom !== undefined && custom !== "" ? custom : DEVIN_DEFAULT_BASE_URL).replace(/\/+$/, "");
 }
 

@@ -190,7 +190,7 @@ test("api-key credentials hit api.openai.com without ChatGPT headers", async () 
 	assert.equal(h["x-codex-routing-hint"], undefined);
 });
 
-test("meta.base_url overrides the ChatGPT backend", async () => {
+test("meta.base_url outside OpenAI's hosts is refused before any request", async () => {
 	const { fetchImpl, seen } = recordingFetch(() => new Response("data: {}\n\n", { status: 200 }));
 	const executor = createCodexExecutor({ fetch: fetchImpl });
 	const credential: Credential = {
@@ -200,8 +200,8 @@ test("meta.base_url overrides the ChatGPT backend", async () => {
 		expiresAt: null,
 		meta: { base_url: "https://example.com/backend/" },
 	};
-	await executor.execute(call(), ctx(credential));
-	assert.equal(seen[0]!.url, "https://example.com/backend/responses");
+	await assert.rejects(executor.execute(call(), ctx(credential)), /not an allowed https host/);
+	assert.equal(seen.length, 0);
 });
 
 test("listModels returns the codex catalog and protocolFor is openai-responses", async () => {

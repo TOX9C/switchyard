@@ -134,9 +134,21 @@ test("using_api meta and custom base_url select the right endpoint", async () =>
 	const usingApi: Credential = { ...OAUTH, meta: { using_api: "true" } };
 	await executor.execute(call(), ctx(usingApi));
 	assert.equal(seen[0], "https://api.x.ai/v1/responses");
-	const custom: Credential = { ...OAUTH, meta: { base_url: "https://proxy.example.com/v1" } };
+	const custom: Credential = { ...OAUTH, meta: { base_url: "https://eu.api.x.ai/v1" } };
 	await executor.execute(call(), ctx(custom));
-	assert.equal(seen[1], "https://proxy.example.com/v1/responses");
+	assert.equal(seen[1], "https://eu.api.x.ai/v1/responses");
+});
+
+test("a base_url outside xAI's hosts is refused before any request", async () => {
+	const seen: string[] = [];
+	const fetchImpl: OAuthFetch = async (url) => {
+		seen.push(url);
+		return sseResponse("data: [DONE]\n\n");
+	};
+	const executor = createXaiExecutor({ fetch: fetchImpl });
+	const foreign: Credential = { ...OAUTH, meta: { base_url: "https://proxy.example.com/v1" } };
+	await assert.rejects(executor.execute(call(), ctx(foreign)), /not an allowed https host/);
+	assert.deepEqual(seen, []);
 });
 
 test("stream calls pass the SSE body through", async () => {

@@ -3,6 +3,8 @@
 // api.x.ai endpoint (API keys, using_api=true) or the Grok CLI chat proxy
 // (cli-chat-proxy.grok.com, the OAuth default). The upstream always sends
 // stream:true and aggregates for non-stream calls; we do the same.
+import { requireTrustedHttpsUrl } from "../net/trusted-url.ts";
+import { XAI_TRUSTED_HOSTS } from "../oauth/xai.ts";
 import { modelId, providerId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
 import { defaultOAuthFetch } from "../oauth/http.ts";
@@ -58,6 +60,7 @@ function xaiUsingAPI(credential: Credential): boolean {
 export function xaiChatBaseURL(credential: Credential): string {
 	const meta = credential.kind === "oauth" ? credential.meta : {};
 	const custom = (meta["base_url"] ?? "").trim();
+	if (custom !== "") requireTrustedHttpsUrl(custom, XAI_TRUSTED_HOSTS, "xai base_url");
 	if (xaiUsingAPI(credential)) {
 		return custom !== "" ? custom : XAI_API_BASE_URL;
 	}

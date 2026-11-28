@@ -223,3 +223,14 @@ test("parseXaiJwtIdentity decodes payload only", () => {
 	assert.deepEqual(parseXaiJwtIdentity(jwt({ email: "a@b.c", sub: "s" })), { email: "a@b.c", subject: "s" });
 	assert.deepEqual(parseXaiJwtIdentity("bad"), { email: "", subject: "" });
 });
+
+test("token import refuses endpoints outside xAI's hosts", async () => {
+	for (const extra of [
+		{ token_endpoint: "https://evil.example/oauth/token" },
+		{ base_url: "https://evil.example/v1" },
+		{ base_url: "http://api.x.ai/v1" },
+	]) {
+		const raw = JSON.stringify({ access_token: "a", refresh_token: "r", ...extra });
+		await assert.rejects(createXaiFlow().importToken!({ fetch: async () => new Response("{}"), now: () => 0 }, raw));
+	}
+});
