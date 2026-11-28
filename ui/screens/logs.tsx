@@ -1,148 +1,134 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
-import { callToListItem, listCalls, subscribeLogs, type LogsPage, type LogsQuery } from "../api/logs.ts";
+import { callToListItem, listCalls, subscribeLogs, type LogsPage } from "../api/logs.ts";
 import type { Call, CallFacets, CallListItem } from "../api/types.ts";
-import { Button, EmptyState, Icon, LiveDot, ProviderLogo, SegmentedControl, SortHeader, Page, Sheet } from "../components.tsx";
-import { formatClock, formatDateTime, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
+import { Button, EmptyState, Icon, Page, PopUpButton, SearchField, SegmentedControl, Sheet } from "../components.tsx";
+import { useMediaQuery } from "../components/hooks.ts";
 import { LogDetail } from "./logdetail.tsx";
-
-type ChipFilter = "all" | "running" | "failed";
-type SortKey = "state" | "time" | "provider" | "model" | "account" | "client" | "tokens" | "tps" | "ttft" | "duration" | "sticky";
+import {
+	clearFacets,
+	EMPTY_FILTERS,
+	emptyCopy,
+	hasFacetFilter,
+	matchesLive,
+	mergeRows,
+	nextSort,
+	stepDirection,
+	stepSelection,
+	toQuery,
+	type FacetKey,
+	type LogsFilters,
+	type SortDir,
+	type SortKey,
+	type StateFilter,
+} from "./logs-model.ts";
+import { useCallSelection } from "./logs-selection.ts";
+import { LogsCompactList, LogsTable } from "./logs-table.tsx";
 
 const PAGE = 100;
-const SERVER_SORTS = new Set<SortKey>(["time", "duration", "tps", "tokens"]);
+const COMPACT_QUERY = "(max-width: 640px)";
+const ENTER_MS = 700;
+const NO_FACETS: CallFacets = { providers: [], models: [], accounts: [], clients: [] };
 
-const COLUMNS: { key: SortKey; label: string; num?: boolean }[] = [
-	{ key: "time", label: "Time" },
-	{ key: "state", label: "State" },
-	{ key: "provider", label: "Provider" },
-	{ key: "model", label: "Model" },
-	{ key: "account", label: "Account" },
-	{ key: "ttft", label: "TTFT", num: true },
-	{ key: "tps", label: "TPS", num: true },
-	{ key: "duration", label: "Duration", num: true },
-	{ key: "tokens", label: "Tokens in/out", num: true },
-	{ key: "client", label: "Client" },
-];
+const STATE_OPTIONS = [
+	{ value: "all", label: "All" },
+	{ value: "running", label: "Running" },
+	{ value: "failed", label: "Failed" },
+] as const;
 
-type Filters = {
-	chip: ChipFilter;
-	provider: string;
-	model: string;
-	account: string;
-	client: string;
-	q: string;
-};
+type LoadError = { kind: "load" | "stream"; message: string };
 
-const EMPTY_FILTERS: Filters = { chip: "all", provider: "", model: "", account: "", client: "", q: "" };
-
-function stateParam(chip: ChipFilter): string {
-	return chip === "running" ? "running" : chip === "failed" ? "failed" : "";
-}
-
-function matchesLive(f: Filters, call: { state: string; provider: string; model: string; accountId: string | null; client: string }): boolean {
-	if (f.chip === "failed") return false;
-	if (f.provider !== "" && call.provider !== f.provider) return false;
-	if (f.model !== "" && call.model !== f.model) return false;
-	if (f.account !== "" && call.accountId !== f.account) return false;
-	if (f.client !== "" && call.client !== f.client) return false;
-	return true;
-}
-
-function sortValue(row: CallListItem, key: SortKey): string | number | null {
-	switch (key) {
-		case "state": return row.state;
-		case "time": return row.startedAt;
-		case "provider": return row.provider;
-		case "model": return row.model;
-		case "account": return row.accountLabel ?? row.accountId ?? "";
-		case "client": return row.client;
-		case "tokens": return row.tokens?.total ?? null;
-		case "tps": return row.tps;
-		case "ttft": return row.ttftMs;
-		case "duration": return row.durationMs;
-		case "sticky": return row.sticky ?? "";
+// Calls that arrive on the live stream after the first load slide in once.
+// A row enters only on the render it first appears, so reloads, paging and
+// the rows already on screen never animate.
+function useEntering(liveIds: readonly string[], ready: boolean): ReadonlySet<string> {
+	const seen = useRef(new Set<string>());
+	const born = useRef(new Map<string, number>());
+	const now = Date.now();
+	for (const id of liveIds) {
+		if (seen.current.has(id)) continue;
+		seen.current.add(id);
+		if (ready) born.current.set(id, now);
 	}
+	for (const [id, at] of born.current) if (now - at > ENTER_MS) born.current.delete(id);
+	return new Set(born.current.keys());
 }
 
-function compareRows(a: CallListItem, b: CallListItem, key: SortKey, dir: 1 | -1): number {
-	const av = sortValue(a, key);
-	const bv = sortValue(b, key);
-	if (av === null && bv === null) return b.startedAt - a.startedAt;
-	if (av === null) return 1;
-	if (bv === null) return -1;
-	const cmp = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
-	return cmp !== 0 ? cmp * dir : b.startedAt - a.startedAt;
-}
-
-function tokenCell(row: CallListItem): JSX.Element {
-	if (row.tokens === null) return <span class="dim">not recorded</span>;
-	const t = row.tokens;
-	const title = `in ${formatTokens(t.input.total)} · out ${formatTokens(t.output.total)} · cache r/w ${formatTokens(t.input.cacheRead)}/${formatTokens(t.input.cacheWrite)}${t.unclassified > 0 ? ` · unclassified ${formatTokens(t.unclassified)}` : ""}`;
+function FilterBar(props: { filters: LogsFilters; facets: CallFacets; onChange: (patch: Partial<LogsFilters>) => void; onClear: () => void }): JSX.Element {
+	const f = props.filters;
+	const pop = (key: FacetKey, label: string, all: string, options: readonly { value: string; label: string }[]) => (
+		<PopUpButton label={label} value={f[key]} active={f[key] !== ""} onChange={(v) => props.onChange({ [key]: v })}>
+			<option value="">{all}</option>
+			{/* Keep a set value selectable even when the current page has no rows for it. */}
+			{f[key] !== "" && !options.some((o) => o.value === f[key]) && <option value={f[key]}>{f[key]}</option>}
+			{options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+		</PopUpButton>
+	);
+	const plain = (values: readonly string[]) => values.map((v) => ({ value: v, label: v }));
 	return (
-		<span class="mono" title={title}>
-			{formatTokens(t.input.total)} → {formatTokens(t.output.total)}
-		</span>
+		<div class="logs-filters" role="group" aria-label="Filters">
+			{pop("provider", "Provider", "All providers", plain(props.facets.providers))}
+			{pop("model", "Model", "All models", plain(props.facets.models))}
+			{pop("account", "Account", "All accounts", props.facets.accounts.map((a) => ({ value: a.id, label: a.label || a.id })))}
+			{pop("client", "Client", "All clients", plain(props.facets.clients))}
+			{hasFacetFilter(f) && <Button variant="plain" size="sm" onClick={props.onClear}>Clear</Button>}
+		</div>
+	);
+}
+
+function Empty(props: { filters: LogsFilters; onClear: () => void; onAll: () => void }): JSX.Element {
+	const copy = emptyCopy(props.filters);
+	const action =
+		copy.action === "clear" ? <Button size="sm" onClick={props.onClear}>Clear filters</Button>
+		: copy.action === "all" ? <Button size="sm" onClick={props.onAll}>Show all calls</Button>
+		: <a class="btn btn-secondary btn-sm" href="#/providers">Open Providers</a>;
+	return (
+		<div class="card logs-empty">
+			<EmptyState icon={copy.action === "providers" ? "inbox" : "search"} title={copy.title} sub={copy.sub} action={action} />
+		</div>
 	);
 }
 
 export function LogsScreen(): JSX.Element {
-	const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
+	const [filters, setFilters] = useState<LogsFilters>(EMPTY_FILTERS);
 	const [qInput, setQInput] = useState("");
-	const [sortKey, setSortKey] = useState<SortKey>("time");
-	const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+	const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "time", dir: "desc" });
 	const [page, setPage] = useState<LogsPage | null>(null);
 	const [calls, setCalls] = useState<CallListItem[]>([]);
-	const [live, setLive] = useState<Map<string, Call>>(new Map());
-	const [selected, setSelected] = useState<string | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const [live, setLive] = useState<ReadonlyMap<string, Call>>(new Map());
+	const [error, setError] = useState<LoadError | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [now, setNow] = useState(() => Date.now());
 	const reqSeq = useRef(0);
+	const compact = useMediaQuery(COMPACT_QUERY);
+	const selection = useCallSelection();
 
-	const serverSort = (SERVER_SORTS.has(sortKey) ? sortKey : "time") as NonNullable<LogsQuery["sort"]>;
-	const serverOrder = SERVER_SORTS.has(sortKey) ? sortDir : "desc";
-
-	// Debounced text search.
 	useEffect(() => {
-		const t = setTimeout(() => {
-			setFilters((f) => (f.q === qInput ? f : { ...f, q: qInput }));
-		}, 300);
+		const t = setTimeout(() => setFilters((f) => (f.q === qInput.trim() ? f : { ...f, q: qInput.trim() })), 300);
 		return () => clearTimeout(t);
 	}, [qInput]);
 
 	const load = useMemo(
-		() =>
-			async (offset: number, append: boolean, signal?: AbortSignal) => {
-				const seq = ++reqSeq.current;
-				setLoading(true);
-				try {
-					const res = await listCalls(
-						{
-							state: stateParam(filters.chip) || undefined,
-							provider: filters.provider || undefined,
-							model: filters.model || undefined,
-							account: filters.account || undefined,
-							client: filters.client || undefined,
-							q: filters.q || undefined,
-							sort: serverSort,
-							order: serverOrder,
-							limit: PAGE,
-							offset,
-						},
-						signal,
-					);
-					if (seq !== reqSeq.current) return;
-					setPage(res);
-					setCalls((prev) => (append ? [...prev, ...res.calls] : res.calls));
-					setError(null);
-				} catch (e) {
-					if (seq === reqSeq.current) setError(e instanceof Error ? e.message : "failed to load logs");
-				} finally {
-					if (seq === reqSeq.current) setLoading(false);
+		() => async (offset: number, append: boolean, signal?: AbortSignal) => {
+			const seq = ++reqSeq.current;
+			setLoading(true);
+			try {
+				const res = await listCalls(toQuery(filters, sort.key, sort.dir, offset, PAGE), signal);
+				if (seq !== reqSeq.current) return;
+				setPage(res);
+				setCalls((prev) => (append ? [...prev, ...res.calls] : res.calls));
+				setError(null);
+			} catch (e) {
+				if (seq === reqSeq.current && signal?.aborted !== true) {
+					// A failed reload must not leave the previous filter's rows on screen.
+					if (!append) setCalls([]);
+					setError({ kind: "load", message: e instanceof Error ? e.message : "The logs could not be loaded." });
 				}
-			},
-		[filters, serverSort, serverOrder],
+			} finally {
+				if (seq === reqSeq.current) setLoading(false);
+			}
+		},
+		[filters, sort],
 	);
 
 	useEffect(() => {
@@ -151,192 +137,138 @@ export function LogsScreen(): JSX.Element {
 		return () => ac.abort();
 	}, [load]);
 
-	// Live stream: pending/streaming calls overlay the table; terminal events
-	// refetch so done/failed rows land with their final metrics.
+	// In-flight calls overlay the list; a call that finishes triggers one
+	// debounced refetch so it lands with its final metrics.
 	useEffect(() => {
-		let refetchTimer: ReturnType<typeof setTimeout> | null = null;
+		let refetch: ReturnType<typeof setTimeout> | null = null;
+		const drop = (m: ReadonlyMap<string, Call>, ids: readonly string[]) => {
+			if (!ids.some((id) => m.has(id))) return m;
+			const next = new Map(m);
+			for (const id of ids) next.delete(id);
+			return next;
+		};
 		const unsub = subscribeLogs({
 			onUpsert: (call) => {
+				setError((e) => (e?.kind === "stream" ? null : e));
 				if (call.state === "pending" || call.state === "streaming") {
-					setLive((m) => {
-						const next = new Map(m);
-						next.set(call.id, call);
-						return next;
-					});
-				} else {
-					setLive((m) => {
-						if (!m.has(call.id)) return m;
-						const next = new Map(m);
-						next.delete(call.id);
-						return next;
-					});
-					if (refetchTimer === null) {
-						refetchTimer = setTimeout(() => {
-							refetchTimer = null;
-							void load(0, false);
-						}, 400);
-					}
+					setLive((m) => new Map(m).set(call.id, call));
+					return;
 				}
+				setLive((m) => drop(m, [call.id]));
+				refetch ??= setTimeout(() => {
+					refetch = null;
+					void load(0, false);
+				}, 400);
 			},
 			onDelete: (ids) => {
 				const gone = new Set(ids);
 				setCalls((prev) => prev.filter((c) => !gone.has(c.id)));
-				setLive((m) => {
-					let changed = false;
-					const next = new Map(m);
-					for (const id of ids) if (next.delete(id)) changed = true;
-					return changed ? next : m;
-				});
+				setLive((m) => drop(m, ids));
 			},
-			onError: () => setError("live stream disconnected"),
+			onError: () => setError((e) => e ?? { kind: "stream", message: "Live updates disconnected. Reconnecting…" }),
 		});
 		return () => {
 			unsub();
-			if (refetchTimer !== null) clearTimeout(refetchTimer);
+			if (refetch !== null) clearTimeout(refetch);
 		};
 	}, [load]);
 
-	// Tick once a second while calls are in flight so durations advance.
 	useEffect(() => {
 		if (live.size === 0) return;
 		const t = setInterval(() => setNow(Date.now()), 1000);
 		return () => clearInterval(t);
 	}, [live.size]);
 
-	const facets: CallFacets = page?.facets ?? { providers: [], models: [], accounts: [], clients: [] };
+	const liveRows = useMemo(
+		() => [...live.values()].filter((c) => matchesLive(filters, c)).map((c) => callToListItem(c, now)),
+		[live, filters, now],
+	);
+	const rows = useMemo(() => mergeRows(liveRows, calls, sort.key, sort.dir), [liveRows, calls, sort]);
+	const entering = useEntering(liveRows.map((r) => r.id), page !== null);
+	const ids = useMemo(() => rows.map((r) => r.id), [rows]);
 
-	const rows = useMemo(() => {
-		const fetchedIds = new Set(calls.map((c) => c.id));
-		const liveRows: CallListItem[] = [];
-		for (const call of live.values()) {
-			if (fetchedIds.has(call.id) || !matchesLive(filters, call)) continue;
-			liveRows.push(callToListItem(call, now));
-		}
-		liveRows.sort((a, b) => b.startedAt - a.startedAt);
-		const merged = [...liveRows, ...calls];
-		if (SERVER_SORTS.has(sortKey)) return merged;
-		return [...merged].sort((a, b) => compareRows(a, b, sortKey, sortDir === "asc" ? 1 : -1));
-	}, [calls, live, filters, sortKey, sortDir, now]);
-
-	const toggleSort = (key: SortKey) => {
-		if (sortKey === key) {
-			setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-		} else {
-			setSortKey(key);
-			setSortDir(key === "time" ? "desc" : "asc");
-		}
+	const step = (dir: 1 | -1) => {
+		const id = stepSelection(ids, selection.selected, dir);
+		if (id !== null) selection.move(id);
 	};
 
-	const setFilter = (patch: Partial<Filters>) => setFilters((f) => ({ ...f, ...patch }));
+	// While the sheet is open, ↑/↓ and j/k move the selection.
+	useEffect(() => {
+		if (selection.selected === null) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.metaKey || e.ctrlKey || e.altKey) return;
+			if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]") !== null) return;
+			const dir = stepDirection(e.key);
+			if (dir === null) return;
+			e.preventDefault();
+			step(dir);
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	});
 
+	useEffect(() => {
+		if (selection.selected === null) return;
+		document.querySelector(`[data-call="${CSS.escape(selection.selected)}"]`)?.scrollIntoView({ block: "nearest" });
+	}, [selection.selected, compact]);
+
+	const patch = (p: Partial<LogsFilters>) => setFilters((f) => ({ ...f, ...p }));
+	const clearAll = () => {
+		setQInput("");
+		setFilters((f) => ({ ...clearFacets(f), q: "" }));
+	};
 	const total = page?.total ?? 0;
+	const index = selection.selected === null ? -1 : ids.indexOf(selection.selected);
+	const rowsProps = { rows, selected: selection.selected, entering, onOpen: selection.open, loading };
 
 	return (
 		<Page
 			title="Logs"
-			subtitle={`${total.toLocaleString("en-US")} calls${live.size > 0 ? ` · ${live.size} in flight` : ""}`}
+			subtitle={page === null || (loading && rows.length === 0) ? "Loading…" : `${total.toLocaleString("en-US")} calls${live.size > 0 ? ` · ${live.size} running` : ""}`}
 			actions={
-				<SegmentedControl
-					label="Call state"
-					options={[{ value: "all", label: "All" }, { value: "running", label: "Running" }, { value: "failed", label: "Failed" }]}
-					value={filters.chip}
-					onChange={(chip) => setFilter({ chip })}
-				/>
+				<div class="logs-actions">
+					<SegmentedControl<StateFilter> label="Call state" options={STATE_OPTIONS} value={filters.state} onChange={(state) => patch({ state })} />
+					<SearchField value={qInput} onInput={setQInput} placeholder="Search id, model, error" label="Search calls" />
+				</div>
 			}
 		>
+			<FilterBar filters={filters} facets={page?.facets ?? NO_FACETS} onChange={patch} onClear={() => setFilters(clearFacets)} />
 
-			<div class="card logs-toolbar">
-				<div class="logs-filters">
-					<select class="select" value={filters.provider} onChange={(e) => setFilter({ provider: (e.target as HTMLSelectElement).value })}>
-						<option value="">All providers</option>
-						{facets.providers.map((p) => <option key={p} value={p}>{p}</option>)}
-					</select>
-					<select class="select" value={filters.model} onChange={(e) => setFilter({ model: (e.target as HTMLSelectElement).value })}>
-						<option value="">All models</option>
-						{facets.models.map((m) => <option key={m} value={m}>{m}</option>)}
-					</select>
-					<select class="select" value={filters.account} onChange={(e) => setFilter({ account: (e.target as HTMLSelectElement).value })}>
-						<option value="">All accounts</option>
-						{facets.accounts.map((a) => <option key={a.id} value={a.id}>{a.label || a.id}</option>)}
-					</select>
-					<select class="select" value={filters.client} onChange={(e) => setFilter({ client: (e.target as HTMLSelectElement).value })}>
-						<option value="">All clients</option>
-						{facets.clients.map((c) => <option key={c} value={c}>{c}</option>)}
-					</select>
-					<div class="logs-search">
-						<Icon name="search" size={13} class="icon" />
-						<input
-							class="input"
-							placeholder="Search id, model, error…"
-							value={qInput}
-							onInput={(e) => setQInput((e.target as HTMLInputElement).value)}
-						/>
-					</div>
+			{error !== null && (
+				<div class="note logs-error" role="alert">
+					<Icon name="alert" size={14} />
+					<span class="logs-error-text">{error.kind === "load" ? `Couldn’t load calls. ${error.message}` : error.message}</span>
+					<Button size="sm" onClick={() => void load(0, false)}>Retry</Button>
 				</div>
+			)}
 
-				{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
-			</div>
-
-			<div class="tbl-wrap logs-tbl-wrap">
-				<table class="tbl logs-tbl">
-					<thead>
-						<tr>
-							<th>ID</th>
-							{COLUMNS.map((col) => (
-								<SortHeader
-									key={col.key}
-									label={col.label}
-									column={col.key}
-									active={sortKey}
-									dir={sortDir}
-									onSort={toggleSort}
-									align={col.num ? "right" : "left"}
-								/>
-							))}
-						</tr>
-					</thead>
-					<tbody>
-						{rows.map((row) => (
-							<tr key={row.id} class="clickable" onClick={() => setSelected(row.id)}>
-								<td class="mono dim" title={row.id}>{row.id.slice(0, 8)}</td>
-								<td class="mono" title={formatDateTime(row.startedAt)}>{formatClock(row.startedAt)}</td>
-								<td>
-									<span class="state-cell">
-										<LiveDot state={row.state} />
-										<span class="mono">{row.state}</span>
-										{row.sticky !== null && <span class={`sticky-tag ${row.sticky === "rebound" ? "rebound" : ""}`}>{row.sticky}</span>}
-									</span>
-								</td>
-								<td><span class="state-cell"><ProviderLogo id={row.provider} size={14} />{row.provider}</span></td>
-								<td class="mono truncate" title={row.model}>{row.model}</td>
-								<td class="truncate" title={row.accountLabel ?? row.accountId ?? ""}>{row.accountLabel ?? row.accountId ?? UNKNOWN}</td>
-								<td class="num">{row.ttftMs === null ? UNKNOWN : formatDuration(row.ttftMs)}</td>
-								<td class="num">{formatTps(row.tps)}</td>
-								<td class="num">{formatDuration(row.durationMs)}</td>
-								<td class="num">{tokenCell(row)}</td>
-								<td class="truncate" style={{ maxWidth: 140 }} title={row.client}>{row.client}</td>
-							</tr>
-						))}
-						{rows.length === 0 && !loading && (
-							<tr><td colspan={11}><EmptyState icon="inbox" title="No calls" sub="Requests through /v1 will appear here live." /></td></tr>
-						)}
-						{loading && rows.length === 0 && (
-							<tr><td colspan={11}><EmptyState title="Loading…" /></td></tr>
-						)}
-					</tbody>
-				</table>
-			</div>
+			{rows.length === 0 && !loading ? (
+				error?.kind === "load" ? null : <Empty filters={filters} onClear={clearAll} onAll={() => patch({ state: "all" })} />
+			) : compact ? (
+				<LogsCompactList {...rowsProps} />
+			) : (
+				<LogsTable {...rowsProps} sort={sort} onSort={(key) => setSort((s) => nextSort(s, key))} />
+			)}
 
 			{calls.length < total && (
 				<div class="load-more">
 					<Button onClick={() => void load(calls.length, true)} disabled={loading}>
-						{loading ? "Loading…" : `Load more (${calls.length} of ${total.toLocaleString("en-US")})`}
+						{loading ? "Loading…" : `Load more · ${calls.length.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`}
 					</Button>
 				</div>
 			)}
 
-			<Sheet open={selected !== null} onClose={() => setSelected(null)} label="Call detail">
-				{selected !== null && <LogDetail id={selected} onClose={() => setSelected(null)} onNavigate={(id) => setSelected(id)} />}
+			<Sheet open={selection.selected !== null} onClose={selection.close} label="Call detail">
+				{selection.selected !== null && (
+					<LogDetail
+						id={selection.selected}
+						onClose={selection.close}
+						onNavigate={selection.move}
+						onStep={step}
+						canPrev={index > 0}
+						canNext={ids.length > 0 && index < ids.length - 1}
+					/>
+				)}
 			</Sheet>
 		</Page>
 	);
