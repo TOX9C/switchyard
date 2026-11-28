@@ -142,7 +142,7 @@ export function accountMatches(a: AccountView, query: string): boolean {
 }
 
 export function sortAccounts(accounts: readonly AccountView[]): AccountView[] {
-	return [...accounts].sort((a, b) => a.priority - b.priority || accountTitle(a).localeCompare(accountTitle(b)));
+	return [...accounts].sort((a, b) => a.priority - b.priority || accountTitle(a).localeCompare(accountTitle(b), undefined, { numeric: true }));
 }
 
 export function splitKeys(text: string): string[] {

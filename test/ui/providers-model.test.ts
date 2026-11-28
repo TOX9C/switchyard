@@ -141,8 +141,8 @@ test("search matches names, ids and credentials", () => {
 });
 
 test("accounts sort by priority then name; keys split per line", () => {
-	const sorted = sortAccounts([account({ id: "b", priority: 2 }), account({ id: "z", priority: 1 }), account({ id: "c", priority: 1 })]);
-	assert.deepEqual(sorted.map((a) => a.id), ["c", "z", "b"]);
+	const sorted = sortAccounts([account({ id: "b", priority: 2 }), account({ id: "key-10", priority: 1 }), account({ id: "key-2", priority: 1 })]);
+	assert.deepEqual(sorted.map((a) => a.id), ["key-2", "key-10", "b"]);
 	assert.deepEqual(splitKeys(" a \r\n\n b\n"), ["a", "b"]);
 });
 
