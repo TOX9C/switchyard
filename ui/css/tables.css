@@ -41,7 +41,7 @@
 
 .tbl td {
 	padding: 9px 12px;
-	border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+	border-bottom: 1px solid var(--line-2);
 	color: var(--fg-2);
 	white-space: nowrap;
 	vertical-align: middle;
@@ -60,7 +60,7 @@
 }
 
 .tbl tbody tr.clickable:hover {
-	background: rgba(255, 255, 255, 0.025);
+	background: var(--card-2);
 }
 
 .tbl .num {
