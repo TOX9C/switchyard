@@ -11,6 +11,7 @@ import "./css/overview.css";
 import "./css/picker.css";
 import "./css/quotas.css";
 import "./css/providers.css";
+import "./css/usage.css";
 import "./css/responsive.css";
 import { Brand, CopyButton, Icon, IconBtn, StatusDot } from "./components.tsx";
 import { OverviewScreen } from "./screens/overview.tsx";

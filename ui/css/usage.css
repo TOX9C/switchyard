@@ -1,0 +1,214 @@
+/* ---------- usage screen ---------- */
+
+.u-head-actions {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+
+/* One quiet summary line; no cards. */
+.u-summary {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 18px;
+	font-size: 12.5px;
+	color: var(--muted);
+	padding: 2px 2px 0;
+}
+
+.u-stat .u-k {
+	font-size: 10.5px;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--faint);
+	margin-right: 6px;
+}
+
+.u-stat .u-v {
+	font-family: "Geist Mono", ui-monospace, monospace;
+	font-size: 12px;
+	color: var(--fg-2);
+	font-variant-numeric: tabular-nums;
+}
+
+.u-stat .u-dim,
+.u-dim {
+	color: var(--faint);
+}
+
+.u-stat .u-bad {
+	color: var(--bad);
+}
+
+/* Flat token bar chart. */
+.u-plot {
+	display: flex;
+	gap: 3px;
+	height: 150px;
+	align-items: stretch;
+}
+
+.u-col {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+.u-barzone {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	align-items: flex-end;
+	position: relative;
+	border-bottom: 1px solid var(--line-2);
+}
+
+.u-bar {
+	width: 100%;
+	background: var(--accent);
+	border-radius: 2px 2px 0 0;
+	position: relative;
+}
+
+.u-lab {
+	flex: 0 0 14px;
+	font-family: "Geist Mono", ui-monospace, monospace;
+	font-size: 9.5px;
+	color: var(--faint);
+	text-align: center;
+	overflow: hidden;
+	white-space: nowrap;
+	padding-top: 4px;
+}
+
+.u-tip {
+	position: absolute;
+	bottom: calc(100% + 4px);
+	left: 50%;
+	transform: translateX(-50%);
+	background: var(--card-2);
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	padding: 5px 8px;
+	font-size: 10.5px;
+	line-height: 1.5;
+	color: var(--fg-2);
+	white-space: nowrap;
+	pointer-events: none;
+	opacity: 0;
+	transition: opacity 120ms var(--ease);
+	z-index: 3;
+}
+
+.u-col:hover .u-tip {
+	opacity: 1;
+}
+
+/* Breakdown table. */
+.u-tbl td.u-name {
+	min-width: 200px;
+}
+
+.u-name-in {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-width: 0;
+}
+
+.u-chev {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--faint);
+	cursor: pointer;
+	flex: 0 0 auto;
+}
+
+.u-chev svg {
+	transition: transform 140ms var(--ease);
+}
+
+.u-chev.on svg {
+	transform: rotate(90deg);
+}
+
+.u-chev:hover {
+	color: var(--fg-2);
+}
+
+.u-chev-sp {
+	cursor: default;
+}
+
+.u-pname {
+	font-weight: 600;
+	color: var(--fg);
+}
+
+.u-trunc {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 340px;
+}
+
+.u-l0 td {
+	color: var(--fg);
+}
+
+.u-tok {
+	font-weight: 500;
+	color: var(--fg);
+}
+
+.u-cost-sub {
+	display: block;
+	font-size: 9.5px;
+	color: var(--faint);
+	font-family: "Geist Mono", ui-monospace, monospace;
+}
+
+.u-share-td {
+	min-width: 130px;
+}
+
+.u-share {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 110px;
+}
+
+.u-share-bar {
+	flex: 1;
+	height: 5px;
+	background: var(--track);
+	border-radius: 3px;
+	overflow: hidden;
+	min-width: 48px;
+}
+
+.u-share-bar i {
+	display: block;
+	height: 100%;
+	background: var(--accent);
+	border-radius: 3px;
+}
+
+.u-share-pct {
+	font-family: "Geist Mono", ui-monospace, monospace;
+	font-size: 10.5px;
+	color: var(--faint);
+	min-width: 34px;
+	text-align: right;
+}
