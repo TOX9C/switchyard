@@ -35,11 +35,6 @@
 	color: var(--fg-2);
 }
 
-.tbl th .sort-arrow {
-	margin-left: 4px;
-	font-size: 9px;
-}
-
 .tbl td {
 	padding: 10px 12px;
 	border-bottom: 0.5px solid var(--sep);
@@ -80,6 +75,10 @@
 .truncate {
 	overflow: hidden;
 	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tbl .truncate {
 	max-width: 260px;
 }
 

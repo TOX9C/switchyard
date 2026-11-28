@@ -473,6 +473,10 @@
 .input::placeholder,
 .field input::placeholder,
 .field textarea::placeholder,
+.search input:focus-visible {
+	box-shadow: none;
+}
+
 .search input::placeholder {
 	color: var(--faint);
 }

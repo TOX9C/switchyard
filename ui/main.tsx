@@ -16,7 +16,6 @@ import "./css/picker.css";
 import "./css/quotas.css";
 import "./css/providers.css";
 import "./css/usage.css";
-import "./css/responsive.css";
 import { Brand, copyText, Icon, IconButton, StatusDot, ToastHost } from "./components.tsx";
 import { useSlidingIndicator } from "./components/hooks.ts";
 import { OverviewScreen } from "./screens/overview.tsx";

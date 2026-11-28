@@ -15,11 +15,21 @@ export function Button(props: {
 	disabled?: boolean;
 	title?: string;
 	type?: "button" | "submit";
+	// Renders an <a> with the same look and press feedback, for navigation.
+	href?: string;
 }): JSX.Element {
+	const cls = `btn btn-${props.variant ?? "secondary"} btn-${props.size ?? "md"}`;
+	if (props.href !== undefined) {
+		return (
+			<a class={cls} href={props.href} title={props.title}>
+				{props.children}
+			</a>
+		);
+	}
 	return (
 		<button
 			type={props.type ?? "button"}
-			class={`btn btn-${props.variant ?? "secondary"} btn-${props.size ?? "md"}`}
+			class={cls}
 			disabled={props.disabled}
 			title={props.title}
 			onClick={props.onClick}

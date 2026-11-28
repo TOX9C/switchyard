@@ -30,10 +30,11 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
 	}
 	if (!res.ok) {
 		const err = isRecord(data) && isRecord(data.error) ? data.error : null;
+		const plain = isRecord(data) && typeof data.error === "string" ? data.error : null;
 		throw new ApiError(
 			res.status,
 			typeof err?.code === "string" ? err.code : `HTTP_${res.status}`,
-			typeof err?.message === "string" ? err.message : text.slice(0, 200) || res.statusText,
+			typeof err?.message === "string" ? err.message : plain ?? (text.slice(0, 200) || res.statusText),
 		);
 	}
 	return data as T;

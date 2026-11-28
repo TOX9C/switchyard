@@ -165,7 +165,7 @@ export function RecentCalls(props: {
 					icon="logs"
 					title="No calls yet"
 					sub="Calls show up here as soon as a client sends one."
-					action={<a class="btn btn-secondary btn-sm" href="#/logs">Open Logs</a>}
+					action={<Button size="sm" href="#/logs">Open Logs</Button>}
 				/>
 			) : (
 				<ul class="ov-calls">
@@ -255,7 +255,7 @@ export function QuotaHealth(props: {
 					icon="quota"
 					title="No quota data yet"
 					sub="Quota appears once a provider with limits has an account."
-					action={<a class="btn btn-secondary btn-sm" href="#/providers?add=1">Add provider</a>}
+					action={<Button size="sm" href="#/providers?add=1">Add provider</Button>}
 				/>
 			) : (
 				<>

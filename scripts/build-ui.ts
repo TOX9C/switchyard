@@ -7,7 +7,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const uiDir = join(root, "ui");
 const outDir = join(uiDir, "dist");
 const assetsDir = join(outDir, "assets");
-const LIMIT = 250_000;
+// Decoded JS+CSS budget. Raised from 250 KB for the Apple redesign
+// (component kit, sheets, charts, add-provider flow); ~83 KB gzipped.
+const LIMIT = 300_000;
 
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(assetsDir, { recursive: true });
@@ -88,7 +90,7 @@ console.log(`ui boot: ${bootOut.bytes} bytes (${assetUrl(bootPath)})`);
 console.log(`ui css: ${cssBytes} bytes${cssPath === undefined ? " (none)" : ` (${assetUrl(cssPath)})`}`);
 console.log(`ui js+css decoded: ${total} bytes (limit ${LIMIT})`);
 if (total > LIMIT) {
-	console.error("build-ui: FAIL — decoded JS+CSS exceeds 250 KB");
+	console.error(`build-ui: FAIL — decoded JS+CSS exceeds ${LIMIT / 1000} KB`);
 	process.exit(1);
 }
 console.log("build-ui: ok");

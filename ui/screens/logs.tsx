@@ -81,7 +81,7 @@ function Empty(props: { filters: LogsFilters; onClear: () => void; onAll: () => 
 	const action =
 		copy.action === "clear" ? <Button size="sm" onClick={props.onClear}>Clear filters</Button>
 		: copy.action === "all" ? <Button size="sm" onClick={props.onAll}>Show all calls</Button>
-		: <a class="btn btn-secondary btn-sm" href="#/providers">Open Providers</a>;
+		: <Button size="sm" href="#/providers">Open Providers</Button>;
 	return (
 		<div class="card logs-empty">
 			<EmptyState icon={copy.action === "providers" ? "inbox" : "search"} title={copy.title} sub={copy.sub} action={action} />
