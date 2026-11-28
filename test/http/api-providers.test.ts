@@ -87,16 +87,15 @@ test("GET /api/providers lists providers with aliases, config, strategy and acco
 
 	const list = await providers(app);
 	const nvidia = list.find((p) => p.id === "nvidia");
+	// Providers without accounts are not "connected" and stay out of the list.
 	const antigravity = list.find((p) => p.id === "antigravity");
 	assert.ok(nvidia);
-	assert.ok(antigravity);
+	assert.equal(antigravity, undefined);
 	assert.equal(nvidia.label, "NVIDIA");
 	assert.equal(nvidia.custom, false);
 	assert.deepEqual(nvidia.aliases, ["gem", "gemini"]);
 	assert.equal(nvidia.strategy, "round-robin");
 	assert.deepEqual(nvidia.accounts, { total: 2, enabled: 1, benched: 0, broken: 0 });
-	assert.equal(antigravity.strategy, "soonest-reset");
-	assert.equal(antigravity.oauthCapable, true);
 });
 
 test("GET /api/providers/strategies lists every selectable strategy", async (t) => {
@@ -179,7 +178,7 @@ test("PATCH /api/providers/:id rejects bad input and missing providers", async (
 });
 
 test("POST /api/providers creates a custom OpenAI-compatible provider", async (t) => {
-	const { app } = await makeApp(t);
+	const { app, db, secrets } = await makeApp(t);
 	const res = await app.inject({
 		method: "POST",
 		url: "/api/providers",
@@ -193,6 +192,17 @@ test("POST /api/providers creates a custom OpenAI-compatible provider", async (t
 	assert.equal(provider.defaultProtocol, "openai-responses");
 	assert.equal(provider.strategy, "round-robin");
 
+	// A provider with no accounts is not listed until one is connected.
+	assert.equal((await providers(app)).some((p) => p.id === "my-endpoint"), false);
+	upsertAccount(
+		db,
+		createAccount({
+			id: "my-endpoint--a",
+			provider: "my-endpoint",
+			label: "a",
+			secret: secrets.seal(JSON.stringify({ kind: "api-key", key: "sk-x" })),
+		}),
+	);
 	const list = await providers(app);
 	assert.ok(list.some((p) => p.id === "my-endpoint"));
 });

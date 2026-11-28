@@ -10,6 +10,7 @@ import { deleteProvider, getProvider, listProviders, updateProviderConfig, upser
 import { getSetting, putSetting } from "../storage/settings.ts";
 import { KNOWN_PROTOCOLS, isRecord } from "../pipeline/prepare.ts";
 import { STRATEGIES, STRATEGY_NAMES } from "../routing/strategies.ts";
+import { CATALOG_PROVIDER_IDS } from "../providers/catalog-entries.ts";
 
 export type ProviderRoutesDeps = {
 	db: DatabaseSync;
@@ -22,6 +23,7 @@ const BUILTIN_PROVIDER_IDS: ReadonlySet<string> = new Set([
 	"opencode-zen",
 	"antigravity",
 	"claude-code",
+	...CATALOG_PROVIDER_IDS,
 ]);
 
 const OAUTH_CAPABLE: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
@@ -134,10 +136,21 @@ function parseProtocol(value: unknown): Protocol | null | undefined {
 export function providerRoutes(deps: ProviderRoutesDeps) {
 	const now = deps.now ?? (() => Date.now());
 	return async function routes(app: FastifyInstance): Promise<void> {
+		// The Providers page lists only providers that already have at least
+		// one account; everything else lives in /api/providers/catalog.
 		app.get("/api/providers", async () => {
 			const at = now();
 			const aliases = aliasesByProvider(deps.db);
-			return { providers: listProviders(deps.db).map((record) => providerView(deps.db, record, aliases, at)) };
+			const connected = new Set(
+				(deps.db.prepare("SELECT DISTINCT provider_id AS id FROM accounts").all() as Array<{ id: string }>).map(
+					(row) => row.id,
+				),
+			);
+			return {
+				providers: listProviders(deps.db)
+					.filter((record) => connected.has(record.id))
+					.map((record) => providerView(deps.db, record, aliases, at)),
+			};
 		});
 
 		// The selectable account-fallback strategies, straight from
