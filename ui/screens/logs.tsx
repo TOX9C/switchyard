@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { callToListItem, listCalls, subscribeLogs, type LogsPage as Page, type LogsQuery } from "../api/logs.ts";
 import type { Call, CallFacets, CallListItem } from "../api/types.ts";
-import { Btn, Empty, Icon, ProviderLogo } from "../components.tsx";
+import { Btn, Empty, Icon, LiveDot, ProviderLogo, Seg, SortHeader } from "../components.tsx";
 import { formatClock, formatDateTime, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
 import { LogDetail } from "./logdetail.tsx";
 
@@ -13,17 +13,16 @@ const PAGE = 100;
 const SERVER_SORTS = new Set<SortKey>(["time", "duration", "tps", "tokens"]);
 
 const COLUMNS: { key: SortKey; label: string; num?: boolean }[] = [
-	{ key: "state", label: "State" },
 	{ key: "time", label: "Time" },
+	{ key: "state", label: "State" },
 	{ key: "provider", label: "Provider" },
 	{ key: "model", label: "Model" },
 	{ key: "account", label: "Account" },
-	{ key: "client", label: "Client" },
-	{ key: "tokens", label: "Tokens", num: true },
-	{ key: "tps", label: "TPS", num: true },
 	{ key: "ttft", label: "TTFT", num: true },
+	{ key: "tps", label: "TPS", num: true },
 	{ key: "duration", label: "Duration", num: true },
-	{ key: "sticky", label: "Sticky" },
+	{ key: "tokens", label: "Tokens in/out", num: true },
+	{ key: "client", label: "Client" },
 ];
 
 type Filters = {
@@ -74,6 +73,17 @@ function compareRows(a: CallListItem, b: CallListItem, key: SortKey, dir: 1 | -1
 	if (bv === null) return -1;
 	const cmp = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv));
 	return cmp !== 0 ? cmp * dir : b.startedAt - a.startedAt;
+}
+
+function tokenCell(row: CallListItem): JSX.Element {
+	if (row.tokens === null) return <span class="dim">not recorded</span>;
+	const t = row.tokens;
+	const title = `in ${formatTokens(t.input.total)} · out ${formatTokens(t.output.total)} · cache r/w ${formatTokens(t.input.cacheRead)}/${formatTokens(t.input.cacheWrite)}${t.unclassified > 0 ? ` · unclassified ${formatTokens(t.unclassified)}` : ""}`;
+	return (
+		<span class="mono" title={title}>
+			{formatTokens(t.input.total)} → {formatTokens(t.output.total)}
+		</span>
+	);
 }
 
 export function LogsScreen(): JSX.Element {
@@ -230,18 +240,11 @@ export function LogsScreen(): JSX.Element {
 						{total.toLocaleString("en-US")} calls{live.size > 0 ? ` · ${live.size} in flight` : ""}
 					</p>
 				</div>
-				<div class="logs-chips">
-					{(["all", "running", "failed"] as const).map((c) => (
-						<button
-							key={c}
-							type="button"
-							class={filters.chip === c ? "chip chip-live chip-btn on" : "chip chip-live chip-btn"}
-							onClick={() => setFilter({ chip: c })}
-						>
-							{c === "all" ? "All" : c === "running" ? "Running" : "Failed"}
-						</button>
-					))}
-				</div>
+				<Seg
+					options={[{ value: "all", label: "All" }, { value: "running", label: "Running" }, { value: "failed", label: "Failed" }]}
+					value={filters.chip}
+					onChange={(chip) => setFilter({ chip })}
+				/>
 			</header>
 
 			<div class="card logs-toolbar">
@@ -274,69 +277,65 @@ export function LogsScreen(): JSX.Element {
 				</div>
 
 				{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
-
-				<div class="tbl-wrap">
-					<table class="tbl">
-						<thead>
-							<tr>
-								{COLUMNS.map((col) => (
-									<th
-										key={col.key}
-										class="sortable"
-										onClick={() => toggleSort(col.key)}
-									>
-										{col.label}
-										{sortKey === col.key && (
-											<span class="sort-arrow">{sortDir === "asc" ? "▲" : "▼"}</span>
-										)}
-									</th>
-								))}
-							</tr>
-						</thead>
-						<tbody>
-							{rows.map((row) => (
-								<tr key={row.id} class="clickable" onClick={() => setSelected(row.id)}>
-									<td>
-										<span class="state-cell">
-											<span class={
-												row.state === "pending" || row.state === "streaming" ? "live-dot live"
-												: row.state === "done" ? "live-dot ok"
-												: row.state === "cancelled" ? "live-dot dim"
-												: "live-dot bad"
-											} />
-											{row.state}
-										</span>
-									</td>
-									<td class="mono" title={formatDateTime(row.startedAt)}>{formatClock(row.startedAt)}</td>
-									<td><span class="state-cell"><ProviderLogo id={row.provider} size={16} />{row.provider}</span></td>
-									<td class="mono truncate" title={row.model}>{row.model}</td>
-									<td class="truncate" title={row.accountLabel ?? row.accountId ?? ""}>{row.accountLabel ?? row.accountId ?? UNKNOWN}</td>
-									<td>{row.client}</td>
-									<td class="num">{row.tokens ? formatTokens(row.tokens.total) : UNKNOWN}</td>
-									<td class="num">{formatTps(row.tps)}</td>
-									<td class="num">{row.ttftMs === null ? UNKNOWN : formatDuration(row.ttftMs)}</td>
-									<td class="num">{formatDuration(row.durationMs)}</td>
-									<td>{row.sticky ? <span class={`sticky-tag ${row.sticky === "rebound" ? "rebound" : ""}`}>{row.sticky}</span> : <span class="dim">—</span>}</td>
-								</tr>
-							))}
-							{rows.length === 0 && !loading && (
-								<tr><td colspan={11}><Empty icon="inbox" title="No calls" sub="Requests through /v1 will appear here live." /></td></tr>
-							)}
-							{loading && rows.length === 0 && (
-								<tr><td colspan={11}><Empty title="Loading…" /></td></tr>
-							)}
-						</tbody>
-					</table>
-				</div>
-
-				{calls.length < total && (
-					<div class="load-more">
-						<Btn onClick={() => void load(calls.length, true)} disabled={loading}>
-							{loading ? "Loading…" : `Load more (${calls.length} of ${total.toLocaleString("en-US")})`}
-						</Btn>
-					</div>
-				)}
 			</div>
+
+			<div class="tbl-wrap logs-tbl-wrap">
+				<table class="tbl logs-tbl">
+					<thead>
+						<tr>
+							<th>ID</th>
+							{COLUMNS.map((col) => (
+								<SortHeader
+									key={col.key}
+									label={col.label}
+									column={col.key}
+									active={sortKey}
+									dir={sortDir}
+									onSort={toggleSort}
+									align={col.num ? "right" : "left"}
+								/>
+							))}
+						</tr>
+					</thead>
+					<tbody>
+						{rows.map((row) => (
+							<tr key={row.id} class="clickable" onClick={() => setSelected(row.id)}>
+								<td class="mono dim" title={row.id}>{row.id.slice(0, 8)}</td>
+								<td class="mono" title={formatDateTime(row.startedAt)}>{formatClock(row.startedAt)}</td>
+								<td>
+									<span class="state-cell">
+										<LiveDot state={row.state} />
+										<span class="mono">{row.state}</span>
+										{row.sticky !== null && <span class={`sticky-tag ${row.sticky === "rebound" ? "rebound" : ""}`}>{row.sticky}</span>}
+									</span>
+								</td>
+								<td><span class="state-cell"><ProviderLogo id={row.provider} size={14} />{row.provider}</span></td>
+								<td class="mono truncate" title={row.model}>{row.model}</td>
+								<td class="truncate" title={row.accountLabel ?? row.accountId ?? ""}>{row.accountLabel ?? row.accountId ?? UNKNOWN}</td>
+								<td class="num">{row.ttftMs === null ? UNKNOWN : formatDuration(row.ttftMs)}</td>
+								<td class="num">{formatTps(row.tps)}</td>
+								<td class="num">{formatDuration(row.durationMs)}</td>
+								<td class="num">{tokenCell(row)}</td>
+								<td>{row.client}</td>
+							</tr>
+						))}
+						{rows.length === 0 && !loading && (
+							<tr><td colspan={11}><Empty icon="inbox" title="No calls" sub="Requests through /v1 will appear here live." /></td></tr>
+						)}
+						{loading && rows.length === 0 && (
+							<tr><td colspan={11}><Empty title="Loading…" /></td></tr>
+						)}
+					</tbody>
+				</table>
+			</div>
+
+			{calls.length < total && (
+				<div class="load-more">
+					<Btn onClick={() => void load(calls.length, true)} disabled={loading}>
+						{loading ? "Loading…" : `Load more (${calls.length} of ${total.toLocaleString("en-US")})`}
+					</Btn>
+				</div>
+			)}
 
 			{selected !== null && (
 				<LogDetail
@@ -348,4 +347,3 @@ export function LogsScreen(): JSX.Element {
 		</div>
 	);
 }
-

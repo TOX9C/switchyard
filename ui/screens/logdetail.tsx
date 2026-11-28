@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, JSX } from "preact";
 import { getCall, subscribeLogs } from "../api/logs.ts";
-import type { Attempt, CallDetail, TokenBreakdown } from "../api/types.ts";
+import type { Attempt, Call, CallDetail, TokenBreakdown } from "../api/types.ts";
 import { buildConversation, payloadSections, type Turn } from "../conversation.ts";
-import { Card, Chip, CopyButton, Empty, Icon, IconBtn, LiveDot, ProviderLogo, Tabs, providerColor } from "../components.tsx";
+import { Card, CardHeader, Chip, Collapsible, CopyButton, Empty, Icon, IconBtn, ProviderLogo, StatusDot, providerColor } from "../components.tsx";
+import type { StatusTone } from "../components.tsx";
 import { formatBytes, formatDateTime, formatDuration, formatTimeLeft, formatTokens, UNKNOWN } from "../format.ts";
-
-type Tab = "overview" | "payloads";
 
 function durationOf(start: number, end: number | null, now: number): string {
 	return formatDuration(Math.max(0, (end ?? now) - start));
+}
+
+function stateTone(state: string): "ok" | "bad" | "dim" | "live" {
+	if (state === "pending" || state === "streaming") return "live";
+	if (state === "done") return "ok";
+	if (state === "cancelled") return "dim";
+	return "bad";
 }
 
 function StatusChip(props: { status: number | null; failure: string | null }): JSX.Element {
@@ -37,7 +43,7 @@ function TokenGrid(props: { tokens: TokenBreakdown }): JSX.Element {
 			{rows.map(([k, v]) => (
 				<div class="kv" key={k}>
 					<div class="kv-k">{k}</div>
-					<div class="kv-v">{v}</div>
+					<div class="kv-v mono">{v}</div>
 				</div>
 			))}
 			<div class="kv">
@@ -50,24 +56,61 @@ function TokenGrid(props: { tokens: TokenBreakdown }): JSX.Element {
 	);
 }
 
-function AttemptCard(props: { attempt: Attempt; index: number; now: number; provider: string }): JSX.Element {
+function Timings(props: { call: Call; now: number }): JSX.Element {
+	const c = props.call;
+	const items: [string, string][] = [
+		["Started", formatDateTime(c.startedAt)],
+		["First byte", c.firstByteAt === null ? "not recorded" : `${formatDateTime(c.firstByteAt)} · TTFT ${formatDuration(c.firstByteAt - c.startedAt)}`],
+		["Ended", c.endedAt === null ? "in flight" : formatDateTime(c.endedAt)],
+		["Duration", durationOf(c.startedAt, c.endedAt, props.now)],
+	];
+	return (
+		<div class="timings">
+			{items.map(([k, v]) => (
+				<div class="timing" key={k}>
+					<div class="timing-k">{k}</div>
+					<div class="timing-v mono">{v}</div>
+				</div>
+			))}
+		</div>
+	);
+}
+
+function attemptTone(a: Attempt): StatusTone {
+	if (a.endedAt === null) return "live";
+	if (a.failure !== null) return "bad";
+	if (a.status === null) return "dim";
+	if (a.status >= 200 && a.status < 300) return "ok";
+	if (a.status >= 400 && a.status < 500) return "warn";
+	return "bad";
+}
+
+function AttemptItem(props: { attempt: Attempt; index: number; now: number; provider: string; last: boolean }): JSX.Element {
 	const a = props.attempt;
 	return (
-		<div class="attempt">
-			<div class="attempt-h">
-				<span class="mono dim">#{props.index + 1}</span>
-				<span style={{ color: providerColor(props.provider) }}>{a.accountLabel || a.accountId}</span>
-				<StatusChip status={a.status} failure={a.failure} />
-				<span class="mono dim">{formatDateTime(a.startedAt)} → {a.endedAt === null ? "…" : formatDateTime(a.endedAt)}</span>
-				<span class="mono dim">{durationOf(a.startedAt, a.endedAt, props.now)}</span>
-				<span class="spacer" style={{ flex: 1 }} />
-				{a.benched !== null && (
-					<Chip tone="low">
-						benched {a.benched.scope} · {a.benched.reason} · {formatTimeLeft(a.benched.until, props.now)}
-					</Chip>
-				)}
+		<div class="tl-item">
+			<div class="tl-rail">
+				<span class={`tl-dot tl-${attemptTone(a)}`} />
+				{!props.last && <span class="tl-line" />}
 			</div>
-			{a.errorSummary !== null && <div class="mono" style={{ color: "var(--bad)", fontSize: "12px" }}>{a.errorSummary}</div>}
+			<div class="tl-body">
+				<div class="tl-h">
+					<span class="mono dim">#{props.index + 1}</span>
+					<span style={{ color: providerColor(props.provider) }}>{a.accountLabel || a.accountId}</span>
+					<StatusChip status={a.status} failure={a.failure} />
+					<span class="mono dim">
+						{formatDateTime(a.startedAt)} → {a.endedAt === null ? "…" : formatDateTime(a.endedAt)}
+					</span>
+					<span class="mono dim">{durationOf(a.startedAt, a.endedAt, props.now)}</span>
+					<span class="spacer" />
+					{a.benched !== null && (
+						<Chip tone="low">
+							benched {a.benched.scope} · {a.benched.reason} · {formatTimeLeft(a.benched.until, props.now)}
+						</Chip>
+					)}
+				</div>
+				{a.errorSummary !== null && <div class="mono tl-err">{a.errorSummary}</div>}
+			</div>
 		</div>
 	);
 }
@@ -75,7 +118,7 @@ function AttemptCard(props: { attempt: Attempt; index: number; now: number; prov
 function TurnView(props: { turn: Turn }): JSX.Element {
 	const t = props.turn;
 	return (
-		<div class={`msg ${t.role}`}>
+		<div class={`msg msg-${t.role}`}>
 			<div class="msg-role">
 				{t.role}
 				{t.name !== undefined && <span class="dim">· {t.name}</span>}
@@ -115,24 +158,39 @@ function Conversation(props: { clientRequest: unknown; clientResponse: unknown }
 function PayloadSections(props: { artifact: NonNullable<CallDetail["artifact"]> }): JSX.Element {
 	const sections = useMemo(() => payloadSections(props.artifact), [props.artifact]);
 	return (
-		<div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+		<div class="payloads">
 			{sections.map((s) => (
-				<details class="payload-section" key={s.key} open={s.key === "client-request"}>
-					<summary>
-						<Icon name="chevronRight" size={12} class="chev" />
-						{s.title}
-						{s.omitted && <Chip tone="low">omitted</Chip>}
-						<span class="actions">
-							{s.json !== null && <CopyButton text={s.json} label="Copy JSON" />}
-						</span>
-					</summary>
+				<Collapsible
+					key={s.key}
+					title={s.title}
+					sub={s.omitted ? "omitted — artifact size limit" : undefined}
+					defaultOpen={s.key === "client-request"}
+					right={s.json !== null ? <CopyButton text={s.json} label="Copy JSON" /> : undefined}
+				>
 					{s.omitted ? (
 						<div class="payload-omitted">Section omitted — the call log artifact size limit was exceeded.</div>
 					) : (
 						<pre class="payload-json">{s.json}</pre>
 					)}
-				</details>
+				</Collapsible>
 			))}
+		</div>
+	);
+}
+
+function Kv(props: { k: string; v: ComponentChildren; copy?: string; extra?: string }): JSX.Element {
+	return (
+		<div class="kv">
+			<div class="kv-k">{props.k}</div>
+			<div class="kv-v">
+				{props.v}
+				{props.copy !== undefined && (
+					<span style={{ marginLeft: 6, verticalAlign: "middle" }}>
+						<CopyButton text={props.copy} />
+					</span>
+				)}
+				{props.extra !== undefined && props.extra !== "" && <div class="dim" style={{ fontSize: "11px" }}>{props.extra}</div>}
+			</div>
 		</div>
 	);
 }
@@ -140,7 +198,6 @@ function PayloadSections(props: { artifact: NonNullable<CallDetail["artifact"]> 
 export function LogDetail(props: { id: string; onClose: () => void; onNavigate: (id: string) => void }): JSX.Element {
 	const [detail, setDetail] = useState<CallDetail | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const [tab, setTab] = useState<Tab>("overview");
 	const [now, setNow] = useState(() => Date.now());
 	const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -183,14 +240,20 @@ export function LogDetail(props: { id: string; onClose: () => void; onNavigate: 
 				<header class="detail-head">
 					<IconBtn icon="chevronLeft" title="Previous in conversation" disabled={detail?.prev == null} onClick={() => detail?.prev && props.onNavigate(detail.prev.id)} />
 					<IconBtn icon="chevronRight" title="Next in conversation" disabled={detail?.next == null} onClick={() => detail?.next && props.onNavigate(detail.next.id)} />
-					<strong class="mono" style={{ fontSize: "12.5px" }}>{props.id.slice(0, 8)}</strong>
-					{call !== null && <LiveDot state={call.state} />}
+					<span class="mono detail-id" title={props.id}>{props.id.slice(0, 10)}</span>
+					<CopyButton text={props.id} label="Copy ID" />
+					{call !== null && (
+						<>
+							<StatusDot tone={stateTone(call.state)} title={call.state} />
+							<Chip tone={stateTone(call.state)}>{call.state}</Chip>
+							<span class="state-cell detail-prov">
+								<ProviderLogo id={call.provider} size={16} />
+								<span>{call.provider}</span>
+								<span class="mono dim">{call.model}</span>
+							</span>
+						</>
+					)}
 					<span class="spacer" />
-					<Tabs<Tab>
-						options={[{ value: "overview", label: "Overview" }, { value: "payloads", label: "Payloads" }]}
-						value={tab}
-						onChange={setTab}
-					/>
 					<IconBtn icon="x" title="Close" onClick={props.onClose} />
 				</header>
 				<div class="detail-body">
@@ -198,72 +261,74 @@ export function LogDetail(props: { id: string; onClose: () => void; onNavigate: 
 					{detail === null && error === null && <Empty title="Loading…" />}
 					{detail !== null && call !== null && (
 						<>
-							{tab === "overview" && (
-								<>
-									<Card>
-										<div class="kv-grid">
-											<Kv k="Call id" v={<span class="mono">{call.id}</span>} copy={call.id} />
-											<Kv k="State" v={<LiveDot state={call.state} />} extra={call.state} />
-											<Kv k="Started" v={formatDateTime(call.startedAt)} />
-											<Kv k="First byte" v={call.firstByteAt === null ? UNKNOWN : `${formatDateTime(call.firstByteAt)} (${formatDuration(call.firstByteAt - call.startedAt)})`} />
-											<Kv k="Ended" v={call.endedAt === null ? "in flight" : formatDateTime(call.endedAt)} />
-											<Kv k="Duration" v={durationOf(call.startedAt, call.endedAt, now)} />
-											<Kv k="Provider" v={<span class="state-cell"><ProviderLogo id={call.provider} size={16} />{call.provider}</span>} />
-											<Kv k="Model" v={<span class="mono">{call.model}</span>} />
-											<Kv k="Client" v={`${call.client} · ${call.clientProtocol}${call.stream ? " · stream" : ""}`} />
-											<Kv k="Session" v={call.sessionId === null ? UNKNOWN : <span class="mono">{call.sessionId}</span>} />
-											<Kv k="Account" v={call.accountLabel ?? call.accountId ?? UNKNOWN} />
-											<Kv k="Sticky" v={call.sticky ?? UNKNOWN} />
-											<Kv k="Status" v={<StatusChip status={call.status} failure={call.failure} />} />
-										</div>
-										{call.errorSummary !== null && (
-											<div class="note" style={{ marginTop: 14, borderColor: "rgba(248,113,113,0.25)" }}>
-												<Icon name="alert" size={14} /> <span class="mono">{call.errorSummary}</span>
-											</div>
+							<Timings call={call} now={now} />
+
+							<Card>
+								<div class="kv-grid">
+									<Kv k="Call id" v={<span class="mono">{call.id}</span>} copy={call.id} />
+									<Kv k="Client" v={`${call.client} · ${call.clientProtocol}${call.stream ? " · stream" : ""}`} />
+									<Kv k="Session" v={call.sessionId === null ? UNKNOWN : <span class="mono">{call.sessionId}</span>} />
+									<Kv k="Account" v={call.accountLabel ?? call.accountId ?? UNKNOWN} />
+									<Kv k="Sticky" v={call.sticky ?? UNKNOWN} />
+									<Kv k="Status" v={<StatusChip status={call.status} failure={call.failure} />} />
+								</div>
+								{call.errorSummary !== null && (
+									<div class="note" style={{ marginTop: 14 }}>
+										<Icon name="alert" size={14} /> <span class="mono">{call.errorSummary}</span>
+									</div>
+								)}
+								{detail.artifactState !== "none" && detail.artifactState !== "ready" && (
+									<div class="note" style={{ marginTop: 14 }}>
+										<Icon name="alert" size={14} /> Payload artifact is {detail.artifactState}{detail.artifactBytes !== null ? ` (${formatBytes(detail.artifactBytes)})` : ""}.
+									</div>
+								)}
+							</Card>
+
+							<Card>
+								<CardHeader title="Tokens" />
+								{call.tokens === null ? (
+									<p class="dim">Token usage not recorded{call.state === "pending" || call.state === "streaming" ? " yet" : " — imported calls carry no breakdown"}.</p>
+								) : (
+									<>
+										<TokenGrid tokens={call.tokens} />
+										{call.tokens.quality !== "complete" && (
+											<p class="dim" style={{ marginTop: 10, fontSize: "12px" }}>
+												{call.tokens.quality === "unclassified"
+													? "Token breakdown not recorded for this imported call; only recorded totals are shown."
+													: "Token totals are inconsistent across the recorded usage fields."}
+											</p>
 										)}
-									</Card>
+									</>
+								)}
+							</Card>
 
-									<Card>
-										<h3 class="section-title">Tokens</h3>
-										{call.tokens === null ? (
-											<p class="dim">No token usage recorded{call.state === "pending" || call.state === "streaming" ? " yet" : ""}.</p>
-										) : <TokenGrid tokens={call.tokens} />}
-									</Card>
+							<Card>
+								<CardHeader title="Attempts" sub={`${call.attempts.length} upstream attempt${call.attempts.length === 1 ? "" : "s"}`} />
+								{call.attempts.length === 0 ? (
+									<p class="dim">No upstream attempts recorded.</p>
+								) : (
+									<div class="timeline">
+										{call.attempts.map((a, i) => (
+											<AttemptItem key={i} attempt={a} index={i} now={now} provider={call.provider} last={i === call.attempts.length - 1} />
+										))}
+									</div>
+								)}
+							</Card>
 
-									<Card>
-										<h3 class="section-title">Attempts ({call.attempts.length})</h3>
-										{call.attempts.length === 0 ? (
-											<p class="dim">No upstream attempts recorded.</p>
-										) : (
-											<div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-												{call.attempts.map((a, i) => <AttemptCard key={i} attempt={a} index={i} now={now} provider={call.provider} />)}
-											</div>
-										)}
-									</Card>
+							<Card>
+								<CardHeader title="Conversation" />
+								{detail.artifact === null ? (
+									<Empty icon="inbox" title="Payloads not recorded" sub="Imported calls and calls predating capture have no upstream payloads." />
+								) : (
+									<Conversation clientRequest={detail.artifact.clientRequest} clientResponse={detail.artifact.clientResponse} />
+								)}
+							</Card>
 
-									{detail.artifactState !== "none" && detail.artifactState !== "ready" && (
-										<div class="note"><Icon name="alert" size={14} /> Payload artifact is {detail.artifactState}{detail.artifactBytes !== null ? ` (${formatBytes(detail.artifactBytes)})` : ""}.</div>
-									)}
-								</>
-							)}
-
-							{tab === "payloads" && (
-								<>
-									<Card>
-										<h3 class="section-title">Conversation</h3>
-										{detail.artifact === null ? (
-											<Empty icon="inbox" title="No payload recorded" sub={detail.artifactState === "none" ? "This call predates payload capture or the artifact was not kept." : `Artifact state: ${detail.artifactState}.`} />
-										) : (
-											<Conversation clientRequest={detail.artifact.clientRequest} clientResponse={detail.artifact.clientResponse} />
-										)}
-									</Card>
-									{detail.artifact !== null && (
-										<Card>
-											<h3 class="section-title">Raw payloads</h3>
-											<PayloadSections artifact={detail.artifact} />
-										</Card>
-									)}
-								</>
+							{detail.artifact !== null && (
+								<Card>
+									<CardHeader title="Raw payloads" />
+									<PayloadSections artifact={detail.artifact} />
+								</Card>
 							)}
 						</>
 					)}
@@ -272,21 +337,3 @@ export function LogDetail(props: { id: string; onClose: () => void; onNavigate: 
 		</>
 	);
 }
-
-function Kv(props: { k: string; v: ComponentChildren; copy?: string; extra?: string }): JSX.Element {
-	return (
-		<div class="kv">
-			<div class="kv-k">{props.k}</div>
-			<div class="kv-v">
-				{props.v}
-				{props.copy !== undefined && (
-					<span style={{ marginLeft: 6, verticalAlign: "middle" }}>
-						<CopyButton text={props.copy} />
-					</span>
-				)}
-				{props.extra !== undefined && props.extra !== "" && <div class="dim" style={{ fontSize: "11px" }}>{props.extra}</div>}
-			</div>
-		</div>
-	);
-}
-
