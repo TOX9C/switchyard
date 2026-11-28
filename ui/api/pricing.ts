@@ -33,7 +33,8 @@ export type PricingRefreshResult = {
 	models: string[];
 };
 
-// Rates are USD per 1M tokens; absent fields keep the stored value.
+// Rates are USD per 1M tokens. PUT replaces the whole override, so an absent
+// field is stored as unset.
 export type PricingRates = {
 	input?: number;
 	cacheRead?: number;
