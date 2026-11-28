@@ -11,14 +11,13 @@ import {
 	deleteAccount,
 	getAccounts,
 	getProviders,
-	oauthComplete,
-	oauthStart,
 	updateAccount,
 	updateProvider,
 } from "../api/providers.ts";
 import type { AccountView, ProviderView } from "../api/types.ts";
 import { Btn, Card, Chip, Empty, Field, Icon, ProviderMark, Toggle } from "../components.tsx";
 import { formatDateTime, formatTimeLeft } from "../format.ts";
+import { OAuthBox } from "./oauth-box.tsx";
 
 const STRATEGIES = [
 	{ value: "round-robin", label: "Round robin" },
@@ -167,70 +166,6 @@ function AddKeyForm(props: { providerId: string; onAdded: () => void }): JSX.Ele
 				</Field>
 				<Btn variant="primary" onClick={() => void submit()} disabled={busy}>{done ? "Added" : "Add key"}</Btn>
 			</div>
-		</div>
-	);
-}
-
-function OAuthBox(props: { providerId: string; onDone: () => void }): JSX.Element {
-	const [authUrl, setAuthUrl] = useState<string | null>(null);
-	const [redirect, setRedirect] = useState("");
-	const [busy, setBusy] = useState<"start" | "complete" | null>(null);
-	const [error, setError] = useState<string | null>(null);
-	const [done, setDone] = useState(false);
-
-	const start = async () => {
-		setBusy("start");
-		setError(null);
-		try {
-			const res = await oauthStart(props.providerId);
-			setAuthUrl(res.authUrl);
-			window.open(res.authUrl, "_blank", "noopener");
-		} catch (e) {
-			setError(e instanceof Error ? e.message : "failed to start sign-in");
-		} finally {
-			setBusy(null);
-		}
-	};
-
-	const complete = async () => {
-		if (redirect.trim() === "") { setError("Paste the redirect URL first"); return; }
-		setBusy("complete");
-		setError(null);
-		try {
-			await oauthComplete(props.providerId, redirect.trim());
-			setDone(true);
-			setRedirect("");
-			props.onDone();
-		} catch (e) {
-			setError(e instanceof Error ? e.message : "failed to complete sign-in");
-		} finally {
-			setBusy(null);
-		}
-	};
-
-	return (
-		<div class="oauth-box">
-			<div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-				<Icon name="link" size={14} />
-				<strong style={{ fontSize: "13px" }}>OAuth sign-in</strong>
-				<span class="dim" style={{ fontSize: "12px" }}>Sign in with your account, then paste the redirect URL below.</span>
-				<span class="spacer" style={{ flex: 1 }} />
-				<Btn size="sm" onClick={() => void start()} disabled={busy !== null}>{busy === "start" ? "Starting…" : "Sign in"}</Btn>
-			</div>
-			{authUrl !== null && (
-				<div class="mono dim" style={{ fontSize: "11px", wordBreak: "break-all" }}>{authUrl}</div>
-			)}
-			<div style={{ display: "flex", gap: 8 }}>
-				<input
-					class="input mono"
-					style={{ flex: 1 }}
-					placeholder="Paste redirect URL (…?code=…)"
-					value={redirect}
-					onInput={(e) => setRedirect((e.target as HTMLInputElement).value)}
-				/>
-				<Btn size="sm" variant="primary" onClick={() => void complete()} disabled={busy !== null}>{busy === "complete" ? "…" : done ? "Done" : "Complete"}</Btn>
-			</div>
-			{error !== null && <span class="field-error">{error}</span>}
 		</div>
 	);
 }

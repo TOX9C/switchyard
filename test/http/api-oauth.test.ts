@@ -11,6 +11,8 @@ import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { openDb } from "../../src/storage/db.ts";
 import { getAccount, listAccountsByProvider } from "../../src/storage/accounts.ts";
+import { providerId } from "../../src/domain/ids.ts";
+import type { SignInFlow, SignedIn } from "../../src/oauth/flow.ts";
 import type { OAuthFetch } from "../../src/oauth/http.ts";
 import { TEST_SECRET_ENV } from "../pipeline/helpers.ts";
 
@@ -36,6 +38,7 @@ function tempDb(t: TestContext): { db: DatabaseSync; dataDir: string; secrets: S
 async function makeApp(
 	t: TestContext,
 	oauthFetch?: OAuthFetch,
+	flows?: readonly SignInFlow[],
 ): Promise<{ app: FastifyInstance; db: DatabaseSync; secrets: SecretBox }> {
 	const { db, dataDir, secrets } = tempDb(t);
 	const app = await buildApp({
@@ -47,12 +50,14 @@ async function makeApp(
 		dataDir,
 		now: () => NOW,
 		...(oauthFetch === undefined ? {} : { oauthFetch }),
+		...(flows === undefined ? {} : { flows }),
 	});
 	t.after(() => app.close());
 	return { app, db, secrets };
 }
 
-type StartResult = { authUrl: string; state: string; redirectUri: string };
+type RedirectStart = { kind: "redirect"; authUrl: string; pasteBack: boolean };
+type StartResult = { state: string; start: RedirectStart };
 
 async function start(app: FastifyInstance, provider: string): Promise<StartResult> {
 	const res = await app.inject({ method: "POST", url: `/api/oauth/${provider}/start`, payload: {} });
@@ -81,25 +86,28 @@ function stubOAuthFetch(profile: Record<string, unknown>): { fetchImpl: OAuthFet
 	return { fetchImpl, calls };
 }
 
-test("POST /api/oauth/:provider/start returns authUrl, state and redirectUri", async (t) => {
+test("POST /api/oauth/:provider/start returns state and a SignInStart", async (t) => {
 	const { app } = await makeApp(t);
 
 	const claude = await start(app, "claude-code");
-	const claudeUrl = new URL(claude.authUrl);
+	assert.equal(claude.start.kind, "redirect");
+	assert.equal(claude.start.pasteBack, true);
+	const claudeUrl = new URL(claude.start.authUrl);
 	assert.equal(claudeUrl.origin + claudeUrl.pathname, "https://claude.ai/oauth/authorize");
 	assert.equal(claudeUrl.searchParams.get("client_id"), "9d1c250a-e61b-44d9-88ed-5944d1962f5e");
 	assert.equal(claudeUrl.searchParams.get("state"), claude.state);
 	assert.equal(claudeUrl.searchParams.get("redirect_uri"), "http://localhost:54545/callback");
-	assert.equal(claude.redirectUri, "http://localhost:54545/callback");
 	assert.ok(claudeUrl.searchParams.get("code_challenge"));
 
 	const ag = await start(app, "antigravity");
-	const agUrl = new URL(ag.authUrl);
+	assert.equal(ag.start.kind, "redirect");
+	assert.equal(ag.start.pasteBack, false);
+	const agUrl = new URL(ag.start.authUrl);
 	assert.equal(agUrl.origin + agUrl.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
 	assert.equal(agUrl.searchParams.get("state"), ag.state);
-	assert.ok(ag.redirectUri.startsWith("http://localhost"));
-	assert.ok(ag.redirectUri.endsWith("/api/oauth/callback"));
-	assert.equal(agUrl.searchParams.get("redirect_uri"), ag.redirectUri);
+	const redirectUri = agUrl.searchParams.get("redirect_uri") ?? "";
+	assert.ok(redirectUri.startsWith("http://localhost"));
+	assert.ok(redirectUri.endsWith("/api/oauth/callback"));
 
 	const missing = await app.inject({ method: "POST", url: "/api/oauth/nvidia/start", payload: {} });
 	assert.equal(missing.statusCode, 404);
@@ -200,7 +208,7 @@ test("complete rejects unknown, expired, mismatched and malformed input", async 
 test("antigravity: browser callback at /api/oauth/callback completes sign-in", async (t) => {
 	const { fetchImpl } = stubOAuthFetch({ email: "ag@example.com", name: "AG User" });
 	const { app, db, secrets } = await makeApp(t, fetchImpl);
-	const { state, redirectUri } = await start(app, "antigravity");
+	const { state } = await start(app, "antigravity");
 
 	const res = await app.inject({
 		method: "GET",
@@ -216,9 +224,6 @@ test("antigravity: browser callback at /api/oauth/callback completes sign-in", a
 	const opened = secrets.open(accounts[0].secret);
 	assert.ok(opened.includes("access-token-secret"));
 	assert.ok(opened.includes("refresh-token-secret"));
-
-	// redirectUri was the URL the provider sent the browser to.
-	assert.ok(redirectUri.endsWith("/api/oauth/callback"));
 });
 
 test("GET /api/oauth/callback renders an error page for bad input", async (t) => {
@@ -264,4 +269,114 @@ test("re-login with the same OAuth email updates the existing account", async (t
 	const accounts = listAccountsByProvider(db, "claude-code");
 	assert.equal(accounts.length, 1);
 	assert.equal(getAccount(db, accountId)?.label, "same@example.com");
+});
+
+test("methods a flow does not implement return 400", async (t) => {
+	const { app } = await makeApp(t, stubOAuthFetch({}).fetchImpl);
+	// antigravity has no device-code or token-import methods; the 400 fires
+	// before any pending-state lookup.
+	const poll = await app.inject({ method: "POST", url: "/api/oauth/antigravity/poll", payload: { state: "s" } });
+	assert.equal(poll.statusCode, 400);
+	const imp = await app.inject({ method: "POST", url: "/api/oauth/antigravity/import", payload: { text: "{}" } });
+	assert.equal(imp.statusCode, 400);
+});
+
+// ---- Generic routes driven by a fake SignInFlow ----
+
+function fakeSignedIn(code: string): SignedIn {
+	return {
+		credential: {
+			kind: "oauth",
+			accessToken: `at-${code}`,
+			refreshToken: "rt",
+			expiresAt: NOW + 3_600_000,
+			meta: {},
+		},
+		identity: "fake-user",
+		label: "Fake User",
+		email: "fake@example.com",
+	};
+}
+
+function makeFakeFlow(overrides: Partial<SignInFlow> = {}): SignInFlow {
+	let n = 0;
+	return {
+		provider: providerId("fake-oauth"),
+		async start() {
+			n += 1;
+			return {
+				start: { kind: "redirect", authUrl: "https://fake.example/authorize", pasteBack: true },
+				pending: { state: `fake-state-${n}`, verifier: "v" },
+			};
+		},
+		async completeRedirect(_deps, _pending, input) {
+			return fakeSignedIn(input.code);
+		},
+		async pollDevice(_deps, pending) {
+			return pending["verifier"] === "done" ? fakeSignedIn("poll") : "pending";
+		},
+		async importToken(_deps, raw) {
+			return fakeSignedIn(raw.trim());
+		},
+		async refresh(deps, credential) {
+			return { ...credential, accessToken: "refreshed", expiresAt: deps.now() + 3_600_000 };
+		},
+		...overrides,
+	};
+}
+
+test("fake flow: start/complete round-trips through the generic routes", async (t) => {
+	const { app, db, secrets } = await makeApp(t, undefined, [makeFakeFlow()]);
+	const res = await app.inject({ method: "POST", url: "/api/oauth/fake-oauth/start", payload: {} });
+	assert.equal(res.statusCode, 200, res.body);
+	const { state, start: sig } = res.json() as { state: string; start: { kind: string; authUrl: string; pasteBack: boolean } };
+	assert.equal(sig.kind, "redirect");
+	assert.equal(sig.pasteBack, true);
+
+	const done = await app.inject({
+		method: "POST",
+		url: "/api/oauth/fake-oauth/complete",
+		payload: { state, code: "abc" },
+	});
+	assert.equal(done.statusCode, 200, done.body);
+	const body = done.json() as { accountId: string; email: string | null };
+	assert.equal(body.email, "fake@example.com");
+	const accounts = listAccountsByProvider(db, "fake-oauth");
+	assert.equal(accounts.length, 1);
+	assert.ok(secrets.open(accounts[0].secret).includes("at-abc"));
+});
+
+test("fake flow: device poll stays pending then completes", async (t) => {
+	let polls = 0;
+	const flow = makeFakeFlow({
+		async pollDevice() {
+			polls += 1;
+			return polls >= 2 ? fakeSignedIn("device") : "pending";
+		},
+	});
+	const { app } = await makeApp(t, undefined, [flow]);
+	const { state } = (await app.inject({ method: "POST", url: "/api/oauth/fake-oauth/start", payload: {} })).json() as { state: string };
+
+	const first = await app.inject({ method: "POST", url: "/api/oauth/fake-oauth/poll", payload: { state } });
+	assert.equal(first.statusCode, 200);
+	assert.deepEqual(first.json(), { status: "pending" });
+
+	const second = await app.inject({ method: "POST", url: "/api/oauth/fake-oauth/poll", payload: { state } });
+	assert.equal(second.statusCode, 200, second.body);
+	assert.equal((second.json() as { status: string }).status, "done");
+	// A finished device login cannot be polled again.
+	const third = await app.inject({ method: "POST", url: "/api/oauth/fake-oauth/poll", payload: { state } });
+	assert.equal(third.statusCode, 400);
+});
+
+test("fake flow: import accepts raw token text", async (t) => {
+	const { app, db } = await makeApp(t, undefined, [makeFakeFlow()]);
+	const res = await app.inject({
+		method: "POST",
+		url: "/api/oauth/fake-oauth/import",
+		payload: { text: "  imported-token  " },
+	});
+	assert.equal(res.statusCode, 200, res.body);
+	assert.equal((res.json() as { accountId: string }).accountId.length > 0, true);
+	assert.equal(listAccountsByProvider(db, "fake-oauth").length, 1);
 });

@@ -3,10 +3,15 @@ import type {
 	AccountResponse,
 	AccountView,
 	AccountsResponse,
+	CatalogKeysResponse,
+	CatalogResponse,
 	ClearedResponse,
+	CustomProviderResponse,
 	DeletedResponse,
 	ModelClearedResponse,
 	OAuthCompleteResponse,
+	OAuthImportResponse,
+	OAuthPollResponse,
 	OAuthStartResponse,
 	ProviderResponse,
 	ProviderView,
@@ -65,14 +70,48 @@ export function clearModelBench(id: string, model: string): Promise<ModelCleared
 		{});
 }
 
+export function getCatalog(signal?: AbortSignal): Promise<CatalogResponse> {
+	return get<CatalogResponse>("/api/providers/catalog", signal);
+}
+
+export function addCatalogKeys(providerId: string, keys: string[], label?: string): Promise<CatalogKeysResponse> {
+	return post<CatalogKeysResponse>(`/api/providers/catalog/${encodeURIComponent(providerId)}/keys`, {
+		keys,
+		...(label === undefined ? {} : { label }),
+	});
+}
+
+export function addCustomProvider(body: {
+	id: string;
+	name: string;
+	baseUrl: string;
+	protocol: string;
+	keys?: string[];
+	label?: string;
+}): Promise<CustomProviderResponse> {
+	return post<CustomProviderResponse>("/api/providers/custom", body);
+}
+
 export function oauthStart(providerId: string): Promise<OAuthStartResponse> {
 	return post<OAuthStartResponse>(`/api/oauth/${encodeURIComponent(providerId)}/start`, {});
 }
 
 // `code` accepts a bare code, Claude's `code#state` paste, or the full
-// redirect URL — the server extracts the state itself.
-export function oauthComplete(providerId: string, code: string): Promise<OAuthCompleteResponse> {
-	return post<OAuthCompleteResponse>(`/api/oauth/${encodeURIComponent(providerId)}/complete`, { code });
+// redirect URL — the server extracts the state itself; pass `state` too when
+// the paste carries none.
+export function oauthComplete(providerId: string, code: string, state?: string): Promise<OAuthCompleteResponse> {
+	return post<OAuthCompleteResponse>(`/api/oauth/${encodeURIComponent(providerId)}/complete`, {
+		code,
+		...(state === undefined ? {} : { state }),
+	});
+}
+
+export function oauthPoll(providerId: string, state: string): Promise<OAuthPollResponse> {
+	return post<OAuthPollResponse>(`/api/oauth/${encodeURIComponent(providerId)}/poll`, { state });
+}
+
+export function oauthImport(providerId: string, text: string): Promise<OAuthImportResponse> {
+	return post<OAuthImportResponse>(`/api/oauth/${encodeURIComponent(providerId)}/import`, { text });
 }
 
 // ---- AccountView display helpers ----

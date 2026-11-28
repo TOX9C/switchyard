@@ -305,10 +305,48 @@ export type OverviewResponse = {
 	};
 };
 
-export type OAuthStartResponse = { authUrl: string; state: string; redirectUri: string };
+// Mirrors src/oauth/flow.ts SignInStart.
+export type SignInStart =
+	| { kind: "redirect"; authUrl: string; pasteBack: boolean }
+	| { kind: "device"; verificationUri: string; userCode: string; intervalMs: number; expiresAt: number };
+
+export type OAuthStartResponse = { state: string; start: SignInStart };
 export type OAuthCompleteResponse = {
 	provider: string;
 	accountId: string;
 	label: string;
 	email: string | null;
+};
+export type OAuthPollResponse =
+	| { status: "pending" }
+	| { status: "done"; accountId: string; label: string; email: string | null };
+export type OAuthImportResponse = { accountId: string; label: string; email: string | null };
+
+// Mirrors src/providers/catalog.ts CatalogEntry.
+export type CatalogAuthMethod = "oauth" | "device-code" | "token-import" | "api-key";
+
+export type CatalogEntry = {
+	id: string;
+	name: string;
+	logo: string;
+	group: "subscription" | "api-key" | "custom";
+	methods: CatalogAuthMethod[];
+	description: string;
+	baseUrl?: string;
+	protocol?: string;
+	keyUrl?: string;
+};
+
+export type CatalogResponse = { entries: CatalogEntry[] };
+export type CatalogKeysResponse = {
+	provider: string;
+	added: number;
+	skipped: number;
+	accounts: { id: string; label: string }[];
+};
+export type CustomProviderResponse = {
+	provider: { id: string; name: string; baseUrl: string; protocol: string };
+	added: number;
+	skipped: number;
+	accounts: { id: string; label: string }[];
 };
