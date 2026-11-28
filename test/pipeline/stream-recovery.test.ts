@@ -176,7 +176,14 @@ test("reasoning-only replays are capped", async (t) => {
 		sink,
 	);
 	assert.equal(res.kind, "done");
-	assert.equal(executor.calls.length, 3, "first attempt plus two replays");
+	assert.equal(executor.calls.length, 2, "first attempt plus one replay");
 	assert.ok(sink.events.at(-1)!.data.includes('"error"'));
 	assert.equal(lastCall(h.db)?.failure, "stream_truncated");
+});
+
+test("default idle timeout stays above NVIDIA's ~300s silence cut", async () => {
+	// NVIDIA sends a whole tool call in one chunk after minutes of silence
+	// (measured: 207 s then a 14 k-char write). A shorter guard kills it.
+	const { DEFAULT_STREAM_IDLE_TIMEOUT_MS } = await import("../../src/pipeline/deps.ts");
+	assert.ok(DEFAULT_STREAM_IDLE_TIMEOUT_MS > 330_000);
 });
