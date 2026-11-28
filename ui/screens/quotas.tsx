@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getPoolSeries, getQuota, refreshQuota, type PoolSharePoint, type PoolSeries } from "../api/quota.ts";
-import type { PoolProjection, QuotaAccountView, QuotaSnapshot } from "../api/types.ts";
-import { Btn, Card, CardHeader, Empty, Icon, ProviderLogo } from "../components.tsx";
-import { providerColor } from "../components.tsx";
-import { formatClock, formatCount, formatDateTime, formatPercent, formatRelative, formatTimeLeft, UNKNOWN } from "../format.ts";
+import type { PoolAccountProjection, PoolProjection, QuotaSnapshot } from "../api/types.ts";
+import { Btn, Card, Empty, Icon, ProviderLogo, Seg, StatusDot, type StatusTone } from "../components.tsx";
+import { formatRelative, UNKNOWN } from "../format.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const SERIES_HOURS = 24 * 14;
+const CHART_H = 140;
+const LOW_REMAINING = 20;
+const OPEN_KEY = "switchyard.quotas.open";
 
 type ChartGeom = {
 	recorded: string;
-	area: string;
 	projection: string | null;
 	nowX: number;
 	emptyX: number | null;
@@ -28,7 +29,7 @@ export function buildChartGeometry(
 	pool: PoolProjection,
 	now: number,
 	width = 640,
-	height = 180,
+	height = CHART_H,
 ): ChartGeom | null {
 	if (points.length === 0) return null;
 	const padL = 8;
@@ -51,20 +52,15 @@ export function buildChartGeometry(
 	const y = (share: number) => padT + (1 - Math.min(1, Math.max(0, share))) * plotH;
 
 	// Recorded step path.
-	let recorded = "";
-	let prevAt = points[0]!.at;
+	let recorded = `M ${x(points[0]!.at)} ${y(points[0]!.share)}`;
 	let prevShare = points[0]!.share;
-	recorded = `M ${x(prevAt)} ${y(prevShare)}`;
 	for (const p of points.slice(1)) {
 		recorded += ` L ${x(p.at)} ${y(prevShare)} L ${x(p.at)} ${y(p.share)}`;
-		prevAt = p.at;
 		prevShare = p.share;
 	}
 	recorded += ` L ${x(Math.min(now, horizon))} ${y(prevShare)}`;
 	const lastShare = prevShare;
 	const lastAt = Math.min(now, horizon);
-
-	const area = `${recorded} L ${x(lastAt)} ${y(0)} L ${x(points[0]!.at)} ${y(0)} Z`;
 
 	// Projection: share declines at burnPerHour (%/h summed) / accountCount.
 	let projection: string | null = null;
@@ -80,13 +76,12 @@ export function buildChartGeometry(
 		const hours = Math.max(0, (projEnd - now) / HOUR);
 		const endShare = Math.max(0, startShare - burnSharePerHour * hours);
 		projection = `M ${x(now)} ${y(startShare)} L ${x(projEnd)} ${y(endShare)}`;
-	} else if (pool.burnPerHour === null || burnSharePerHour === 0) {
+	} else {
 		projection = `M ${x(now)} ${y(startShare)} L ${x(projEnd)} ${y(startShare)}`;
 	}
 
 	return {
 		recorded,
-		area,
 		projection,
 		nowX: x(now),
 		emptyX: pool.emptyAt !== null && pool.emptyAt <= horizon ? x(pool.emptyAt) : null,
@@ -110,143 +105,165 @@ function PoolChart(props: { pool: PoolProjection }): JSX.Element {
 		return () => ac.abort();
 	}, [pool.providerId, pool.pool]);
 
-	const color = providerColor(pool.providerId);
 	const geom = useMemo(
-		() => (series === null ? null : buildChartGeometry(series.points, pool, Date.now())),
+		() => (series === null ? null : buildChartGeometry(series.points, pool, Date.now(), 640, CHART_H)),
 		[series, pool],
 	);
+	const plotH = CHART_H - 10 - 18;
+	const gridY = (share: number) => 10 + (1 - share) * plotH;
 
-	if (failed) return <div class="dim" style={{ fontSize: "12px" }}>Series unavailable.</div>;
-	if (geom === null) return <div class="dim" style={{ fontSize: "12px", height: 180 }}>Loading recorded samples…</div>;
+	if (failed) return <div class="dim qchart-note">Series unavailable.</div>;
+	if (geom === null) return <div class="dim qchart-note">Loading recorded samples…</div>;
 	if (series !== null && series.points.length === 0) {
-		return <div class="dim" style={{ fontSize: "12px", height: 180 }}>No recorded samples in the last {SERIES_HOURS / 24} days.</div>;
+		return <div class="dim qchart-note">No recorded samples in the last {SERIES_HOURS / 24} days.</div>;
 	}
 
 	return (
-		<svg class="pool-chart" viewBox="0 0 640 180" preserveAspectRatio="none" role="img" aria-label={`Quota share for ${pool.pool}`}>
+		<svg class="pool-chart" viewBox={`0 0 640 ${CHART_H}`} preserveAspectRatio="none" role="img" aria-label={`Quota share for ${pool.pool}`}>
 			{[0.25, 0.5, 0.75].map((f) => (
-				<line key={f} x1={8} x2={632} y1={10 + f * 150} y2={10 + f * 150} stroke="#262625" stroke-dasharray="3 5" />
+				<line key={f} class="qgrid" x1={8} x2={632} y1={gridY(f)} y2={gridY(f)} />
 			))}
-			<path d={geom.area} fill={color} fill-opacity="0.1" />
-			<path d={geom.recorded} fill="none" stroke={color} stroke-width="1.8" stroke-linejoin="round" />
-			{geom.projection !== null && (
-				<path d={geom.projection} fill="none" stroke={color} stroke-width="1.4" stroke-dasharray="5 4" opacity="0.75" />
-			)}
-			<line x1={geom.nowX} x2={geom.nowX} y1={10} y2={160} stroke="#6b6b66" stroke-dasharray="2 3" />
-			{geom.resetX !== null && (
-				<line x1={geom.resetX} x2={geom.resetX} y1={10} y2={160} stroke="#f0b44c" stroke-opacity="0.5" stroke-dasharray="4 4" />
-			)}
-			{geom.emptyX !== null && (
-				<line x1={geom.emptyX} x2={geom.emptyX} y1={10} y2={160} stroke="#ef6a5a" stroke-opacity="0.55" stroke-dasharray="4 4" />
-			)}
+			{geom.projection !== null && <path class="qproj" d={geom.projection} />}
+			<path class="qrec" d={geom.recorded} />
+			<line class="qnow" x1={geom.nowX} x2={geom.nowX} y1={10} y2={10 + plotH} />
+			{geom.resetX !== null && <line class="qreset" x1={geom.resetX} x2={geom.resetX} y1={10} y2={10 + plotH} />}
+			{geom.emptyX !== null && <line class="qempty" x1={geom.emptyX} x2={geom.emptyX} y1={10} y2={10 + plotH} />}
 		</svg>
 	);
 }
 
-function firstEmptyAt(pool: PoolProjection, now: number): number | null {
-	let best: number | null = null;
-	for (const a of pool.accounts) {
-		if (a.usedFraction === null || a.burnPerHour === null || a.burnPerHour <= 0) continue;
-		const hours = ((1 - Math.min(1, Math.max(0, a.usedFraction))) * 100) / a.burnPerHour;
-		const at = now + hours * HOUR;
-		if (best === null || at < best) best = at;
-	}
-	return best;
+function remainingPct(account: PoolAccountProjection): number | null {
+	if (account.usedFraction === null) return null;
+	const used = Math.min(1, Math.max(0, account.usedFraction));
+	return Math.round((1 - used) * 100);
 }
 
-function Stat(props: { k: string; v: JSX.Element | string; sub?: string }): JSX.Element {
+function levelClass(pct: number | null): string {
+	if (pct === null) return "";
+	if (pct <= 0) return "out";
+	if (pct < LOW_REMAINING) return "low";
+	return "";
+}
+
+function dotTone(pct: number | null): StatusTone {
+	if (pct === null) return "dim";
+	if (pct <= 0) return "bad";
+	if (pct < LOW_REMAINING) return "warn";
+	return "ok";
+}
+
+function poolKey(pool: PoolProjection): string {
+	return `${pool.providerId}:${pool.pool}`;
+}
+
+function hasLowAccount(pool: PoolProjection): boolean {
+	return pool.accounts.some((a) => {
+		const pct = remainingPct(a);
+		return pct !== null && pct < LOW_REMAINING;
+	});
+}
+
+function loadOpenMap(): Record<string, boolean> {
+	try {
+		const raw = localStorage.getItem(OPEN_KEY);
+		if (raw === null) return {};
+		const parsed: unknown = JSON.parse(raw);
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+		const out: Record<string, boolean> = {};
+		for (const [k, v] of Object.entries(parsed)) {
+			if (typeof v === "boolean") out[k] = v;
+		}
+		return out;
+	} catch {
+		return {};
+	}
+}
+
+function saveOpenMap(map: Record<string, boolean>): void {
+	try {
+		localStorage.setItem(OPEN_KEY, JSON.stringify(map));
+	} catch {
+		// Storage unavailable (private mode); open state just won't persist.
+	}
+}
+
+function AccountRows(props: { pool: PoolProjection; labels: Map<string, string>; now: number }): JSX.Element {
+	const { pool, labels, now } = props;
 	return (
-		<div class="pool-stat">
-			<div class="k">{props.k}</div>
-			<div class="v">{props.v}</div>
-			{props.sub !== undefined && <div class="v" style={{ fontSize: "10.5px", fontWeight: 400, color: "var(--faint)", marginTop: -2 }}>{props.sub}</div>}
+		<div class="qaccts">
+			<div class="arow ahead">
+				<span />
+				<span>Account</span>
+				<span>Remaining</span>
+				<span class="qnum">Left</span>
+				<span class="qnum">Burn</span>
+				<span class="qnum">Resets</span>
+			</div>
+			{pool.accounts.map((a) => {
+				const pct = remainingPct(a);
+				const lvl = levelClass(pct);
+				return (
+					<div class="arow" key={a.accountId}>
+						<StatusDot tone={dotTone(pct)} />
+						<span class="mono qacct" title={a.accountId}>{labels.get(a.accountId) ?? a.accountId}</span>
+						<span class={`bar ${lvl}`}>
+							<b style={{ width: `${pct ?? 0}%` }} />
+						</span>
+						<span class="qnum">{pct === null ? UNKNOWN : `${pct}%`}</span>
+						<span class="qnum dim">{a.burnPerHour === null ? UNKNOWN : `${a.burnPerHour.toFixed(1)}%/h`}</span>
+						<span class="qnum dim">{a.resetAt === null ? UNKNOWN : formatRelative(a.resetAt, now)}</span>
+					</div>
+				);
+			})}
 		</div>
 	);
 }
 
-function PoolCard(props: { pool: PoolProjection; now: number }): JSX.Element {
-	const { pool, now } = props;
-	const [showAccounts, setShowAccounts] = useState(false);
-	const share = pool.remainingFraction / Math.max(1, pool.accountCount);
-	const firstEmpty = firstEmptyAt(pool, now);
-	const color = providerColor(pool.providerId);
+function PoolRow(props: {
+	pool: PoolProjection;
+	labels: Map<string, string>;
+	now: number;
+	open: boolean;
+	onToggle: () => void;
+}): JSX.Element {
+	const { pool, labels, now, open, onToggle } = props;
+	const sumPct = Math.round(pool.remainingFraction * 100);
+	const maxPct = pool.accountCount * 100;
 
 	return (
-		<Card class="pool-card">
-			<div class="pool-top">
+		<div class={`pool${open ? " open" : ""}`}>
+			<div
+				class="prow"
+				role="button"
+				tabindex={0}
+				onClick={onToggle}
+				onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(); } }}
+			>
+				<Icon name="chevronRight" size={13} class="chev" />
 				<ProviderLogo id={pool.providerId} />
-				<span class="pool-name mono">{pool.pool}</span>
-				<span class="chip">{pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</span>
-				<span class="spacer" />
-				<button type="button" class="btn btn-ghost btn-sm" onClick={() => setShowAccounts((v) => !v)}>
-					Accounts {showAccounts ? "▾" : "▸"}
-				</button>
+				<div class="pmeta-col">
+					<div class="pname">{pool.providerId}</div>
+					<div class="psub">{pool.pool} · {pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</div>
+				</div>
+				<div class="stack">
+					{pool.accounts.map((a) => {
+						const pct = remainingPct(a);
+						return <i key={a.accountId} class={levelClass(pct)}><b style={{ width: `${pct ?? 0}%` }} /></i>;
+					})}
+				</div>
+				<div class="qfig">
+					<span class="big">{sumPct}%</span> <span class="of">/ {maxPct}%</span>
+					<span class="r">
+						{pool.nextResetAt === null ? "no reset recorded" : `next reset ${formatRelative(pool.nextResetAt, now)}`}
+					</span>
+				</div>
 			</div>
-			<div>
-				<div class="pool-figure">{formatPercent(share)}</div>
-				<div class="pool-figure-sub">left across {pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</div>
-			</div>
-			<div class="pool-stats">
-				<Stat k="Pool empty" v={pool.emptyAt === null ? UNKNOWN : formatRelative(pool.emptyAt, now)} sub={pool.emptyAt === null ? undefined : formatDateTime(pool.emptyAt)} />
-				<Stat k="First empty" v={firstEmpty === null ? UNKNOWN : formatRelative(firstEmpty, now)} sub={firstEmpty === null ? undefined : formatDateTime(firstEmpty)} />
-				<Stat k="Next reset" v={pool.nextResetAt === null ? "none recorded" : formatRelative(pool.nextResetAt, now)} sub={pool.nextResetAt === null ? undefined : formatDateTime(pool.nextResetAt)} />
-				<Stat k="Burn" v={pool.burnPerHour === null ? UNKNOWN : `${pool.burnPerHour.toFixed(1)}%/h`} sub="pool-wide" />
-			</div>
-			<PoolChart pool={pool} />
-			{showAccounts && (
-				<div class="pool-accts">
-					{pool.accounts.map((a) => (
-						<div class="acct-row" key={a.accountId}>
-							<span class="mono truncate" title={a.accountId}>{a.accountId}</span>
-							<span class="bar" style={{ flex: "0 1 120px" }}>
-								<i style={{ width: `${a.usedFraction === null ? 0 : Math.round(Math.min(1, a.usedFraction) * 100)}%`, background: color }} />
-							</span>
-							<span>{a.usedFraction === null ? UNKNOWN : formatPercent(a.usedFraction)} used</span>
-							<span class="dim">{a.burnPerHour === null ? "" : `${a.burnPerHour.toFixed(1)}%/h`}</span>
-							<span class="dim">{a.resetAt === null ? "" : `resets ${formatTimeLeft(a.resetAt, now)}`}</span>
-						</div>
-					))}
+			{open && (
+				<div class="qbody">
+					<AccountRows pool={pool} labels={labels} now={now} />
+					<PoolChart pool={pool} />
 				</div>
 			)}
-		</Card>
-	);
-}
-
-function ReadingsTable(props: { accounts: QuotaAccountView[]; now: number }): JSX.Element {
-	const rows = props.accounts.flatMap((a) =>
-		a.windows.map((w) => ({ account: a, window: w })),
-	);
-	if (rows.length === 0) return <Empty icon="inbox" title="No quota readings yet" sub="The sampler records windows every 30 minutes for providers that expose them." />;
-	return (
-		<div class="tbl-wrap" style={{ maxHeight: 340, overflow: "auto" }}>
-			<table class="tbl">
-				<thead>
-					<tr>
-						<th>Account</th>
-						<th>Pool</th>
-						<th>Model</th>
-						<th class="num">Used</th>
-						<th class="num">Remaining</th>
-						<th class="num">Limit</th>
-						<th>Reset</th>
-						<th>Sampled</th>
-					</tr>
-				</thead>
-				<tbody>
-					{rows.map(({ account, window: w }) => (
-						<tr key={`${account.accountId}-${w.pool}-${w.model ?? ""}-${w.at}`}>
-							<td><span class="state-cell"><ProviderLogo id={account.providerId} size={18} />{account.label ?? account.accountId}</span></td>
-							<td class="mono">{w.pool}</td>
-							<td class="mono">{w.model ?? "—"}</td>
-							<td class="num">{w.usedFraction === null ? UNKNOWN : formatPercent(w.usedFraction)}</td>
-							<td class="num">{w.remaining === null ? UNKNOWN : formatCount(w.remaining)}</td>
-							<td class="num">{w.limit === null ? UNKNOWN : formatCount(w.limit)}</td>
-							<td>{w.resetAt === null ? UNKNOWN : formatRelative(w.resetAt, props.now)}</td>
-							<td class="dim">{formatClock(w.at)}</td>
-						</tr>
-					))}
-				</tbody>
-			</table>
 		</div>
 	);
 }
@@ -257,6 +274,7 @@ export function QuotasScreen(): JSX.Element {
 	const [refreshing, setRefreshing] = useState(false);
 	const [refreshNote, setRefreshNote] = useState<string | null>(null);
 	const [providerFilter, setProviderFilter] = useState<string>("");
+	const [openMap, setOpenMap] = useState<Record<string, boolean>>(loadOpenMap);
 
 	useEffect(() => {
 		const ac = new AbortController();
@@ -273,8 +291,12 @@ export function QuotasScreen(): JSX.Element {
 		return [...set].sort();
 	}, [snapshot]);
 
+	const labels = useMemo(
+		() => new Map((snapshot?.accounts ?? []).map((a) => [a.accountId, a.label ?? a.accountId])),
+		[snapshot],
+	);
+
 	const pools = (snapshot?.pools ?? []).filter((p) => providerFilter === "" || p.providerId === providerFilter);
-	const accounts = (snapshot?.accounts ?? []).filter((a) => providerFilter === "" || a.providerId === providerFilter);
 	const now = snapshot?.now ?? Date.now();
 
 	const onRefresh = async () => {
@@ -295,48 +317,48 @@ export function QuotasScreen(): JSX.Element {
 		}
 	};
 
+	const togglePool = (pool: PoolProjection, currentlyOpen: boolean) => {
+		const key = poolKey(pool);
+		const next = { ...openMap, [key]: !currentlyOpen };
+		setOpenMap(next);
+		saveOpenMap(next);
+	};
+
 	return (
 		<div class="page">
 			<header class="page-head">
 				<div>
 					<h1 class="page-title">Quotas</h1>
-					<p class="page-sub">Recorded quota windows and projected exhaustion per pool</p>
+					<p class="page-sub">Remaining quota per pool, totalled across accounts</p>
 				</div>
-				<Btn variant="primary" onClick={() => void onRefresh()} disabled={refreshing}>
-					<Icon name="refresh" size={13} /> {refreshing ? "Sampling…" : "Refresh now"}
-				</Btn>
+				<div class="qhead-actions">
+					{providers.length > 1 && (
+						<Seg
+							value={providerFilter}
+							onChange={setProviderFilter}
+							options={[{ value: "", label: "All" }, ...providers.map((p) => ({ value: p, label: p }))]}
+						/>
+					)}
+					<Btn variant="primary" onClick={() => void onRefresh()} disabled={refreshing}>
+						<Icon name="refresh" size={13} /> {refreshing ? "Sampling…" : "Refresh"}
+					</Btn>
+				</div>
 			</header>
 
 			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
 			{refreshNote !== null && <div class="note"><Icon name="check" size={14} /> {refreshNote}</div>}
 
-			{providers.length > 1 && (
-				<div class="logs-chips">
-					<button type="button" class={providerFilter === "" ? "chip chip-live chip-btn on" : "chip chip-live chip-btn"} onClick={() => setProviderFilter("")}>
-						All providers
-					</button>
-					{providers.map((p) => (
-						<button key={p} type="button" class={providerFilter === p ? "chip chip-live chip-btn on" : "chip chip-live chip-btn"} onClick={() => setProviderFilter(p)}>
-							<ProviderLogo id={p} size={14} /> {p}
-						</button>
-					))}
-				</div>
-			)}
-
 			{snapshot === null && error === null && <Empty title="Loading…" />}
 			{snapshot !== null && pools.length === 0 && (
-				<Card><Empty icon="quota" title="No quota pools" sub="Pools appear once the sampler records quota windows for a provider." /></Card>
+				<Card class="qempty-card"><Empty icon="quota" title="No quota pools" sub="Pools appear once the sampler records quota windows for a provider." /></Card>
 			)}
-			<div class="pool-grid">
-				{pools.map((p) => <PoolCard key={`${p.providerId}:${p.pool}`} pool={p} now={now} />)}
+			<div class="qpools">
+				{pools.map((p) => {
+					const key = poolKey(p);
+					const open = openMap[key] ?? hasLowAccount(p);
+					return <PoolRow key={key} pool={p} labels={labels} now={now} open={open} onToggle={() => togglePool(p, open)} />;
+				})}
 			</div>
-
-			{accounts.length > 0 && (
-				<Card>
-					<CardHeader title="Latest readings" sub="Most recent quota window per account, pool and model" />
-					<ReadingsTable accounts={accounts} now={now} />
-				</Card>
-			)}
 		</div>
 	);
 }
