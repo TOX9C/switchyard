@@ -8,6 +8,7 @@ import { listProviderConfigs, type ProviderConfig } from "./providers/config.ts"
 import { createExecutors } from "./providers/registry.ts";
 import { createAntigravityExecutor } from "./providers/antigravity.ts";
 import { createClaudeCodeExecutor } from "./providers/claude-code.ts";
+import { createCopilotExecutor } from "./providers/copilot.ts";
 import type { Protocol } from "./protocols/types.ts";
 import { createCallRecorder } from "./logs/recorder.ts";
 import { createBindingCache } from "./routing/bindings.ts";
@@ -52,6 +53,7 @@ export async function main(): Promise<void> {
 	const executors = createExecutors(effectiveProviderConfigs(db), [
 		createAntigravityExecutor(),
 		createClaudeCodeExecutor(),
+		createCopilotExecutor(),
 	]);
 	const recorder = createCallRecorder({ db, dataDir: config.dataDir });
 	const bindings = createBindingCache({ ttlMs: () => sessionTtlMs(db) });
