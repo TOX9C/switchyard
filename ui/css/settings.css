@@ -1,62 +1,507 @@
-/* ---------- settings ---------- */
+/* ---------- settings: System Settings style grouped rows ---------- */
 
-.settings-list {
+.settings {
 	display: flex;
 	flex-direction: column;
+	gap: 22px;
+	width: 100%;
 }
 
-.setting-row {
-	display: grid;
-	grid-template-columns: minmax(200px, 280px) 1fr auto;
-	gap: 16px;
-	align-items: start;
-	padding: 14px 0;
-	border-bottom: 1px solid var(--line-2);
+.sgroup {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
 }
 
-.setting-row:last-child {
-	border-bottom: 0;
+.sgroup-head {
+	display: flex;
+	align-items: flex-end;
+	justify-content: space-between;
+	gap: 12px;
+	min-height: 26px;
+	padding: 0 4px 0 14px;
 }
 
-.setting-key {
-	font-family: "Geist Mono", ui-monospace, monospace;
-	font-size: 12.5px;
+.sgroup-title {
+	margin: 0;
+	font: var(--text-title);
+	font-size: 0.8125rem;
+	letter-spacing: var(--track-title);
 	color: var(--fg);
-	word-break: break-all;
 }
 
-.setting-desc {
+.sgroup-foot {
+	margin: 0;
+	padding: 0 14px;
+	font-size: 12px;
+	line-height: 1.4;
+	color: var(--muted);
+}
+
+.card.sgroup-box {
+	padding: 0;
+	overflow: hidden;
+	border-radius: 12px;
+}
+
+.srow {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 20px;
+	min-height: 46px;
+	padding: 9px 14px;
+}
+
+/* Hairline inset from the leading edge, like a grouped list. */
+.srow + .srow::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	left: 14px;
+	right: 0;
+	border-top: 0.5px solid var(--sep);
+}
+
+.srow-text {
+	min-width: 0;
+	flex: 1;
+}
+
+.srow-label {
+	display: block;
+	font: var(--text-body);
+	letter-spacing: var(--track-body);
+	color: var(--fg);
+}
+
+/* A small accent mark beside a label whose value is unsaved. */
+.srow.changed .srow-label::after {
+	content: "";
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	margin-left: 7px;
+	border-radius: 50%;
+	background: var(--accent);
+	vertical-align: 1px;
+}
+
+.srow-help,
+.srow-error {
+	margin: 2px 0 0;
+	font-size: 11.5px;
+	line-height: 1.35;
+	color: var(--muted);
+	max-width: 46ch;
+}
+
+.srow-error {
+	color: var(--red-text);
+}
+
+.srow-control {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	flex-shrink: 0;
+}
+
+.srow-value {
+	font-size: 13px;
+	color: var(--muted);
+}
+
+.srow-value.mono {
+	font-family: var(--mono);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+.srow-provider {
+	display: inline-flex;
+	align-items: center;
+	gap: 9px;
+}
+
+/* ---------- integer field with unit and echo ---------- */
+
+.int-field {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.int-box {
+	display: inline-flex;
+	align-items: center;
+	height: 28px;
+	width: 158px;
+	padding: 0 10px;
+	border-radius: var(--r-control);
+	background: var(--fill-2);
+	box-shadow: inset 0 0 0 0.5px var(--sep);
+	transition: box-shadow var(--spring-snappy-dur) var(--spring-snappy);
+}
+
+.int-box:focus-within {
+	box-shadow: inset 0 0 0 1px var(--accent), var(--focus-ring);
+}
+
+.int-box.invalid {
+	box-shadow: inset 0 0 0 1px var(--red);
+}
+
+.int-box.invalid:focus-within {
+	box-shadow: inset 0 0 0 1px var(--red), 0 0 0 3px color-mix(in srgb, var(--red) 30%, transparent);
+}
+
+.int-input {
+	flex: 1;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--fg);
+	font: var(--text-body);
+	font-variant-numeric: tabular-nums;
+	text-align: right;
+	outline: none;
+}
+
+.int-unit {
+	margin-left: 6px;
 	font-size: 12px;
 	color: var(--faint);
-	margin-top: 3px;
 }
 
-.setting-control {
-	display: flex;
-	flex-direction: column;
-	gap: 5px;
-	max-width: 340px;
-}
-
-.settings-strategies {
-	border-top: 1px solid var(--line);
-	margin-top: 4px;
-	padding-top: 10px;
-}
-
-.strategy-row .state-cell {
-	gap: 8px;
-}
-
-.strategy-row .setting-control {
-	max-width: 220px;
-}
-
-.pricing-input {
-	width: 76px;
-	padding: 4px 8px;
-	font-family: "Geist Mono", ui-monospace, monospace;
+.int-echo {
 	font-size: 12px;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+/* ---------- banner ---------- */
+
+.sbanner {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px 10px 14px;
+	border-radius: 12px;
+	background: color-mix(in srgb, var(--red) 10%, var(--surface));
+	box-shadow: var(--edge);
+	color: var(--red-text);
+	font-size: 12.5px;
+}
+
+.card .sbanner {
+	margin: 10px;
+}
+
+.sbanner-text {
+	flex: 1;
+	min-width: 0;
+	color: var(--fg-2);
+}
+
+/* ---------- save bar ---------- */
+
+.savebar {
+	position: sticky;
+	z-index: 20;
+	bottom: calc(20px + env(safe-area-inset-bottom));
+	align-self: center;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	padding: 6px 6px 6px 16px;
+	border-radius: var(--r-pill);
+	background: var(--glass-thick);
+	backdrop-filter: var(--glass-blur-thick);
+	-webkit-backdrop-filter: var(--glass-blur-thick);
+	box-shadow: var(--edge), var(--shadow-lg);
+}
+
+.savebar.in {
+	animation: savebar-in var(--spring-sheet-dur) var(--spring-sheet);
+}
+
+.savebar.out {
+	animation: savebar-out 220ms ease-in forwards;
+}
+
+.savebar-status {
+	margin-right: 8px;
+	font-size: 12.5px;
+	font-weight: 500;
+	color: var(--fg-2);
+	font-variant-numeric: tabular-nums;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.savebar-status.bad {
+	color: var(--red-text);
+}
+
+@keyframes savebar-in {
+	from {
+		opacity: 0;
+		transform: translateY(28px) scale(0.96);
+		filter: blur(4px);
+	}
+}
+
+@keyframes savebar-out {
+	to {
+		opacity: 0;
+		transform: translateY(20px) scale(0.97);
+	}
+}
+
+/* ---------- pricing ---------- */
+
+.pricing-bar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 12px 14px;
+	border-bottom: 0.5px solid var(--sep);
+}
+
+.pricing-meta {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	font-size: 12px;
+	line-height: 1.4;
+	color: var(--muted);
+}
+
+.pricing-bar .search {
+	width: 200px;
+	background: var(--fill-2);
+	box-shadow: inset 0 0 0 0.5px var(--sep);
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+}
+
+.pricing-loading {
+	padding: 14px;
+}
+
+.ptable-wrap {
+	overflow-x: auto;
+}
+
+.ptable th,
+.ptable td {
+	padding-left: 8px;
+	padding-right: 8px;
+}
+
+.ptable th:first-child,
+.ptable td:first-child {
+	padding-left: 14px;
+}
+
+.ptable th:last-child,
+.ptable td:last-child {
+	padding-right: 14px;
+}
+
+.ptable td.num {
+	font-variant-numeric: tabular-nums;
+	color: var(--fg);
+}
+
+.ptable td.num.dim {
+	color: var(--faint);
+}
+
+.pmodel {
+	display: inline-block;
+	max-width: 220px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	vertical-align: middle;
+	font-size: 12px;
+	color: var(--fg);
+}
+
+.price-row:hover {
+	background: var(--fill-2);
+}
+
+.price-row.editing {
+	background: var(--accent-soft);
+}
+
+/* Edit replaces the date on hover or focus so the row stays one line. */
+.ptable td:last-child {
+	position: relative;
+}
+
+.price-edit {
+	position: absolute;
+	inset: 0 10px 0 auto;
+	display: flex;
+	align-items: center;
+	opacity: 0;
+	transition: opacity var(--spring-snappy-dur) var(--spring-snappy);
+}
+
+.price-row:hover .price-edit,
+.price-edit:focus-within {
+	opacity: 1;
+}
+
+.price-row:hover td:last-child > .dim,
+.price-row:focus-within td:last-child > .dim {
+	visibility: hidden;
+}
+
+.price-actions {
+	display: inline-flex;
+	justify-content: flex-end;
+	gap: 4px;
+	width: 100%;
+}
+
+.pcell-input {
+	width: 76px;
+	height: 26px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: 7px;
+	background: var(--surface-solid);
+	box-shadow: inset 0 0 0 0.5px var(--sep);
+	color: var(--fg);
+	font: var(--text-body);
+	font-variant-numeric: tabular-nums;
+	outline: none;
+	transition: box-shadow var(--spring-snappy-dur) var(--spring-snappy);
+}
+
+.pcell-input.num {
 	text-align: right;
 }
 
+.pcell-input.model {
+	width: 190px;
+	font-family: var(--mono);
+	font-size: 12px;
+}
+
+.pcell-input:focus {
+	box-shadow: inset 0 0 0 1px var(--accent), var(--focus-ring);
+}
+
+.pcell-input.invalid {
+	box-shadow: inset 0 0 0 1px var(--red);
+}
+
+.pcell-input::placeholder {
+	color: var(--faint);
+}
+
+.pricing-hint {
+	margin: 0;
+	padding: 9px 14px 11px;
+	border-top: 0.5px solid var(--sep);
+	font-size: 11.5px;
+	color: var(--muted);
+}
+
+.pricing-hint.bad {
+	color: var(--red-text);
+}
+
+.sgroup-box > .empty {
+	padding: 26px 16px;
+}
+
+/* ---------- narrow ---------- */
+
+@media (max-width: 899px) {
+	.settings {
+		gap: 18px;
+	}
+
+	.srow {
+		min-height: 48px;
+	}
+
+	.srow-help,
+	.srow-error {
+		max-width: none;
+	}
+
+	.savebar {
+		bottom: calc(88px + env(safe-area-inset-bottom));
+	}
+
+	.pricing-bar {
+		flex-wrap: wrap;
+	}
+
+	.pricing-meta {
+		flex-basis: 100%;
+	}
+
+	.pricing-bar .search {
+		flex: 1;
+		width: auto;
+	}
+
+	/* Touch has no hover: Edit sits after the date, always visible. */
+	.price-edit {
+		position: static;
+		display: inline-flex;
+		margin-left: 6px;
+		opacity: 1;
+	}
+
+	.price-row:hover td:last-child > .dim,
+	.price-row:focus-within td:last-child > .dim {
+		visibility: visible;
+	}
+}
+
+@media (max-width: 520px) {
+	/* A row with help text stacks: text on top, control below on the right. */
+	.srow:has(.srow-help, .srow-error) {
+		flex-wrap: wrap;
+		gap: 8px;
+		padding-block: 11px;
+	}
+
+	.srow:has(.srow-help, .srow-error) .srow-text {
+		flex-basis: 100%;
+	}
+
+	.srow:has(.srow-help, .srow-error) .srow-control {
+		margin-left: auto;
+	}
+}
+
+@media (pointer: coarse) {
+	.int-box,
+	.pcell-input {
+		height: 36px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.savebar.in {
+		animation: overlay-fade 200ms ease;
+	}
+
+	.savebar.out {
+		animation: overlay-fade-out 160ms ease forwards;
+	}
+}

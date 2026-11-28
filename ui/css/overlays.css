@@ -1,0 +1,203 @@
+/* ---------- sheet, popover, toast ---------- */
+
+.sheet-layer {
+	position: fixed;
+	inset: 0;
+	z-index: 50;
+	pointer-events: none;
+}
+
+.sheet-scrim {
+	position: absolute;
+	inset: 0;
+	background: var(--scrim);
+	pointer-events: auto;
+}
+
+/* Position comes from the spring in sheet.tsx (inline transform). */
+.sheet {
+	position: absolute;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	background: var(--glass-thick);
+	backdrop-filter: var(--glass-blur-thick);
+	-webkit-backdrop-filter: var(--glass-blur-thick);
+	box-shadow: var(--edge), var(--shadow-lg);
+	pointer-events: auto;
+	outline: none;
+	touch-action: none;
+}
+
+.sheet-layer.side .sheet {
+	top: var(--gutter);
+	right: var(--gutter);
+	bottom: var(--gutter);
+	width: min(760px, calc(100vw - 2 * var(--gutter)));
+	border-radius: var(--r-window);
+}
+
+.sheet-layer.bottom .sheet {
+	left: 0;
+	right: 0;
+	bottom: 0;
+	max-height: calc(100vh - 44px);
+	border-radius: 22px 22px 0 0;
+	padding-bottom: env(safe-area-inset-bottom);
+}
+
+.sheet-grabber {
+	flex: 0 0 auto;
+	align-self: center;
+	width: 36px;
+	height: 5px;
+	margin: 7px 0 3px;
+	border-radius: var(--r-pill);
+	background: var(--fill);
+	cursor: grab;
+}
+
+.sheet [data-sheet-drag] {
+	cursor: grab;
+}
+
+/* Scrollable content inside a sheet scrolls itself; the sheet stays put. */
+.sheet > * {
+	touch-action: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.sheet-layer {
+		animation: overlay-fade 200ms ease;
+	}
+}
+
+/* Popover: glass that materializes, scaling from its trigger. */
+.popover {
+	position: fixed;
+	z-index: 60;
+	min-width: 180px;
+	max-width: min(360px, calc(100vw - 20px));
+	padding: 6px;
+	border-radius: 12px;
+	background: var(--glass-thick);
+	backdrop-filter: var(--glass-blur-thick);
+	-webkit-backdrop-filter: var(--glass-blur-thick);
+	box-shadow: var(--edge), var(--shadow-lg);
+}
+
+.popover.in {
+	animation: materialize var(--spring-default-dur) var(--spring-default);
+}
+
+.popover.out {
+	animation: materialize-out 160ms ease-in forwards;
+}
+
+@keyframes materialize {
+	from {
+		opacity: 0;
+		transform: scale(0.94);
+		filter: blur(6px);
+	}
+}
+
+@keyframes materialize-out {
+	to {
+		opacity: 0;
+		transform: scale(0.96);
+		filter: blur(4px);
+	}
+}
+
+/* Toast: one glass capsule at the bottom centre. */
+.toast-host {
+	position: fixed;
+	z-index: 70;
+	left: 50%;
+	bottom: calc(24px + env(safe-area-inset-bottom));
+	transform: translateX(-50%);
+	display: grid;
+	justify-items: center;
+	pointer-events: none;
+}
+
+.toast {
+	grid-area: 1 / 1;
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	height: 38px;
+	padding: 0 16px 0 13px;
+	border-radius: var(--r-pill);
+	background: var(--glass-thick);
+	backdrop-filter: var(--glass-blur-thick);
+	-webkit-backdrop-filter: var(--glass-blur-thick);
+	box-shadow: var(--edge), var(--shadow-lg);
+	font-weight: 600;
+	font-size: 13px;
+	white-space: nowrap;
+	animation: toast-in var(--spring-default-dur) var(--spring-default);
+}
+
+.toast-ok svg {
+	color: var(--green);
+}
+
+.toast-bad svg {
+	color: var(--red);
+}
+
+.toast.leaving {
+	animation: toast-out 220ms ease-in forwards;
+}
+
+@keyframes toast-in {
+	from {
+		opacity: 0;
+		transform: translateY(14px) scale(0.96);
+		filter: blur(4px);
+	}
+}
+
+@keyframes toast-out {
+	to {
+		opacity: 0;
+		transform: translateY(8px) scale(0.97);
+	}
+}
+
+@media (max-width: 899px) {
+	.toast-host {
+		bottom: calc(92px + env(safe-area-inset-bottom));
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.popover.in,
+	.toast {
+		animation: overlay-fade 200ms ease;
+	}
+
+	.popover.out,
+	.toast.leaving {
+		animation: overlay-fade-out 160ms ease forwards;
+	}
+}
+
+@keyframes overlay-fade {
+	from {
+		opacity: 0;
+	}
+}
+
+@keyframes overlay-fade-out {
+	to {
+		opacity: 0;
+	}
+}
+
+.sheet [data-sheet-drag],
+.sheet .sheet-grabber {
+	touch-action: none;
+}

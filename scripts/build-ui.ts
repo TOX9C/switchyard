@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -7,7 +7,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const uiDir = join(root, "ui");
 const outDir = join(uiDir, "dist");
 const assetsDir = join(outDir, "assets");
-const LIMIT = 250_000;
+// Decoded JS+CSS budget. Raised from 250 KB for the Apple redesign
+// (component kit, sheets, charts, add-provider flow); ~83 KB gzipped.
+const LIMIT = 300_000;
 
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(assetsDir, { recursive: true });
@@ -27,6 +29,24 @@ const result = await build({
 	loader: { ".woff2": "file", ".svg": "text" },
 	logLevel: "warning",
 });
+
+// Theme boot: a tiny classic script <head> runs before first paint.
+const boot = await build({
+	entryPoints: [join(uiDir, "theme-boot.ts")],
+	bundle: true,
+	minify: true,
+	target: "es2022",
+	format: "iife",
+	outdir: assetsDir,
+	entryNames: "[name].[hash]",
+	metafile: true,
+	logLevel: "warning",
+});
+const [bootPath, bootOut] = Object.entries(boot.metafile.outputs)[0] ?? [];
+if (bootPath === undefined || bootOut === undefined) {
+	console.error("build-ui: no theme boot output produced");
+	process.exit(1);
+}
 
 let jsPath: string | undefined;
 let cssPath: string | undefined;
@@ -51,24 +71,20 @@ const assetUrl = (abs: string) => "/assets/" + abs.split("/").pop();
 let html = readFileSync(join(uiDir, "index.html"), "utf8");
 html = html
 	.replaceAll("{{JS_URL}}", assetUrl(jsPath))
+	.replaceAll("{{BOOT_URL}}", assetUrl(bootPath))
 	.replaceAll("{{CSS_URL}}", cssPath === undefined ? "" : assetUrl(cssPath));
 if (cssPath === undefined) {
 	html = html.replace(/\s*<link rel="stylesheet" href="" \/>/, "");
 }
 writeFileSync(join(outDir, "index.html"), html);
 
-// Static brand assets referenced by index.html.
-for (const asset of ["favicon.svg", "apple-touch-icon.png"]) {
-	const src = join(uiDir, asset);
-	if (existsSync(src)) copyFileSync(src, join(outDir, asset));
-}
-
-const total = jsBytes + cssBytes;
+const total = jsBytes + cssBytes + bootOut.bytes;
 console.log(`ui js:  ${jsBytes} bytes (${assetUrl(jsPath)})`);
+console.log(`ui boot: ${bootOut.bytes} bytes (${assetUrl(bootPath)})`);
 console.log(`ui css: ${cssBytes} bytes${cssPath === undefined ? " (none)" : ` (${assetUrl(cssPath)})`}`);
 console.log(`ui js+css decoded: ${total} bytes (limit ${LIMIT})`);
 if (total > LIMIT) {
-	console.error("build-ui: FAIL — decoded JS+CSS exceeds 250 KB");
+	console.error(`build-ui: FAIL — decoded JS+CSS exceeds ${LIMIT / 1000} KB`);
 	process.exit(1);
 }
 console.log("build-ui: ok");

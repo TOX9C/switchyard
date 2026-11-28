@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Switchyard Glass</title>
+<style>
+:root {
+	--font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+	--font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", sans-serif;
+	--mono: ui-monospace, "SF Mono", "Geist Mono", Menlo, monospace;
+	--r-window: 14px; --r-card: 18px; --r-control: 9px; --r-pill: 999px;
+}
+:root[data-theme="light"] {
+	--canvas: #eceef3;
+	--wash-1: rgba(0, 122, 255, 0.16); --wash-2: rgba(48, 209, 188, 0.14); --wash-3: rgba(255, 159, 10, 0.10);
+	--glass: rgba(255, 255, 255, 0.58); --glass-thick: rgba(246, 247, 250, 0.72);
+	--glass-edge: rgba(255, 255, 255, 0.9); --glass-line: rgba(0, 0, 0, 0.06);
+	--surface: rgba(255, 255, 255, 0.82);
+	--fg: #1d1d1f; --fg-2: #3a3a3c; --muted: #6e6e73; --faint: #a1a1a6;
+	--fill: rgba(120, 120, 128, 0.12); --fill-2: rgba(120, 120, 128, 0.08);
+	--sep: rgba(60, 60, 67, 0.12);
+	--accent: #007aff; --accent-soft: rgba(0, 122, 255, 0.12);
+	--green: #34c759; --orange: #ff9500; --red: #ff3b30; --teal: #30b0c7;
+	--shadow: 0 1px 1px rgba(0,0,0,0.04), 0 8px 24px rgba(15, 23, 42, 0.08);
+	--shadow-lg: 0 1px 1px rgba(0,0,0,0.05), 0 24px 60px rgba(15, 23, 42, 0.14);
+}
+:root[data-theme="dark"] {
+	--canvas: #0a0b0e;
+	--wash-1: rgba(10, 132, 255, 0.20); --wash-2: rgba(64, 200, 224, 0.12); --wash-3: rgba(255, 159, 10, 0.06);
+	--glass: rgba(36, 38, 44, 0.52); --glass-thick: rgba(24, 25, 30, 0.70);
+	--glass-edge: rgba(255, 255, 255, 0.10); --glass-line: rgba(255, 255, 255, 0.06);
+	--surface: rgba(32, 33, 38, 0.72);
+	--fg: #f5f5f7; --fg-2: #d1d1d6; --muted: #98989d; --faint: #636366;
+	--fill: rgba(120, 120, 128, 0.24); --fill-2: rgba(120, 120, 128, 0.14);
+	--sep: rgba(84, 84, 88, 0.42);
+	--accent: #0a84ff; --accent-soft: rgba(10, 132, 255, 0.20);
+	--green: #30d158; --orange: #ff9f0a; --red: #ff453a; --teal: #40c8e0;
+	--shadow: 0 1px 1px rgba(0,0,0,0.3), 0 8px 24px rgba(0,0,0,0.35);
+	--shadow-lg: 0 1px 1px rgba(0,0,0,0.4), 0 24px 60px rgba(0,0,0,0.5);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+	font: 13px/1.45 var(--font); color: var(--fg); letter-spacing: -0.003em;
+	background:
+		radial-gradient(60% 50% at 12% 8%, var(--wash-1), transparent 70%),
+		radial-gradient(50% 45% at 92% 18%, var(--wash-2), transparent 70%),
+		radial-gradient(55% 50% at 70% 100%, var(--wash-3), transparent 70%),
+		var(--canvas);
+	-webkit-font-smoothing: antialiased; min-height: 860px;
+}
+.app { display: grid; grid-template-columns: 236px 1fr; gap: 0; min-height: 860px; padding: 10px; }
+
+/* Sidebar: heavy material, floats inset */
+.side {
+	position: sticky; top: 10px; height: 840px; border-radius: var(--r-window);
+	background: var(--glass-thick); backdrop-filter: blur(40px) saturate(180%);
+	box-shadow: inset 0 0.5px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-line), var(--shadow);
+	padding: 14px 10px; display: flex; flex-direction: column;
+}
+.brand { display: flex; align-items: center; gap: 9px; padding: 4px 8px 18px; font: 600 15px/1 var(--font-display); letter-spacing: -0.02em; }
+.mark { width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(160deg, #3d9bff, #0060df); display: grid; place-items: center; box-shadow: inset 0 0.5px 0 rgba(255,255,255,.5), 0 2px 6px rgba(0,96,223,.35); }
+.group { font: 600 11px/1 var(--font); color: var(--faint); letter-spacing: 0.01em; padding: 14px 10px 6px; }
+.nav { position: relative; display: flex; flex-direction: column; gap: 1px; }
+.nav a { position: relative; z-index: 1; display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 10px; border-radius: 8px; color: var(--fg-2); text-decoration: none; font-weight: 500; }
+.nav a svg { color: var(--accent); }
+.nav a.on { color: var(--fg); }
+.nav .count { margin-left: auto; font: 500 11px/1 var(--font); color: var(--muted); font-variant-numeric: tabular-nums; }
+.nav .kbd { margin-left: auto; color: var(--faint); font-size: 11px; opacity: 0; }
+.nav a:hover .kbd { opacity: 1; }
+.pill-sel { position: absolute; left: 0; right: 0; top: 0; height: 30px; border-radius: 8px; background: var(--fill); }
+.side-foot { margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 10px; border-radius: 11px; background: var(--fill-2); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+.side-foot .t { font-weight: 600; font-size: 12px; }
+.side-foot .s { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+.side-foot .theme { margin-left: auto; width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); }
+
+/* Content */
+.content { padding: 0 18px 40px 26px; }
+.toolbar {
+	position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px;
+	height: 52px; margin: 0 -18px 0 -26px; padding: 0 18px 0 26px;
+}
+.toolbar .crumb { font: 600 13px var(--font); color: var(--muted); }
+.spacer { flex: 1; }
+.search { display: flex; align-items: center; gap: 7px; width: 240px; height: 30px; padding: 0 10px; border-radius: var(--r-pill); background: var(--glass); backdrop-filter: blur(24px) saturate(180%); box-shadow: inset 0 0.5px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-line); color: var(--faint); }
+.search kbd { margin-left: auto; font: 500 11px var(--font); }
+.gbtn { height: 30px; padding: 0 14px; border-radius: var(--r-pill); border: 0; font: 600 12.5px var(--font); color: var(--fg); background: var(--glass); backdrop-filter: blur(24px) saturate(180%); box-shadow: inset 0 0.5px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-line), 0 1px 2px rgba(0,0,0,.06); }
+.gbtn.pri { color: #fff; background: var(--accent); box-shadow: inset 0 0.5px 0 rgba(255,255,255,.35), 0 2px 8px color-mix(in srgb, var(--accent) 35%, transparent); }
+
+.title { display: flex; align-items: flex-end; gap: 14px; padding: 6px 0 22px; }
+.title h1 { margin: 0; font: 700 32px/1.05 var(--font-display); letter-spacing: -0.028em; }
+.title p { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
+.ok-chip { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 12px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--green) 14%, transparent); color: color-mix(in srgb, var(--green) 75%, var(--fg)); font-weight: 600; font-size: 12px; }
+
+.card { border-radius: var(--r-card); background: var(--surface); backdrop-filter: blur(30px) saturate(170%); box-shadow: inset 0 0.5px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-line), var(--shadow); }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 14px; }
+.stat { padding: 16px 18px 14px; position: relative; overflow: hidden; }
+.stat .k { color: var(--muted); font-weight: 500; font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.stat .v { font: 600 28px/1.1 var(--font-display); letter-spacing: -0.025em; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.stat .v small { font-size: 15px; color: var(--muted); font-weight: 500; letter-spacing: -0.01em; margin-left: 3px; }
+.stat .d { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.stat .d b { color: var(--green); font-weight: 600; }
+.spark { position: absolute; right: 14px; bottom: 14px; width: 92px; height: 34px; }
+
+.cols { display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; }
+.card-h { display: flex; align-items: center; padding: 15px 18px 10px; }
+.card-h h2 { margin: 0; font: 600 15px var(--font-display); letter-spacing: -0.012em; }
+.card-h a { margin-left: auto; color: var(--accent); text-decoration: none; font-weight: 500; font-size: 12.5px; }
+.row { display: grid; grid-template-columns: 18px 1fr 120px 56px 60px; align-items: center; gap: 10px; height: 44px; margin: 0 8px; padding: 0 10px; border-radius: 10px; }
+.row + .row { box-shadow: 0 -0.5px 0 var(--sep); }
+.row:hover { background: var(--fill-2); }
+.logo { width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; font: 700 9px var(--font); color: #fff; }
+.m { font-family: var(--mono); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.a { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.n { text-align: right; font-variant-numeric: tabular-nums; color: var(--fg-2); font-size: 12px; }
+.age { text-align: right; color: var(--faint); font-size: 12px; }
+.live { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--accent); }
+.live i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+.pools { padding: 2px 18px 16px; display: grid; gap: 14px; }
+.pool { display: grid; grid-template-columns: 38px 1fr auto; gap: 12px; align-items: center; }
+.ring { width: 38px; height: 38px; }
+.pool .nm { font-weight: 600; font-size: 13px; letter-spacing: -0.01em; }
+.pool .sub { color: var(--muted); font-size: 11.5px; }
+.pool .pct { font: 600 15px var(--font-display); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.seg { display: inline-flex; padding: 2px; border-radius: var(--r-pill); background: var(--fill-2); position: relative; }
+.seg b { position: relative; z-index: 1; height: 24px; padding: 0 12px; display: grid; place-items: center; font: 500 12px var(--font); color: var(--fg-2); }
+.seg b.on { background: var(--surface); border-radius: var(--r-pill); box-shadow: 0 1px 3px rgba(0,0,0,.12), inset 0 0.5px 0 var(--glass-edge); color: var(--fg); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="app">
+	<aside class="side">
+		<div class="brand">
+			<span class="mark"><svg width="15" height="15" viewBox="0 0 24 24"><path d="M5 7h8l5 5-5 5H5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+			Switchyard
+		</div>
+		<div class="group">Monitor</div>
+		<nav class="nav">
+			<span class="pill-sel"></span>
+			<a class="on" href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>Overview<span class="kbd">⌘1</span></a>
+			<a href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Logs<span class="count">2.9k</span></a>
+			<a href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>Usage</a>
+			<a href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5V12l6 6" stroke-linecap="round"/></svg>Quotas</a>
+		</nav>
+		<div class="group">Manage</div>
+		<nav class="nav">
+			<a href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/></svg>Providers<span class="count">4</span></a>
+			<a href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" stroke-linecap="round"/></svg>Settings</a>
+		</nav>
+		<div class="side-foot">
+			<span class="dot"></span>
+			<div><div class="t">Router online</div><div class="s">127.0.0.1:20128</div></div>
+			<span class="theme"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg></span>
+		</div>
+	</aside>
+
+	<div class="content">
+		<div class="toolbar">
+			<span class="crumb">Saturday, November 28</span>
+			<span class="spacer"></span>
+			<span class="search"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5" stroke-linecap="round"/></svg>Search calls, models, keys<kbd>⌘K</kbd></span>
+			<button class="gbtn pri">Add provider</button>
+		</div>
+		<div class="title">
+			<div><h1>Overview</h1></div>
+			<span class="ok-chip"><span class="dot" style="box-shadow:none"></span>All systems normal</span>
+		</div>
+
+		<div class="stats">
+			<div class="card stat"><div class="k">Requests today</div><div class="v">70</div><div class="d"><b>↑ 12%</b> vs yesterday</div>
+				<svg class="spark" viewBox="0 0 92 34"><path d="M0 28 L10 24 L20 26 L30 18 L40 20 L50 12 L60 15 L70 8 L80 10 L92 4" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+			<div class="card stat"><div class="k">Tokens</div><div class="v">14<small>M</small></div><div class="d">13.5M in · 57.5K out</div>
+				<svg class="spark" viewBox="0 0 92 34"><path d="M0 22 L10 20 L20 24 L30 14 L40 16 L50 18 L60 10 L70 12 L80 6 L92 8" fill="none" stroke="var(--teal)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+			<div class="card stat"><div class="k">Estimated cost</div><div class="v">$4<small>.03</small></div><div class="d">at list prices</div></div>
+			<div class="card stat"><div class="k">Failures, last hour</div><div class="v">0</div><div class="d">0 accounts benched</div></div>
+		</div>
+
+		<div class="cols">
+			<section class="card">
+				<div class="card-h"><h2>Recent calls</h2><span class="live" style="margin-left:12px"><i></i>Live</span><a href="#">Show all</a></div>
+				<div class="row"><span class="logo" style="background:#76b900">N</span><span class="m">minimaxai/minimax-m3.1-flash</span><span class="a">key-1</span><span class="n">56s</span><span class="age">3m</span></div>
+				<div class="row"><span class="logo" style="background:#5b9cff">A</span><span class="m">gemini-3.8-flash-medium</span><span class="a">mr-tooxic7</span><span class="n">5.0s</span><span class="age">7m</span></div>
+				<div class="row"><span class="logo" style="background:#76b900">N</span><span class="m">minimaxai/minimax-m3.1-flash</span><span class="a">key-16</span><span class="n">39s</span><span class="age">21m</span></div>
+				<div class="row"><span class="logo" style="background:#76b900">N</span><span class="m">minimaxai/minimax-m3.1-flash</span><span class="a">main-189</span><span class="n">1m 08s</span><span class="age">24m</span></div>
+				<div class="row"><span class="logo" style="background:#76b900">N</span><span class="m">moonshotai/kimi-k3.1-pro</span><span class="a">main-191</span><span class="n">57s</span><span class="age">38m</span></div>
+				<div class="row"><span class="logo" style="background:#76b900">N</span><span class="m">z-ai/glm-5.3-flash</span><span class="a">key-27</span><span class="n" style="color:var(--faint)">cancelled</span><span class="age">46m</span></div>
+				<div style="height:8px"></div>
+			</section>
+			<section class="card">
+				<div class="card-h"><h2>Quota health</h2><span class="spacer"></span><span class="seg"><b class="on">Pools</b><b>Accounts</b></span></div>
+				<div class="pools">
+					<div class="pool"><svg class="ring" viewBox="0 0 38 38"><circle cx="19" cy="19" r="15" fill="none" stroke="var(--fill)" stroke-width="5"/><circle cx="19" cy="19" r="15" fill="none" stroke="var(--green)" stroke-width="5" stroke-linecap="round" stroke-dasharray="94.2" stroke-dashoffset="0" transform="rotate(-90 19 19)"/></svg><div><div class="nm">Claude + GPT</div><div class="sub">Antigravity · 7 accounts · resets in 7d</div></div><span class="pct">100%</span></div>
+					<div class="pool"><svg class="ring" viewBox="0 0 38 38"><circle cx="19" cy="19" r="15" fill="none" stroke="var(--fill)" stroke-width="5"/><circle cx="19" cy="19" r="15" fill="none" stroke="var(--green)" stroke-width="5" stroke-linecap="round" stroke-dasharray="94.2" stroke-dashoffset="1.4" transform="rotate(-90 19 19)"/></svg><div><div class="nm">Gemini</div><div class="sub">Antigravity · 7 accounts · resets in 5d</div></div><span class="pct">98%</span></div>
+					<div class="pool"><svg class="ring" viewBox="0 0 38 38"><circle cx="19" cy="19" r="15" fill="none" stroke="var(--fill)" stroke-width="5"/><circle cx="19" cy="19" r="15" fill="none" stroke="var(--orange)" stroke-width="5" stroke-linecap="round" stroke-dasharray="94.2" stroke-dashoffset="62" transform="rotate(-90 19 19)"/></svg><div><div class="nm">Gemini weekly</div><div class="sub">Antigravity · 6 accounts · resets in 5d</div></div><span class="pct">34%</span></div>
+					<div class="pool"><svg class="ring" viewBox="0 0 38 38"><circle cx="19" cy="19" r="15" fill="none" stroke="var(--fill)" stroke-width="5"/><circle cx="19" cy="19" r="15" fill="none" stroke="var(--green)" stroke-width="5" stroke-linecap="round" stroke-dasharray="94.2" stroke-dashoffset="8" transform="rotate(-90 19 19)"/></svg><div><div class="nm">Claude Code</div><div class="sub">2 accounts · 5h window</div></div><span class="pct">91%</span></div>
+				</div>
+			</section>
+		</div>
+	</div>
+</div>
+</body>
+</html>

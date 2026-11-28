@@ -1,0 +1,191 @@
+/*
+ * Design tokens: the only place colour, radius, type and elevation live.
+ * Light is the default. Dark applies when the system asks for it and the
+ * user has not forced light, or when the user forces dark. ui/theme.ts sets
+ * data-theme on <html>; no attribute means "follow the system".
+ *
+ * Text tokens (--*-text) are the status colours tuned to AA contrast on
+ * --surface; the bare status colours are for fills, dots, rings and charts.
+ */
+
+@font-face {
+	font-family: "Geist Mono";
+	font-style: normal;
+	font-weight: 100 900;
+	font-display: swap;
+	src: url("../../node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2");
+}
+
+:root {
+	color-scheme: light;
+
+	--font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+	--font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", sans-serif;
+	--mono: ui-monospace, "SF Mono", "Geist Mono", Menlo, monospace;
+
+	--text-large-title: 700 2rem/1.05 var(--font-display);
+	--text-title: 600 0.9375rem/1.25 var(--font-display);
+	--text-body: 400 0.8125rem/1.45 var(--font);
+	--text-caption: 500 0.75rem/1.35 var(--font);
+	--track-large-title: -0.028em;
+	--track-title: -0.012em;
+	--track-body: -0.003em;
+	--track-caption: 0.01em;
+
+	--r-window: 14px;
+	--r-card: 18px;
+	--r-control: 9px;
+	--r-row: 10px;
+	--r-pill: 999px;
+
+	--toolbar-h: 52px;
+	--side-w: 236px;
+	--gutter: 10px;
+
+	--canvas: #eceef3;
+	--wash-1: rgba(0, 122, 255, 0.16);
+	--wash-2: rgba(48, 209, 188, 0.14);
+	--wash-3: rgba(255, 159, 10, 0.1);
+
+	--glass: rgba(255, 255, 255, 0.58);
+	--glass-thick: rgba(246, 247, 250, 0.72);
+	--glass-edge: rgba(255, 255, 255, 0.9);
+	--glass-line: rgba(0, 0, 0, 0.06);
+	--glass-blur: blur(24px) saturate(180%);
+	--glass-blur-thick: blur(40px) saturate(180%);
+	--surface: rgba(255, 255, 255, 0.82);
+	--surface-solid: #fbfbfd;
+
+	--fg: #1d1d1f;
+	--fg-2: #3a3a3c;
+	--muted: #636366;
+	--faint: #707075;
+
+	--fill: rgba(120, 120, 128, 0.12);
+	--fill-2: rgba(120, 120, 128, 0.08);
+	--sep: rgba(60, 60, 67, 0.12);
+	--scrim: rgba(15, 18, 28, 0.18);
+
+	--accent: #007aff;
+	--accent-text: #0062cc;
+	--accent-fill: #0a6fe0;
+	--accent-soft: rgba(0, 122, 255, 0.12);
+	--on-accent: #ffffff;
+
+	--green: #34c759;
+	--orange: #ff9500;
+	--red: #ff3b30;
+	--teal: #30b0c7;
+	--green-text: #187832;
+	--orange-text: #a55200;
+	--red-text: #d70015;
+	--teal-text: #0d7488;
+
+	--shadow: 0 1px 1px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(15, 23, 42, 0.08);
+	--shadow-lift: 0 2px 2px rgba(0, 0, 0, 0.05), 0 14px 32px rgba(15, 23, 42, 0.12);
+	--shadow-lg: 0 1px 1px rgba(0, 0, 0, 0.05), 0 24px 60px rgba(15, 23, 42, 0.14);
+	--edge: inset 0 0.5px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-line);
+	--focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme="light"]) {
+		color-scheme: dark;
+		--canvas: #0a0b0e;
+		--wash-1: rgba(10, 132, 255, 0.2);
+		--wash-2: rgba(64, 200, 224, 0.12);
+		--wash-3: rgba(255, 159, 10, 0.06);
+		--glass: rgba(36, 38, 44, 0.52);
+		--glass-thick: rgba(24, 25, 30, 0.7);
+		--glass-edge: rgba(255, 255, 255, 0.1);
+		--glass-line: rgba(255, 255, 255, 0.06);
+		--surface: rgba(32, 33, 38, 0.72);
+		--surface-solid: #1c1d21;
+		--fg: #f5f5f7;
+		--fg-2: #d1d1d6;
+		--muted: #98989d;
+		--faint: #86868b;
+		--fill: rgba(120, 120, 128, 0.24);
+		--fill-2: rgba(120, 120, 128, 0.14);
+		--sep: rgba(84, 84, 88, 0.42);
+		--scrim: rgba(0, 0, 0, 0.42);
+		--accent: #0a84ff;
+		--accent-text: #4ea1ff;
+		--accent-fill: #0a6fe0;
+		--accent-soft: rgba(10, 132, 255, 0.2);
+		--green: #30d158;
+		--orange: #ff9f0a;
+		--red: #ff453a;
+		--teal: #40c8e0;
+		--green-text: #30d158;
+		--orange-text: #ffb340;
+		--red-text: #ff6961;
+		--teal-text: #5ad4ea;
+		--shadow: 0 1px 1px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+		--shadow-lift: 0 2px 2px rgba(0, 0, 0, 0.35), 0 14px 32px rgba(0, 0, 0, 0.45);
+		--shadow-lg: 0 1px 1px rgba(0, 0, 0, 0.4), 0 24px 60px rgba(0, 0, 0, 0.5);
+	}
+}
+
+:root[data-theme="dark"] {
+	color-scheme: dark;
+	--canvas: #0a0b0e;
+	--wash-1: rgba(10, 132, 255, 0.2);
+	--wash-2: rgba(64, 200, 224, 0.12);
+	--wash-3: rgba(255, 159, 10, 0.06);
+	--glass: rgba(36, 38, 44, 0.52);
+	--glass-thick: rgba(24, 25, 30, 0.7);
+	--glass-edge: rgba(255, 255, 255, 0.1);
+	--glass-line: rgba(255, 255, 255, 0.06);
+	--surface: rgba(32, 33, 38, 0.72);
+	--surface-solid: #1c1d21;
+	--fg: #f5f5f7;
+	--fg-2: #d1d1d6;
+	--muted: #98989d;
+	--faint: #86868b;
+	--fill: rgba(120, 120, 128, 0.24);
+	--fill-2: rgba(120, 120, 128, 0.14);
+	--sep: rgba(84, 84, 88, 0.42);
+	--scrim: rgba(0, 0, 0, 0.42);
+	--accent: #0a84ff;
+	--accent-text: #4ea1ff;
+	--accent-fill: #0a6fe0;
+	--accent-soft: rgba(10, 132, 255, 0.2);
+	--green: #30d158;
+	--orange: #ff9f0a;
+	--red: #ff453a;
+	--teal: #40c8e0;
+	--green-text: #30d158;
+	--orange-text: #ffb340;
+	--red-text: #ff6961;
+	--teal-text: #5ad4ea;
+	--shadow: 0 1px 1px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+	--shadow-lift: 0 2px 2px rgba(0, 0, 0, 0.35), 0 14px 32px rgba(0, 0, 0, 0.45);
+	--shadow-lg: 0 1px 1px rgba(0, 0, 0, 0.4), 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+
+/* Glass goes solid when the user asks for less transparency. */
+@media (prefers-reduced-transparency: reduce) {
+	:root {
+		--glass: var(--surface-solid);
+		--glass-thick: var(--surface-solid);
+		--surface: var(--surface-solid);
+		--glass-blur: none;
+		--glass-blur-thick: none;
+	}
+}
+
+/* More contrast: solid surfaces, visible borders, stronger secondary text. */
+@media (prefers-contrast: more) {
+	:root {
+		--glass: var(--surface-solid);
+		--glass-thick: var(--surface-solid);
+		--surface: var(--surface-solid);
+		--glass-blur: none;
+		--glass-blur-thick: none;
+		--glass-line: color-mix(in srgb, var(--fg) 40%, transparent);
+		--sep: color-mix(in srgb, var(--fg) 28%, transparent);
+		--muted: var(--fg-2);
+		--faint: var(--fg-2);
+	}
+}

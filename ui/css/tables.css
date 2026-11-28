@@ -1,10 +1,12 @@
 /* ---------- tables ---------- */
 
 .tbl-wrap {
-	border: 1px solid var(--line);
-	border-radius: var(--radius-card);
+	border-radius: var(--r-card);
 	overflow: auto;
-	background: var(--card);
+	background: var(--surface);
+	backdrop-filter: var(--glass-blur);
+	-webkit-backdrop-filter: var(--glass-blur);
+	box-shadow: var(--edge), var(--shadow);
 }
 
 .tbl {
@@ -15,13 +17,12 @@
 
 .tbl th {
 	text-align: left;
-	font-weight: 500;
-	font-size: 11px;
-	letter-spacing: 0.05em;
-	text-transform: uppercase;
-	color: var(--faint);
-	padding: 10px 12px;
-	border-bottom: 1px solid var(--line);
+	font-weight: 600;
+	font-size: 11.5px;
+	letter-spacing: var(--track-caption);
+	color: var(--muted);
+	padding: 11px 12px 9px;
+	border-bottom: 0.5px solid var(--sep);
 	white-space: nowrap;
 	user-select: none;
 }
@@ -34,14 +35,9 @@
 	color: var(--fg-2);
 }
 
-.tbl th .sort-arrow {
-	margin-left: 4px;
-	font-size: 9px;
-}
-
 .tbl td {
-	padding: 9px 12px;
-	border-bottom: 1px solid var(--line-2);
+	padding: 10px 12px;
+	border-bottom: 0.5px solid var(--sep);
 	color: var(--fg-2);
 	white-space: nowrap;
 	vertical-align: middle;
@@ -52,7 +48,7 @@
 }
 
 .tbl tbody tr {
-	transition: background 100ms var(--ease);
+	transition: background var(--spring-snappy-dur) var(--spring-snappy);
 }
 
 .tbl tbody tr.clickable {
@@ -60,7 +56,7 @@
 }
 
 .tbl tbody tr.clickable:hover {
-	background: var(--card-2);
+	background: var(--fill-2);
 }
 
 .tbl .num {
@@ -79,6 +75,10 @@
 .truncate {
 	overflow: hidden;
 	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tbl .truncate {
 	max-width: 260px;
 }
 
