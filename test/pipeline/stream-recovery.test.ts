@@ -1,0 +1,182 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readCall } from "../../src/logs/rows.ts";
+import { createPipeline } from "../../src/pipeline/pipeline.ts";
+import { pumpStream } from "../../src/pipeline/stream.ts";
+import { openaiChatTranslator } from "../../src/protocols/openai-chat/openai.ts";
+import type { UpstreamResponse } from "../../src/providers/types.ts";
+import {
+	addAccount,
+	chatBody,
+	collectSink,
+	input,
+	makeHarness,
+	openAIChunk,
+	SSE_DONE,
+	stubExecutor,
+	sseUpstream,
+} from "./helpers.ts";
+
+function reasoningChunk(text: string): string {
+	return `data: ${JSON.stringify({
+		id: "chatcmpl-r",
+		object: "chat.completion.chunk",
+		created: 1,
+		model: "kimi",
+		choices: [{ index: 0, delta: { role: "assistant", reasoning_content: text }, finish_reason: null }],
+	})}\n\n`;
+}
+
+// An upstream that sends `text` and then goes silent without closing.
+function stallingUpstream(text: string, onCancel: () => void = () => {}): UpstreamResponse {
+	const bytes = new TextEncoder().encode(text);
+	return {
+		status: 200,
+		headers: new Headers({ "content-type": "text/event-stream" }),
+		body: new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(bytes);
+			},
+			cancel() {
+				onCancel();
+			},
+		}),
+	};
+}
+
+function lastCall(db: import("node:sqlite").DatabaseSync) {
+	const row = db.prepare("SELECT id FROM calls ORDER BY started_at DESC LIMIT 1").get() as
+		| { id: string }
+		| undefined;
+	return row === undefined ? null : readCall(db, row.id);
+}
+
+test("pumpStream cuts a stalled upstream after the idle timeout and cancels it", async () => {
+	let cancelled = false;
+	const upstream = stallingUpstream(reasoningChunk("thinking"), () => {
+		cancelled = true;
+	});
+	const started = Date.now();
+	const result = await pumpStream({
+		upstream: upstream.body!,
+		translator: openaiChatTranslator.stream({ model: "m", stream: true }),
+		sink: { committed: true, write: () => true, keepAlive() {} },
+		signal: new AbortController().signal,
+		keepAliveMs: 1_000,
+		idleTimeoutMs: 50,
+	});
+	assert.ok(Date.now() - started < 900, "stall is detected before the next keep-alive tick");
+	assert.equal(result.terminated, false);
+	assert.match(String(result.readError), /stalled/);
+	assert.equal(cancelled, true);
+});
+
+test("reasoning-only stall retries on the next account and the client gets a full answer", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account }) => {
+		if (account.id === "acct-a") return stallingUpstream(reasoningChunk("let me think"));
+		return sseUpstream(`${openAIChunk("from b")}${SSE_DONE}`);
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const pipeline = createPipeline({ ...h.deps, streamIdleTimeoutMs: 50 });
+	const sink = collectSink();
+
+	const res = await pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true })),
+		sink,
+	);
+	assert.equal(res.kind, "done");
+	assert.equal(executor.calls.length, 2);
+	const data = sink.events.map((e) => e.data);
+	assert.ok(data.some((d) => d.includes("let me think")));
+	assert.ok(data.some((d) => d.includes("retrying")), "client sees a retry notice in reasoning");
+	assert.ok(data.some((d) => d.includes("from b")));
+	assert.equal(data.at(-1), "[DONE]");
+	assert.ok(!data.some((d) => d.includes('"error"')));
+	assert.equal(lastCall(h.db)?.state, "done");
+});
+
+test("reasoning-only clean EOF retries on the next account", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account }) => {
+		if (account.id === "acct-a") return sseUpstream(reasoningChunk("hmm"));
+		return sseUpstream(`${openAIChunk("from b")}${SSE_DONE}`);
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const sink = collectSink();
+
+	const res = await h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true })),
+		sink,
+	);
+	assert.equal(res.kind, "done");
+	assert.equal(executor.calls.length, 2);
+	assert.equal(lastCall(h.db)?.state, "done");
+});
+
+test("a stall after answer content is not replayed and fails fast", async (t) => {
+	const executor = stubExecutor("nvidia", () => stallingUpstream(openAIChunk("partial answer")));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const pipeline = createPipeline({ ...h.deps, streamIdleTimeoutMs: 50 });
+	const sink = collectSink();
+
+	const res = await pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true })),
+		sink,
+	);
+	assert.equal(res.kind, "done");
+	assert.equal(executor.calls.length, 1);
+	assert.ok(sink.events.at(-1)!.data.includes('"error"'));
+	const call = lastCall(h.db);
+	assert.equal(call?.failure, "stream_truncated");
+	assert.match(call?.errorSummary ?? "", /stalled/);
+});
+
+test("a stall right after a complete tool call ends the stream normally", async (t) => {
+	const toolChunk = `data: ${JSON.stringify({
+		id: "chatcmpl-t",
+		object: "chat.completion.chunk",
+		choices: [
+			{
+				index: 0,
+				delta: { tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+				finish_reason: null,
+			},
+		],
+	})}\n\n`;
+	const executor = stubExecutor("nvidia", () => stallingUpstream(toolChunk));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const pipeline = createPipeline({ ...h.deps, streamIdleTimeoutMs: 50 });
+	const sink = collectSink();
+
+	await pipeline.handleStream(input("openai-chat", chatBody("nvidia/test-model", { stream: true })), sink);
+	assert.equal(executor.calls.length, 1);
+	const data = sink.events.map((e) => e.data);
+	assert.equal(data.at(-1), "[DONE]");
+	assert.ok(data.some((d) => d.includes('"finish_reason":"tool_calls"')));
+	assert.equal(lastCall(h.db)?.state, "done");
+});
+
+test("reasoning-only replays are capped", async (t) => {
+	const executor = stubExecutor("nvidia", () => sseUpstream(reasoningChunk("again")));
+	const h = makeHarness(t, [executor]);
+	for (const id of ["acct-a", "acct-b", "acct-c", "acct-d", "acct-e"]) {
+		addAccount(h.db, h.secrets, { id, provider: "nvidia" });
+	}
+	const sink = collectSink();
+
+	const res = await h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true })),
+		sink,
+	);
+	assert.equal(res.kind, "done");
+	assert.equal(executor.calls.length, 3, "first attempt plus two replays");
+	assert.ok(sink.events.at(-1)!.data.includes('"error"'));
+	assert.equal(lastCall(h.db)?.failure, "stream_truncated");
+});

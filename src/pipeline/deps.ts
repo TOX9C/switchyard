@@ -20,6 +20,13 @@ export const DEFAULT_SESSION_TTL_MS = 5 * 60_000;
 // byte, so the limit must sit well above that. CLIProxyAPI sets none at all.
 export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 300_000;
 export const MAX_ATTEMPTS = 8;
+// Once a stream is flowing, NVIDIA Kimi sometimes goes silent mid-generation
+// and its edge closes the socket ~300 s later. Healthy streams never pause
+// this long after the first event, so cut the attempt and recover instead.
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 90_000;
+// How many times one request may replay a reasoning-only stream on another
+// account after the client has already seen part of it.
+export const MAX_STREAM_REPLAYS = 2;
 
 // Providers whose quota windows make soonest-reset the sensible default.
 const SOONEST_RESET_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
@@ -38,6 +45,8 @@ export type PipelineDeps = {
 	now?: () => number;
 	// Test overrides; unset reads routing.firstByteTimeoutMs / the 15s default.
 	firstByteTimeoutMs?: number;
+	// Test override; unset reads routing.streamIdleTimeoutMs / the 90s default.
+	streamIdleTimeoutMs?: number;
 	keepAliveMs?: number;
 };
 
@@ -53,6 +62,13 @@ export function firstByteTimeoutMs(db: DatabaseSync): number {
 	return typeof value === "number" && Number.isFinite(value) && value > 0
 		? value
 		: DEFAULT_FIRST_BYTE_TIMEOUT_MS;
+}
+
+export function streamIdleTimeoutMs(db: DatabaseSync): number {
+	const value = getSetting<unknown>(db, "routing.streamIdleTimeoutMs");
+	return typeof value === "number" && Number.isFinite(value) && value > 0
+		? value
+		: DEFAULT_STREAM_IDLE_TIMEOUT_MS;
 }
 
 export function routingStrategy(db: DatabaseSync, provider: ProviderId): string {

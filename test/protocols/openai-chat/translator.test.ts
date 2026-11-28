@@ -70,6 +70,66 @@ test("openai-chat passthrough stream truncation", () => {
 	assert.equal(end.usage, null);
 });
 
+test("openai-chat passthrough completes EOF after a fully streamed tool call", () => {
+	const t = translator("openai-chat");
+	const st = t.stream(ctx);
+	const chunk = (toolCall: Record<string, unknown>) => JSON.stringify({
+		id: "chatcmpl-1",
+		object: "chat.completion.chunk",
+		created: 1,
+		model: "kimi",
+		choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...toolCall }] }, finish_reason: null }],
+	});
+	st.push({ event: null, data: chunk({ id: "call-1", type: "function", function: { name: "bash", arguments: "{\"command\":\"cp a" } }) });
+	st.push({ event: null, data: chunk({ function: { arguments: " b\",\"cwd\":\"/tmp\"}" } }) });
+	const end = st.finish();
+	assert.equal(end.terminated, true);
+	assert.equal(end.events.length, 2);
+	const terminal = JSON.parse(end.events[0]!.data) as Record<string, unknown>;
+	assert.equal(terminal["id"], "chatcmpl-1");
+	assert.deepEqual(terminal["choices"], [{ index: 0, delta: {}, finish_reason: "tool_calls" }]);
+	assert.equal(end.events[1]!.data, "[DONE]");
+});
+
+test("openai-chat passthrough keeps an incomplete tool call truncated", () => {
+	const t = translator("openai-chat");
+	const st = t.stream(ctx);
+	st.push({ event: null, data: JSON.stringify({
+		id: "chatcmpl-1",
+		choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: "bash", arguments: "{\"command\":" } }] }, finish_reason: null }],
+	}) });
+	const end = st.finish();
+	assert.equal(end.terminated, false);
+	assert.deepEqual(end.events, []);
+});
+
+test("openai-chat passthrough offers a replay notice only while output is reasoning", () => {
+	const t = translator("openai-chat");
+	const chunk = (delta: Record<string, unknown>) => ({
+		event: null,
+		data: JSON.stringify({ id: "chatcmpl-1", created: 7, model: "kimi", choices: [{ index: 0, delta, finish_reason: null }] }),
+	});
+
+	const reasoning = t.stream(ctx);
+	reasoning.push(chunk({ role: "assistant", reasoning_content: "thinking" }));
+	const notice = reasoning.replayNotice?.("upstream stalled");
+	assert.ok(notice && notice.length === 1);
+	const parsed = JSON.parse(notice![0]!.data) as Record<string, unknown>;
+	assert.equal(parsed["id"], "chatcmpl-1");
+	assert.equal(parsed["object"], "chat.completion.chunk");
+	const delta = (parsed["choices"] as Record<string, unknown>[])[0]!["delta"] as Record<string, unknown>;
+	assert.match(String(delta["reasoning_content"]), /upstream stalled.*retrying/);
+
+	const answered = t.stream(ctx);
+	answered.push(chunk({ reasoning_content: "thinking" }));
+	answered.push(chunk({ content: "hi" }));
+	assert.equal(answered.replayNotice?.("x"), null);
+
+	const toolCalled = t.stream(ctx);
+	toolCalled.push(chunk({ tool_calls: [{ index: 0, id: "c1", function: { name: "bash", arguments: "{" } }] }));
+	assert.equal(toolCalled.replayNotice?.("x"), null);
+});
+
 // ---------- claude request ----------
 
 test("openai-chat -> anthropic request translation", () => {
