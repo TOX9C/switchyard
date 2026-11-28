@@ -177,8 +177,8 @@ export function UsageScreen(): JSX.Element {
 			actions={
 				<>
 					<SegmentedControl label="Range" options={RANGES} value={range} onChange={setRange} />
-					<Button variant="secondary" size="sm" onClick={() => void onRefreshPrices()} disabled={refreshing} title="Re-fetch the models.dev price snapshot">
-						<Icon name="refresh" size={12} /> {refreshing ? "Refreshing…" : "Refresh prices"}
+					<Button variant="secondary" size="sm" onClick={() => void onRefreshPrices()} disabled={refreshing} title="Refresh prices from the models.dev snapshot">
+						<Icon name="refresh" size={12} /> <span class="u-btn-label">{refreshing ? "Refreshing…" : "Refresh prices"}</span>
 					</Button>
 				</>
 			}

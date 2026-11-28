@@ -75,10 +75,8 @@
 
 .u-stat-d {
 	font-size: 11.5px;
+	line-height: 1.35;
 	color: var(--muted);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 
 .u-stat-d.bad {
@@ -495,6 +493,11 @@
 }
 
 @media (max-width: 640px) {
+	/* The toolbar keeps the range control; the price button keeps its icon. */
+	.u-btn-label {
+		display: none;
+	}
+
 	.u-stats {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
