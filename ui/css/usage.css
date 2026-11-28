@@ -1,151 +1,380 @@
-/* ---------- usage screen ---------- */
+/* ---------- usage + quotas shared: inline banner ---------- */
 
-
-/* One quiet summary line; no cards. */
-.u-summary {
+.uq-banner {
 	display: flex;
-	flex-wrap: wrap;
-	align-items: baseline;
-	gap: 4px 18px;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px 10px 14px;
+	border-radius: var(--r-control);
 	font-size: 12.5px;
-	color: var(--muted);
-	padding: 2px 2px 0;
-}
-
-.u-stat .u-k {
-	font-size: 10.5px;
-	letter-spacing: 0.06em;
-	text-transform: uppercase;
-	color: var(--faint);
-	margin-right: 6px;
-}
-
-.u-stat .u-v {
-	font-family: var(--mono);
-	font-size: 12px;
 	color: var(--fg-2);
-	font-variant-numeric: tabular-nums;
+	background: var(--surface);
+	box-shadow: var(--edge);
 }
 
-.u-stat .u-dim,
-.u-dim {
-	color: var(--faint);
+.uq-banner-warn {
+	background: color-mix(in srgb, var(--orange) 10%, var(--surface));
 }
 
-.u-stat .u-bad {
+.uq-banner-bad {
+	background: color-mix(in srgb, var(--red) 10%, var(--surface));
+}
+
+.uq-banner-ic {
+	flex: 0 0 auto;
+}
+
+.uq-banner-warn .uq-banner-ic {
+	color: var(--orange-text);
+}
+
+.uq-banner-bad .uq-banner-ic {
 	color: var(--red-text);
 }
 
-/* Flat token bar chart. */
-.u-plot {
+.uq-banner-text {
+	flex: 1;
+	min-width: 0;
+}
+
+/* ---------- usage: stat row ---------- */
+
+/* Six figures in one card, split by hairlines. Big values use proportional
+   figures; only aligned columns get tabular-nums. */
+.u-stats {
+	display: grid;
+	grid-template-columns: repeat(6, minmax(0, 1fr));
+	padding: 0;
+}
+
+.u-stat {
 	display: flex;
-	gap: 3px;
-	height: 150px;
-	align-items: stretch;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+	padding: 14px 16px;
+	box-shadow: inset -0.5px 0 0 var(--sep);
+}
+
+.u-stat:last-child {
+	box-shadow: none;
+}
+
+.u-stat-k {
+	font: var(--text-caption);
+	letter-spacing: var(--track-caption);
+	color: var(--muted);
+}
+
+.u-stat-v {
+	font: 600 1.5rem/1.1 var(--font-display);
+	letter-spacing: -0.022em;
+	color: var(--fg);
+	animation: u-roll var(--spring-default-dur) var(--spring-default);
+}
+
+.u-stat-d {
+	font-size: 11.5px;
+	line-height: 1.35;
+	color: var(--muted);
+}
+
+.u-stat-d.bad {
+	color: var(--red-text);
+}
+
+@keyframes u-roll {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+}
+
+/* Refetch keeps the frame: the previous render dims while the next loads. */
+.stale {
+	opacity: 0.55;
+	transition: opacity var(--spring-default-dur) var(--spring-default);
+}
+
+/* ---------- usage: hero chart ---------- */
+
+.u-hero {
+	--u-input: var(--accent);
+	--u-output: var(--teal);
+	--u-succeeded: var(--accent);
+	--u-failed: var(--red);
+}
+
+:root[data-theme="dark"] .u-hero {
+	--u-output: color-mix(in srgb, var(--teal) 82%, black);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme="light"]) .u-hero {
+		--u-output: color-mix(in srgb, var(--teal) 82%, black);
+	}
+}
+
+.u-plot {
+	position: relative;
+	width: 100%;
+	border-radius: 8px;
+	outline: none;
+}
+
+.u-plot:focus-visible {
+	box-shadow: var(--focus-ring);
+}
+
+.u-plot svg {
+	display: block;
+	overflow: visible;
+}
+
+.u-grid {
+	stroke: var(--sep);
+	stroke-width: 1;
+}
+
+.u-axis {
+	font: 500 10.5px var(--font);
+	font-variant-numeric: tabular-nums;
+	fill: var(--faint);
 }
 
 .u-col {
-	flex: 1;
-	min-width: 0;
-	display: flex;
-	flex-direction: column;
-	height: 100%;
+	transition: opacity var(--spring-snappy-dur) var(--spring-snappy);
 }
 
-.u-barzone {
-	flex: 1;
-	min-height: 0;
-	display: flex;
-	align-items: flex-end;
-	position: relative;
-	border-bottom: 1px solid var(--sep);
+.u-col.dim {
+	opacity: 0.45;
 }
 
-.u-bar {
-	width: 100%;
-	background: var(--accent);
-	border-radius: 2px 2px 0 0;
-	position: relative;
+.u-bar-input,
+.u-key-input {
+	fill: var(--u-input);
+	background: var(--u-input);
 }
 
-.u-lab {
-	flex: 0 0 14px;
-	font-family: var(--mono);
-	font-size: 9.5px;
-	color: var(--faint);
-	text-align: center;
-	overflow: hidden;
-	white-space: nowrap;
-	padding-top: 4px;
+.u-bar-output,
+.u-key-output {
+	fill: var(--u-output);
+	background: var(--u-output);
+}
+
+.u-bar-succeeded,
+.u-key-succeeded {
+	fill: var(--u-succeeded);
+	background: var(--u-succeeded);
+}
+
+.u-bar-failed,
+.u-key-failed {
+	fill: var(--u-failed);
+	background: var(--u-failed);
+}
+
+.u-hit {
+	fill: transparent;
 }
 
 .u-tip {
 	position: absolute;
-	bottom: calc(100% + 4px);
-	left: 50%;
-	transform: translateX(-50%);
-	background: var(--fill-2);
-	border: 1px solid var(--sep);
-	border-radius: 6px;
-	padding: 5px 8px;
-	font-size: 10.5px;
-	line-height: 1.5;
-	color: var(--fg-2);
-	white-space: nowrap;
+	top: 4px;
+	transform: translateX(14px);
+	min-width: 150px;
+	padding: 9px 11px;
+	border-radius: 11px;
+	background: var(--glass-thick);
+	backdrop-filter: var(--glass-blur);
+	-webkit-backdrop-filter: var(--glass-blur);
+	box-shadow: var(--edge), var(--shadow-lg);
+	font-size: 12px;
+	color: var(--muted);
 	pointer-events: none;
-	opacity: 0;
-	transition: opacity var(--spring-snappy-dur) var(--spring-snappy);
-	z-index: 3;
+	z-index: 2;
+	animation: u-tip-in var(--spring-snappy-dur) var(--spring-snappy);
 }
 
-.u-col:hover .u-tip {
-	opacity: 1;
+.u-tip.flip {
+	transform: translateX(calc(-100% - 14px));
 }
 
-/* Breakdown table. */
-.u-tbl td.u-name {
-	min-width: 200px;
+@keyframes u-tip-in {
+	from {
+		opacity: 0;
+	}
 }
 
-.u-name-in {
-	display: flex;
+.u-tip-when {
+	font: var(--text-caption);
+	color: var(--muted);
+	margin-bottom: 4px;
+}
+
+.u-tip-total {
+	margin-bottom: 6px;
+	color: var(--muted);
+}
+
+.u-tip b {
+	font-weight: 600;
+	color: var(--fg);
+	font-variant-numeric: tabular-nums;
+}
+
+.u-tip-total b {
+	font-size: 15px;
+}
+
+.u-tip-row {
+	display: grid;
+	grid-template-columns: 12px auto 1fr;
 	align-items: center;
 	gap: 7px;
+	line-height: 1.6;
+}
+
+/* Tooltip keys are short strokes, not boxes. */
+.u-key {
+	display: block;
+	width: 12px;
+	height: 2px;
+	border-radius: 1px;
+}
+
+.u-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 16px;
+	margin-top: 10px;
+	font: var(--text-caption);
+	color: var(--muted);
+}
+
+.u-legend span {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.u-swatch {
+	display: inline-block;
+	width: 10px;
+	height: 10px;
+	border-radius: 3px;
+}
+
+.u-sr {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+}
+
+/* ---------- usage: breakdown list ---------- */
+
+.u-list-card {
+	padding-bottom: 6px;
+}
+
+.u-scroll {
+	overflow-x: auto;
+	margin: 0 -18px;
+	padding: 0 18px;
+}
+
+.u-list {
+	min-width: 760px;
+	font-size: 12.5px;
+}
+
+.u-row {
+	display: grid;
+	grid-template-columns: minmax(220px, 1fr) 96px 78px 78px 84px 112px 116px;
+	align-items: center;
+	gap: 0 12px;
+	min-height: 40px;
+	padding: 0 10px;
+	border-radius: var(--r-row);
+	color: var(--fg-2);
+	transition: background var(--spring-snappy-dur) var(--spring-snappy);
+}
+
+.u-row .num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	line-height: 1.25;
+}
+
+.u-row.expandable {
+	cursor: pointer;
+}
+
+.u-row:not(.u-head):hover {
+	background: var(--fill-2);
+}
+
+/* Inset hairline between rows, starting after the chevron. */
+.u-node + .u-node > .u-row,
+.u-kids-in > .u-node > .u-row {
+	box-shadow: inset 0 0.5px 0 var(--sep);
+}
+
+.u-node + .u-node > .u-row:hover,
+.u-kids-in > .u-node > .u-row:hover {
+	box-shadow: none;
+}
+
+.u-head {
+	min-height: 30px;
+	font: var(--text-caption);
+	letter-spacing: var(--track-caption);
+	color: var(--muted);
+}
+
+.u-sort {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	padding: 3px 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	color: inherit;
+	cursor: pointer;
+	border-radius: 5px;
+}
+
+.u-sort:hover,
+.u-sort.on {
+	color: var(--fg);
+}
+
+.u-sort:focus-visible {
+	outline: none;
+	box-shadow: var(--focus-ring);
+}
+
+.u-name {
+	display: flex;
+	align-items: center;
+	gap: 8px;
 	min-width: 0;
 }
 
-.u-chev {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 16px;
-	height: 16px;
-	padding: 0;
-	border: 0;
-	background: transparent;
-	color: var(--faint);
-	cursor: pointer;
-	flex: 0 0 auto;
-}
-
-.u-chev svg {
-	transition: transform var(--spring-snappy-dur) var(--spring-snappy);
-}
-
-.u-chev.on svg {
-	transform: rotate(90deg);
-}
-
-.u-chev:hover {
-	color: var(--fg-2);
-}
-
-.u-chev-sp {
-	cursor: default;
+.u-d0 > .u-row {
+	min-height: 46px;
 }
 
 .u-pname {
 	font-weight: 600;
+	font-size: 13px;
 	color: var(--fg);
 }
 
@@ -153,56 +382,141 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	max-width: 340px;
+	min-width: 0;
 }
 
-.u-l0 td {
+.u-strong {
 	color: var(--fg);
-}
-
-.u-tok {
 	font-weight: 500;
+}
+
+.u-fail {
+	font-size: 10.5px;
+	color: var(--red-text);
+}
+
+.u-fail.dim {
+	color: var(--faint);
+}
+
+.u-chev,
+.u-chev-sp {
+	flex: 0 0 auto;
+	width: 20px;
+	height: 20px;
+}
+
+.u-chev {
+	display: grid;
+	place-items: center;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--muted);
+	cursor: pointer;
+}
+
+.u-chev svg {
+	transition: transform var(--spring-default-dur) var(--spring-default);
+}
+
+.u-chev.on svg {
+	transform: rotate(90deg);
+}
+
+.u-chev:hover {
+	background: var(--fill);
 	color: var(--fg);
 }
 
-.u-cost-sub {
-	display: block;
-	font-size: 9.5px;
-	color: var(--faint);
-	font-family: var(--mono);
+.u-chev:focus-visible {
+	outline: none;
+	box-shadow: var(--focus-ring);
 }
 
-.u-share-td {
-	min-width: 130px;
+/* Disclosure: the children's row track springs from 0fr to 1fr. */
+.u-kids {
+	display: grid;
+	grid-template-rows: 0fr;
+	transition: grid-template-rows var(--spring-default-dur) var(--spring-default);
+}
+
+.u-kids.open {
+	grid-template-rows: 1fr;
+}
+
+.u-kids-in {
+	min-height: 0;
+	overflow: hidden;
 }
 
 .u-share {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	min-width: 110px;
+	justify-content: flex-end;
+}
+
+.u-share .num {
+	min-width: 38px;
 }
 
 .u-share-bar {
 	flex: 1;
-	height: 5px;
+	max-width: 64px;
+	height: 4px;
+	border-radius: 2px;
 	background: var(--fill);
-	border-radius: 3px;
 	overflow: hidden;
-	min-width: 48px;
 }
 
 .u-share-bar i {
 	display: block;
 	height: 100%;
+	border-radius: 2px;
 	background: var(--accent);
-	border-radius: 3px;
 }
 
-.u-share-pct {
-	font-family: var(--mono);
-	font-size: 10.5px;
-	color: var(--faint);
-	min-width: 34px;
-	text-align: right;
+/* Narrower: hairlines would land mid-row, so the grid relies on spacing. */
+@media (max-width: 1180px) {
+	.u-stats {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		padding: 4px 0;
+	}
+
+	.u-stat,
+	.u-stat:last-child {
+		box-shadow: none;
+		padding: 10px 16px;
+	}
+}
+
+@media (max-width: 640px) {
+	/* The toolbar keeps the range control; the price button keeps its icon. */
+	.u-btn-label {
+		display: none;
+	}
+
+	.u-stats {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.u-stat-v {
+		font-size: 1.25rem;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.u-kids,
+	.u-chev svg,
+	.u-col,
+	.stale {
+		transition: none;
+	}
+
+	.u-stat-v,
+	.u-tip {
+		animation: none;
+	}
 }
