@@ -16,7 +16,7 @@ import "./css/picker.css";
 import "./css/quotas.css";
 import "./css/providers.css";
 import "./css/usage.css";
-import { Brand, copyText, Icon, IconButton, StatusDot, ToastHost } from "./components.tsx";
+import { copyText, Icon, IconButton, ToastHost } from "./components.tsx";
 import { useSlidingIndicator } from "./components/hooks.ts";
 import { OverviewScreen } from "./screens/overview.tsx";
 import { ProvidersScreen } from "./screens/providers.tsx";
@@ -65,8 +65,6 @@ const SCREENS: Record<Route, () => JSX.Element> = {
 	settings: SettingsScreen,
 };
 
-const SIDEBAR_KEY = "direct.sidebar";
-
 const THEME_LABEL: Record<ThemePref, string> = { system: "System", light: "Light", dark: "Dark" };
 const THEME_ICON: Record<ThemePref, string> = { system: "appearance", light: "sun", dark: "moon" };
 
@@ -87,22 +85,6 @@ function useHashRoute(): Route {
 		return () => window.removeEventListener("hashchange", onChange);
 	}, []);
 	return route;
-}
-
-function readFlag(key: string): boolean {
-	try {
-		return localStorage.getItem(key) === "1";
-	} catch {
-		return false;
-	}
-}
-
-function writeFlag(key: string, on: boolean): void {
-	try {
-		localStorage.setItem(key, on ? "1" : "0");
-	} catch {
-		// Storage blocked: the setting lasts for this page only.
-	}
 }
 
 function compactCount(n: number): string {
@@ -249,7 +231,6 @@ function SidebarFooter(props: { theme: ThemePref; onTheme: () => void }): JSX.El
 	return (
 		<div class="side-foot">
 			<button type="button" class="side-status" title={`Copy ${host}`} onClick={() => void copyText(window.location.origin, `Copied ${host}`)}>
-				<StatusDot tone={online === false ? "bad" : online === null ? "dim" : "ok"} />
 				<span class="side-status-text">
 					<span class="side-status-title">{online === null ? "Connecting…" : online ? "Router online" : "Router unreachable"}</span>
 					<span class="side-status-host">{host}</span>
@@ -282,28 +263,18 @@ function TabBar(props: { route: Route }): JSX.Element {
 
 function App(): JSX.Element {
 	const route = useHashRoute();
-	const [mini, setMini] = useState(() => readFlag(SIDEBAR_KEY));
 	const [theme, cycleTheme] = useTheme();
 	const counts = useNavCounts();
 	useShortcuts();
-
-	const toggleMini = () => {
-		setMini((m) => {
-			writeFlag(SIDEBAR_KEY, !m);
-			return !m;
-		});
-	};
 
 	const Screen = SCREENS[route];
 	const screen: ComponentChildren = <Screen />;
 
 	return (
-		<div class={mini ? "app mini" : "app"}>
+		<div class="app">
 			<aside class="sidebar">
 				<div class="wordmark">
-					<Brand size={26} />
 					<span class="wordmark-text">Switchyard</span>
-					<IconButton icon="sidebar" title={mini ? "Expand sidebar" : "Collapse sidebar"} onClick={toggleMini} />
 				</div>
 				<NavList route={route} counts={counts} />
 				<SidebarFooter theme={theme} onTheme={cycleTheme} />

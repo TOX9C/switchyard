@@ -1,7 +1,7 @@
 // The component kit. Screens import from here; each family lives in
 // ui/components/.
 export { Icon } from "./icons.tsx";
-export { Brand, ProviderLogo, providerColor, providerLabel } from "./components/brand.tsx";
+export { ProviderLogo, providerColor, providerLabel } from "./components/brand.tsx";
 export { Button, CopyButton, copyText, IconButton } from "./components/button.tsx";
 export { Field, PopUpButton, SearchField, SegmentedControl, Toggle } from "./components/controls.tsx";
 export {

@@ -84,7 +84,7 @@ export function OAuthBox(props: { providerId: string; device: boolean; onDone: (
 	}
 
 	if (start.kind === "device") {
-		return <DeviceCode providerId={props.providerId} start={start} state={state ?? ""} onDone={props.onDone} onRestart={() => void begin()} />;
+		return <DeviceCode key={state ?? ""} providerId={props.providerId} start={start} state={state ?? ""} onDone={props.onDone} onRestart={() => void begin()} />;
 	}
 
 	return (

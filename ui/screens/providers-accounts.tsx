@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import {
 	accountEmail,
@@ -96,9 +96,10 @@ function AccountRow(props: { account: AccountView; now: number; onChanged: () =>
 
 	const toggle = async (on: boolean) => {
 		setEnabled(on);
-		await run(() => updateAccount(a.id, { enabled: on }));
-		setEnabled(null);
+		if (!(await run(() => updateAccount(a.id, { enabled: on })))) setEnabled(null);
 	};
+	// Drop the optimistic value once the reload brings the stored one.
+	useEffect(() => setEnabled(null), [a.enabled]);
 
 	const on = enabled ?? a.enabled;
 	const keyTail = accountKeyTail(a);
@@ -188,15 +189,18 @@ function BenchChip(props: { active: boolean; label: string; left: string; disabl
 }
 
 // The name is a button; clicking it swaps in a field. Return or blur saves,
-// Esc cancels. An empty name falls back to the account id.
+// Esc cancels, and so does an empty name (the server requires one).
 function RenameField(props: { account: AccountView; disabled: boolean; onSave: (label: string) => Promise<boolean> }): JSX.Element {
 	const [editing, setEditing] = useState(false);
 	const [value, setValue] = useState(props.account.label);
+	const cancelled = useRef(false);
 	const title = accountTitle(props.account);
 
 	const commit = async () => {
 		const next = value.trim();
-		if (next === props.account.label) {
+		if (cancelled.current || next === "" || next === props.account.label) {
+			cancelled.current = false;
+			setValue(props.account.label);
 			setEditing(false);
 			return;
 		}
@@ -211,6 +215,7 @@ function RenameField(props: { account: AccountView; disabled: boolean; onSave: (
 				title="Rename"
 				disabled={props.disabled}
 				onClick={() => {
+					cancelled.current = false;
 					setValue(props.account.label);
 					setEditing(true);
 				}}
@@ -236,6 +241,7 @@ function RenameField(props: { account: AccountView; disabled: boolean; onSave: (
 				if (e.key === "Enter") (e.target as HTMLInputElement).blur();
 				if (e.key === "Escape") {
 					e.stopPropagation();
+					cancelled.current = true;
 					setValue(props.account.label);
 					setEditing(false);
 				}

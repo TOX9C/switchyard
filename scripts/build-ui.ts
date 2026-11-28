@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -77,12 +77,6 @@ if (cssPath === undefined) {
 	html = html.replace(/\s*<link rel="stylesheet" href="" \/>/, "");
 }
 writeFileSync(join(outDir, "index.html"), html);
-
-// Static brand assets referenced by index.html.
-for (const asset of ["favicon.svg", "apple-touch-icon.png"]) {
-	const src = join(uiDir, asset);
-	if (existsSync(src)) copyFileSync(src, join(outDir, asset));
-}
 
 const total = jsBytes + cssBytes + bootOut.bytes;
 console.log(`ui js:  ${jsBytes} bytes (${assetUrl(jsPath)})`);

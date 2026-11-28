@@ -208,12 +208,17 @@ function ProviderDetail(props: {
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "Couldn't update the provider");
 			toast(`Couldn't update ${name}`, "bad");
-		} finally {
-			setBusy(false);
 			setEnabled(null);
 			setStrategy(null);
+		} finally {
+			setBusy(false);
 		}
 	};
+	// Drop optimistic values once the reload brings the stored ones.
+	useEffect(() => {
+		setEnabled(null);
+		setStrategy(null);
+	}, [p.enabled, p.strategy]);
 
 	const shownStrategy = strategy ?? p.strategy;
 	const options = props.strategies.some((s) => s.name === p.strategy) ? props.strategies : [{ name: p.strategy, description: "" }, ...props.strategies];

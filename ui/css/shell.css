@@ -4,7 +4,7 @@
 	min-height: 100vh;
 }
 
-/* Heavy material, inset from the window edge. */
+/* Transparent inset sidebar; the window backdrop continues beneath it. */
 .sidebar {
 	position: fixed;
 	z-index: 30;
@@ -16,24 +16,16 @@
 	flex-direction: column;
 	padding: 14px 10px 10px;
 	border-radius: var(--r-window);
-	background: var(--glass-thick);
-	backdrop-filter: var(--glass-blur-thick);
-	-webkit-backdrop-filter: var(--glass-blur-thick);
-	box-shadow: var(--edge), var(--shadow);
+	box-shadow: var(--edge);
 	overflow: hidden;
 	transition: width var(--spring-move-dur) var(--spring-move);
-}
-
-.app.mini .sidebar {
-	width: var(--side-w-mini);
 }
 
 .wordmark {
 	display: flex;
 	align-items: center;
-	gap: 9px;
 	height: 30px;
-	padding: 0 2px 0 6px;
+	padding: 0 6px;
 	margin-bottom: 6px;
 	font: 600 15px/1 var(--font-display);
 	letter-spacing: -0.02em;
@@ -43,25 +35,6 @@
 .wordmark-text {
 	flex: 1;
 	min-width: 0;
-}
-
-.brand-mark {
-	display: grid;
-	place-items: center;
-	flex: 0 0 auto;
-	border-radius: 7px;
-	background: linear-gradient(160deg, #3d9bff, #0060df);
-	box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.5), 0 2px 6px rgba(0, 96, 223, 0.35);
-}
-
-.app.mini .wordmark {
-	justify-content: center;
-	padding: 0;
-}
-
-.app.mini .wordmark .brand-mark,
-.app.mini .wordmark-text {
-	display: none;
 }
 
 .nav {
@@ -148,26 +121,6 @@
 	opacity: 1;
 }
 
-.app.mini .nav-label {
-	height: 1px;
-	padding: 0;
-	margin: 10px 8px;
-	overflow: hidden;
-	color: transparent;
-	background: var(--sep);
-}
-
-.app.mini .nav-item {
-	justify-content: center;
-	padding: 0;
-}
-
-.app.mini .nav-text,
-.app.mini .nav-count,
-.app.mini .nav-kbd {
-	display: none;
-}
-
 .side-foot {
 	margin-top: auto;
 	display: flex;
@@ -200,10 +153,6 @@
 	transform: scale(0.97);
 }
 
-.side-status .sdot {
-	margin-left: 2px;
-}
-
 .side-status-text {
 	display: flex;
 	flex-direction: column;
@@ -225,19 +174,6 @@
 	text-overflow: ellipsis;
 }
 
-.app.mini .side-foot {
-	flex-direction: column;
-	padding: 6px 4px;
-}
-
-.app.mini .side-status {
-	justify-content: center;
-}
-
-.app.mini .side-status-text {
-	display: none;
-}
-
 /* ---------- content column ---------- */
 
 .main {
@@ -248,10 +184,6 @@
 	animation: route-in var(--spring-default-dur) var(--spring-default);
 }
 
-.app.mini .main {
-	margin-left: calc(var(--side-w-mini) + var(--gutter));
-}
-
 /* New screen rises 6px into place. No fill-mode: once done, no transform
    lingers to trap fixed children. */
 @keyframes route-in {
@@ -259,10 +191,6 @@
 		opacity: 0;
 		transform: translateY(6px);
 	}
-}
-
-.page {
-	max-width: 1240px;
 }
 
 .page-body {
@@ -367,8 +295,7 @@
 		display: none;
 	}
 
-	.main,
-	.app.mini .main {
+	.main {
 		margin-left: 0;
 		padding: 0 16px calc(96px + env(safe-area-inset-bottom));
 	}

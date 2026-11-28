@@ -14,18 +14,6 @@ export function providerColor(id: string): string {
 	return PROVIDER_COLORS[id] ?? "#8a8a85";
 }
 
-// The Switchyard mark: a blue app-icon tile with the switch-track glyph.
-export function Brand(props: { size?: number }): JSX.Element {
-	const s = props.size ?? 26;
-	return (
-		<span class="brand-mark" style={{ width: s, height: s }} aria-hidden="true">
-			<svg width={Math.round(s * 0.6)} height={Math.round(s * 0.6)} viewBox="0 0 24 24">
-				<path d="M5 7h8l5 5-5 5H5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-			</svg>
-		</span>
-	);
-}
-
 // Provider logo on a dark rounded tile; falls back to a monogram tile for
 // unknown ids. `logo` accepts a catalog logo slug; otherwise `id` is tried.
 // At size <= 14 the tile is dropped and the bare glyph is drawn instead.

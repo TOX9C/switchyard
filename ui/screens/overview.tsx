@@ -6,7 +6,7 @@ import { getQuota } from "../api/quota.ts";
 import { getUsage } from "../api/usage.ts";
 import { clearAccountBench, clearModelBench } from "../api/providers.ts";
 import type { Call, CallListItem, OverviewResponse, QuotaSnapshot, UsageReport } from "../api/types.ts";
-import { Button, Chip, Icon, Page, StatusDot, toast } from "../components.tsx";
+import { Button, Chip, Icon, Page, toast } from "../components.tsx";
 import { formatCount, formatTokens, UNKNOWN } from "../format.ts";
 import { accountHealth, attentionItems, poolHealth } from "./overview-model.ts";
 import type { AttentionItem } from "./overview-model.ts";
@@ -146,10 +146,7 @@ export function OverviewScreen(): JSX.Element {
 			subtitle={new Date(now).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
 			accessory={
 				overview !== null && attention.length === 0 ? (
-					<Chip tone="ok">
-						<StatusDot tone="ok" />
-						All systems normal
-					</Chip>
+					<Chip>All systems normal</Chip>
 				) : undefined
 			}
 			actions={
