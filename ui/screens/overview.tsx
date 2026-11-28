@@ -1,136 +1,262 @@
-import { useEffect, useRef, useState } from "preact/hooks";
-import type { ComponentChildren, JSX } from "preact";
-import { subscribeLogs } from "../api/logs.ts";
+import { useEffect, useMemo, useState } from "preact/hooks";
+import type { JSX } from "preact";
+import { callToListItem, listCalls, subscribeLogs } from "../api/logs.ts";
 import { getOverview } from "../api/overview.ts";
+import { getQuota } from "../api/quota.ts";
+import { getUsage } from "../api/usage.ts";
+import { clearAccountBench, clearModelBench } from "../api/providers.ts";
 import type {
-	OverviewBenchEntry,
-	OverviewExhaustedPool,
+	Call,
+	CallListItem,
 	OverviewFailedCall,
-	OverviewModelBenchEntry,
 	OverviewResponse,
+	PoolProjection,
+	UsageReport,
 } from "../api/types.ts";
-import { Card, CardHeader, Empty, Icon, ProviderLogo } from "../components.tsx";
-import { formatCount, formatPercent, formatRelative, formatTokens } from "../format.ts";
+import { Btn, Card, CardHeader, Empty, Icon, LiveDot, ProviderLogo, StatusDot } from "../components.tsx";
+import {
+	formatCount,
+	formatDuration,
+	formatRelative,
+	formatTokens,
+	formatTps,
+	UNKNOWN,
+} from "../format.ts";
 
-function BenchRow(props: { item: OverviewBenchEntry | OverviewModelBenchEntry; tone: "bad" | "low" }): JSX.Element {
-	const model = "model" in props.item ? props.item.model : null;
+const RECENT_CALLS = 8;
+const POOLS_SHOWN = 6;
+
+function SectionLink(props: { href: string; children: string }): JSX.Element {
 	return (
-		<div class="problem">
-			<span class={`dot ${props.tone}`} />
-			<ProviderLogo id={props.item.provider} size={18} />
-			<span class="p-name">{props.item.label}</span>
-			<span class="p-meta">
-				{props.item.provider}
-				{model !== null && ` · ${model}`}
-				{props.item.reason !== null && ` · ${props.item.reason}`}
-				{` · until ${formatRelative(props.item.until, Date.now())}`}
+		<a class="ov-link" href={props.href}>
+			{props.children}
+			<Icon name="chevronRight" size={12} />
+		</a>
+	);
+}
+
+function formatUsd(usd: number | null): string {
+	if (usd === null || !Number.isFinite(usd)) return UNKNOWN;
+	if (usd !== 0 && Math.abs(usd) < 0.01) return usd > 0 ? "<$0.01" : ">-$0.01";
+	return `$${usd.toFixed(2)}`;
+}
+
+function CallRow(props: { call: CallListItem; now: number }): JSX.Element {
+	const c = props.call;
+	return (
+		<div class="ov-call">
+			<LiveDot state={c.state} />
+			<span class="ov-call-model mono truncate" title={c.model}>{c.model}</span>
+			<span class="ov-call-acct truncate" title={c.accountLabel ?? c.accountId ?? ""}>
+				{c.accountLabel ?? c.accountId ?? UNKNOWN}
 			</span>
-			<span class="spacer" />
+			<span class="ov-call-num">{c.ttftMs === null ? UNKNOWN : formatDuration(c.ttftMs)}</span>
+			<span class="ov-call-num">{formatTps(c.tps)}</span>
+			<span class="ov-call-age">{formatRelative(c.startedAt, props.now)}</span>
 		</div>
 	);
 }
 
-function FailedCallRow(props: { item: OverviewFailedCall }): JSX.Element {
-	const c = props.item;
+function segmentTone(remaining: number | null): "ok" | "low" | "bad" | "dim" {
+	if (remaining === null) return "dim";
+	if (remaining <= 0) return "bad";
+	if (remaining < 0.2) return "low";
+	return "ok";
+}
+
+function PoolRow(props: { pool: PoolProjection; now: number }): JSX.Element {
+	const p = props.pool;
+	const sumPct = Math.round(p.remainingFraction * 100);
+	return (
+		<a class="ov-pool" href="#/quotas">
+			<ProviderLogo id={p.providerId} size={20} />
+			<span class="ov-pool-id">
+				<span class="ov-pool-name">{p.pool}</span>
+				<span class="ov-pool-meta">
+					{p.providerId} · {p.accountCount} account{p.accountCount === 1 ? "" : "s"}
+					{p.nextResetAt !== null && ` · resets ${formatRelative(p.nextResetAt, props.now)}`}
+				</span>
+			</span>
+			<span class="ov-stack">
+				{p.accounts.map((a) => {
+					const rem = a.usedFraction === null ? null : 1 - a.usedFraction;
+					return (
+						<i key={a.accountId} class={`stk-${segmentTone(rem)}`}>
+							<b style={{ width: `${rem === null ? 0 : Math.round(Math.min(1, Math.max(0, rem)) * 100)}%` }} />
+						</i>
+					);
+				})}
+			</span>
+			<span class="ov-pool-fig mono">
+				{sumPct}% <span class="dim">/ {p.accountCount * 100}%</span>
+			</span>
+		</a>
+	);
+}
+
+function Sparkline(props: { report: UsageReport | null }): JSX.Element {
+	const points = props.report?.series ?? [];
+	if (points.length === 0) return <div class="ov-spark-empty dim">no traffic in 24h</div>;
+	const W = 240;
+	const H = 36;
+	const max = Math.max(1, ...points.map((p) => p.requests));
+	const step = points.length > 1 ? W / (points.length - 1) : W;
+	const d = points
+		.map((p, i) => `${i === 0 ? "M" : "L"}${(i * step).toFixed(1)} ${(H - 3 - (p.requests / max) * (H - 6)).toFixed(1)}`)
+		.join(" ");
+	return (
+		<svg class="ov-spark" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+			<path d={d} fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+		</svg>
+	);
+}
+
+function AttentionRow(props: {
+	tone: "bad" | "warn";
+	provider: string;
+	name: string;
+	meta: string;
+	action?: JSX.Element;
+}): JSX.Element {
+	return (
+		<div class="ov-att">
+			<StatusDot tone={props.tone} />
+			<ProviderLogo id={props.provider} size={18} />
+			<span class="ov-att-name truncate" title={props.name}>{props.name}</span>
+			<span class="ov-att-meta truncate" title={props.meta}>{props.meta}</span>
+			<span class="spacer" />
+			{props.action}
+		</div>
+	);
+}
+
+function FailedCallAttention(props: { call: OverviewFailedCall; now: number }): JSX.Element {
+	const c = props.call;
 	const meta = [
 		c.provider,
 		c.accountLabel,
 		c.status !== null ? `HTTP ${c.status}` : null,
 		c.failure,
 		c.errorSummary,
-		formatRelative(c.startedAt, Date.now()),
+		formatRelative(c.startedAt, props.now),
 	].filter((part): part is string => part !== null && part !== "");
 	return (
-		<div class="problem">
-			<span class="dot bad" />
-			<ProviderLogo id={c.provider} size={18} />
-			<span class="p-name mono">{c.model}</span>
-			<span class="p-meta">{meta.join(" · ")}</span>
-			<span class="spacer" />
-		</div>
-	);
-}
-
-function PoolRow(props: { item: OverviewExhaustedPool }): JSX.Element {
-	const p = props.item;
-	const meta = [
-		p.providerId,
-		p.accountLabel ?? p.accountId,
-		p.model,
-		p.usedFraction !== null ? `${formatPercent(p.usedFraction)} used` : null,
-		p.resetAt !== null ? `resets ${formatRelative(p.resetAt, Date.now())}` : null,
-	].filter((part): part is string => part !== null && part !== "");
-	return (
-		<div class="problem">
-			<span class="dot low" />
-			<ProviderLogo id={p.providerId} size={18} />
-			<span class="p-name mono">{p.pool}</span>
-			<span class="p-meta">{meta.join(" · ")}</span>
-			<span class="spacer" />
-		</div>
-	);
-}
-
-function ProblemCard(props: {
-	title: string;
-	count: number;
-	empty: string;
-	children: ComponentChildren;
-}): JSX.Element {
-	return (
-		<Card>
-			<CardHeader title={props.title} sub={props.count === 0 ? props.empty : `${props.count} item${props.count === 1 ? "" : "s"}`} />
-			{props.count === 0 ? (
-				<div class="ok-banner"><Icon name="check" size={15} /> {props.empty}</div>
-			) : (
-				<div class="problem-list">{props.children}</div>
-			)}
-		</Card>
+		<AttentionRow
+			tone="bad"
+			provider={c.provider}
+			name={c.model}
+			meta={meta.join(" · ")}
+			action={<a class="chip chip-live chip-btn" href="#/logs">Logs</a>}
+		/>
 	);
 }
 
 export function OverviewScreen(): JSX.Element {
-	const [data, setData] = useState<OverviewResponse | null>(null);
+	const [overview, setOverview] = useState<OverviewResponse | null>(null);
+	const [pools, setPools] = useState<PoolProjection[] | null>(null);
+	const [usageToday, setUsageToday] = useState<UsageReport | null>(null);
+	const [usage24h, setUsage24h] = useState<UsageReport | null>(null);
+	const [calls, setCalls] = useState<CallListItem[]>([]);
+	const [live, setLive] = useState<Map<string, Call>>(new Map());
 	const [error, setError] = useState<string | null>(null);
-	const [inFlight, setInFlight] = useState(0);
+	const [now, setNow] = useState(() => Date.now());
+	const [clearing, setClearing] = useState<string | null>(null);
+
+	const load = () => {
+		getOverview()
+			.then(setOverview)
+			.catch((e) => setError(e instanceof Error ? e.message : "failed to load overview"));
+		getQuota()
+			.then((q) => setPools(q.pools))
+			.catch(() => setPools([]));
+		getUsage("today").then(setUsageToday).catch(() => {});
+		getUsage("24h").then(setUsage24h).catch(() => {});
+		listCalls({ limit: RECENT_CALLS, sort: "time", order: "desc" })
+			.then((page) => setCalls(page.calls))
+			.catch(() => {});
+	};
 
 	useEffect(() => {
-		getOverview()
-			.then(setData)
-			.catch((e) => setError(e instanceof Error ? e.message : "failed to load overview"));
+		load();
+		const t = setInterval(() => {
+			setNow(Date.now());
+			load();
+		}, 60_000);
+		return () => clearInterval(t);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 
-	// Live pill: count of pending/streaming calls from the log stream.
-	const liveIds = useRef(new Set<string>());
 	useEffect(() => {
 		const unsub = subscribeLogs({
 			onUpsert: (call) => {
-				const live = call.state === "pending" || call.state === "streaming";
-				const had = liveIds.current.has(call.id);
-				if (live && !had) {
-					liveIds.current.add(call.id);
-					setInFlight(liveIds.current.size);
-				} else if (!live && had) {
-					liveIds.current.delete(call.id);
-					setInFlight(liveIds.current.size);
+				if (call.state === "pending" || call.state === "streaming") {
+					setLive((m) => {
+						if (m.has(call.id)) return m;
+						const next = new Map(m);
+						next.set(call.id, call);
+						return next;
+					});
+					return;
 				}
+				setLive((m) => {
+					if (!m.has(call.id)) return m;
+					const next = new Map(m);
+					next.delete(call.id);
+					return next;
+				});
+				const item = callToListItem(call, Date.now());
+				setCalls((prev) => {
+					const idx = prev.findIndex((c) => c.id === call.id);
+					if (idx >= 0) {
+						const next = [...prev];
+						next[idx] = item;
+						return next;
+					}
+					return [item, ...prev].slice(0, RECENT_CALLS);
+				});
 			},
 			onDelete: (ids) => {
-				let changed = false;
-				for (const id of ids) if (liveIds.current.delete(id)) changed = true;
-				if (changed) setInFlight(liveIds.current.size);
+				const gone = new Set(ids);
+				setCalls((prev) => prev.filter((c) => !gone.has(c.id)));
+				setLive((m) => {
+					let changed = false;
+					const next = new Map(m);
+					for (const id of ids) if (next.delete(id)) changed = true;
+					return changed ? next : m;
+				});
 			},
 		});
 		return unsub;
 	}, []);
 
-	const problemCount = data === null
+	const rows = useMemo(() => {
+		const fetched = new Set(calls.map((c) => c.id));
+		const liveRows: CallListItem[] = [];
+		for (const call of live.values()) {
+			if (!fetched.has(call.id)) liveRows.push(callToListItem(call, now));
+		}
+		return [...liveRows, ...calls].sort((a, b) => b.startedAt - a.startedAt).slice(0, RECENT_CALLS);
+	}, [calls, live, now]);
+
+	const clearBench = async (key: string, fn: () => Promise<unknown>) => {
+		setClearing(key);
+		try {
+			await fn();
+			load();
+		} finally {
+			setClearing(null);
+		}
+	};
+
+	const attentionCount = overview === null
 		? 0
-		: data.accounts.broken.length +
-			data.accounts.benched.length +
-			data.accounts.modelBenches.length +
-			data.failedCalls.latest.length +
-			data.exhaustedPools.length;
+		: overview.accounts.benched.length + overview.accounts.modelBenches.length + overview.failedCalls.latest.length;
+	const brokenIds = useMemo(
+		() => new Set((overview?.accounts.broken ?? []).map((b) => b.accountId)),
+		[overview],
+	);
+	const cost = usageToday?.totals.cost.usd ?? null;
+	const shownPools = (pools ?? []).slice(0, POOLS_SHOWN);
 
 	return (
 		<div class="page">
@@ -139,50 +265,127 @@ export function OverviewScreen(): JSX.Element {
 					<h1 class="page-title">Overview</h1>
 					<p class="page-sub">{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</p>
 				</div>
-				{inFlight > 0 && <span class="chip chip-live"><span class="live-dot live" />{inFlight} in flight</span>}
+				{live.size > 0 && <span class="chip chip-live"><StatusDot tone="live" />{live.size} running</span>}
 			</header>
 
 			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
-			{data === null && error === null && <Empty title="Loading…" />}
+			{overview === null && error === null && <Empty title="Loading…" />}
 
-			{data !== null && (
+			{overview !== null && (
 				<>
-					{problemCount === 0 ? (
-						<div class="ok-banner" style={{ padding: "6px 0" }}>
-							<Icon name="check" size={17} /> All clear — no broken accounts, benches, recent failures or exhausted pools.
+					<Card>
+						<CardHeader
+							title="Live"
+							sub={live.size > 0 ? `${live.size} request${live.size === 1 ? "" : "s"} running now` : "No requests running"}
+							right={<SectionLink href="#/logs">Logs</SectionLink>}
+						/>
+						<div class="ov-call-head">
+							<span />
+							<span>Model</span>
+							<span>Account</span>
+							<span class="num">TTFT</span>
+							<span class="num">TPS</span>
+							<span class="num">Age</span>
 						</div>
-					) : (
-						<div class="grid-2">
-							<ProblemCard title="Broken accounts" count={data.accounts.broken.length} empty="No broken accounts">
-								{data.accounts.broken.map((b) => <BenchRow key={b.accountId} item={b} tone="bad" />)}
-							</ProblemCard>
-							<ProblemCard title="Benched accounts" count={data.accounts.benched.length} empty="Nothing benched">
-								{data.accounts.benched.map((b) => <BenchRow key={b.accountId} item={b} tone="low" />)}
-							</ProblemCard>
-							<ProblemCard title="Model benches" count={data.accounts.modelBenches.length} empty="No model benches">
-								{data.accounts.modelBenches.map((b) => <BenchRow key={`${b.accountId}:${b.model}`} item={b} tone="low" />)}
-							</ProblemCard>
-							<ProblemCard title="Failed requests · last hour" count={data.failedCalls.lastHour} empty="No failures in the last hour">
-								{data.failedCalls.latest.map((c) => <FailedCallRow key={c.id} item={c} />)}
-							</ProblemCard>
-							<ProblemCard title="Exhausted pools" count={data.exhaustedPools.length} empty="No exhausted pools">
-								{data.exhaustedPools.map((p) => <PoolRow key={`${p.providerId}:${p.accountId}:${p.pool}`} item={p} />)}
-							</ProblemCard>
-						</div>
-					)}
+						{rows.length === 0 ? (
+							<div class="dim" style={{ fontSize: "12.5px", padding: "6px 0" }}>No calls recorded yet.</div>
+						) : (
+							rows.map((c) => <CallRow key={c.id} call={c} now={now} />)
+						)}
+					</Card>
 
-					<div class="tiles">
-						<div class="tile">
-							<div class="tile-k">Requests today</div>
-							<div class="tile-v">{formatCount(data.today.requests)}</div>
-							<div class="tile-s">{data.today.failures} failed today · {data.failedCalls.lastHour} failed in the last hour</div>
+					<Card>
+						<CardHeader
+							title="Quota health"
+							sub="Remaining quota per pool, summed across accounts"
+							right={<SectionLink href="#/quotas">Quotas</SectionLink>}
+						/>
+						{pools === null ? (
+							<div class="dim" style={{ fontSize: "12.5px" }}>Loading…</div>
+						) : shownPools.length === 0 ? (
+							<div class="dim" style={{ fontSize: "12.5px" }}>No quota pools recorded yet.</div>
+						) : (
+							<>
+								{shownPools.map((p) => <PoolRow key={`${p.providerId}:${p.pool}`} pool={p} now={now} />)}
+								{pools.length > shownPools.length && (
+									<a class="ov-more" href="#/quotas">+{pools.length - shownPools.length} more pools</a>
+								)}
+							</>
+						)}
+					</Card>
+
+					<Card>
+						<CardHeader title="Today" sub="Requests, tokens and estimated cost" right={<SectionLink href="#/usage">Usage</SectionLink>} />
+						<div class="ov-today">
+							<p class="ov-today-line">
+								<strong>{formatCount(overview.today.requests)}</strong> requests
+								{" · "}<strong>{formatTokens(overview.today.totalTokens)}</strong> tokens
+								{" · "}<strong>{formatUsd(cost)}</strong> est.
+								{" · "}<strong class={overview.today.failures > 0 ? "ov-bad" : undefined}>{formatCount(overview.today.failures)}</strong> failed
+								{overview.failedCalls.lastHour > 0 && <span class="dim"> ({overview.failedCalls.lastHour} in the last hour)</span>}
+							</p>
+							<Sparkline report={usage24h} />
 						</div>
-						<div class="tile">
-							<div class="tile-k">Tokens today</div>
-							<div class="tile-v">{formatTokens(data.today.totalTokens)}</div>
-							<div class="tile-s">{formatTokens(data.today.inputTokens)} in · {formatTokens(data.today.outputTokens)} out</div>
-						</div>
-					</div>
+					</Card>
+
+					<Card>
+						<CardHeader
+							title="Attention"
+							sub={attentionCount === 0 ? "Nothing needs attention" : `${attentionCount} item${attentionCount === 1 ? "" : "s"}`}
+						/>
+						{attentionCount === 0 ? (
+							<div class="ok-banner"><Icon name="check" size={15} /> All clear — no benches or recent failures.</div>
+						) : (
+							<div class="ov-att-list">
+								{overview.accounts.benched.map((b) => {
+									const broken = brokenIds.has(b.accountId);
+									const meta = [
+										b.provider,
+										broken ? "broken" : "benched",
+										b.reason,
+										`until ${formatRelative(b.until, now)}`,
+									].filter((p): p is string => p !== null && p !== "").join(" · ");
+									return (
+										<AttentionRow
+											key={`acct:${b.accountId}`}
+											tone={broken ? "bad" : "warn"}
+											provider={b.provider}
+											name={b.label}
+											meta={meta}
+											action={
+												<Btn size="sm" disabled={clearing !== null} onClick={() => void clearBench(b.accountId, () => clearAccountBench(b.accountId))}>
+													{clearing === b.accountId ? "…" : "Clear"}
+												</Btn>
+											}
+										/>
+									);
+								})}
+								{overview.accounts.modelBenches.map((b) => {
+									const meta = [b.provider, b.reason, `until ${formatRelative(b.until, now)}`]
+										.filter((p): p is string => p !== null && p !== "")
+										.join(" · ");
+									const key = `model:${b.accountId}:${b.model}`;
+									return (
+										<AttentionRow
+											key={key}
+											tone="warn"
+											provider={b.provider}
+											name={`${b.label} · ${b.model}`}
+											meta={meta}
+											action={
+												<Btn size="sm" disabled={clearing !== null} onClick={() => void clearBench(key, () => clearModelBench(b.accountId, b.model))}>
+													{clearing === key ? "…" : "Clear"}
+												</Btn>
+											}
+										/>
+									);
+								})}
+								{overview.failedCalls.latest.map((c) => (
+									<FailedCallAttention key={c.id} call={c} now={now} />
+								))}
+							</div>
+						)}
+					</Card>
 				</>
 			)}
 		</div>
