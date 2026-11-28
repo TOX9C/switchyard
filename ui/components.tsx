@@ -19,11 +19,18 @@ export function providerColor(id: string): string {
 
 export function ProviderMark(props: { id: string; size?: number }): JSX.Element {
 	const size = props.size ?? 8;
+	// Large marks carry the provider's initial until real logos land.
+	const letter = size >= 16 ? props.id.charAt(0).toUpperCase() : null;
 	return (
 		<span
 			class="pmark"
-			style={{ background: providerColor(props.id), width: size, height: size }}
-		/>
+			style={{
+				background: providerColor(props.id),
+				width: size,
+				height: size,
+				...(letter === null ? {} : { display: "inline-grid", placeItems: "center", borderRadius: 6, color: "#000", fontSize: Math.round(size * 0.5), fontWeight: 600, flexShrink: 0 }),
+			}}
+		>{letter}</span>
 	);
 }
 

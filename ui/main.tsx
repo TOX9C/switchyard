@@ -7,6 +7,7 @@ import "./css/tables.css";
 import "./css/logs.css";
 import "./css/screens.css";
 import "./css/settings.css";
+import "./css/picker.css";
 import "./css/responsive.css";
 import { Icon, IconBtn, CopyButton } from "./components.tsx";
 import { OverviewScreen } from "./screens/overview.tsx";

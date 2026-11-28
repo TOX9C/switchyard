@@ -18,10 +18,19 @@ import type { AccountView, ProviderView } from "../api/types.ts";
 import { Btn, Card, Chip, Empty, Field, Icon, ProviderMark, Toggle } from "../components.tsx";
 import { formatDateTime, formatTimeLeft } from "../format.ts";
 import { OAuthBox } from "./oauth-box.tsx";
+import { AddProviderDialog } from "./add-provider.tsx";
 
+// Mirrors src/routing/strategies.ts STRATEGIES.
 const STRATEGIES = [
 	{ value: "round-robin", label: "Round robin" },
 	{ value: "fill-first", label: "Fill first" },
+	{ value: "priority", label: "Priority" },
+	{ value: "least-used", label: "Least used" },
+	{ value: "p2c", label: "Power of two choices" },
+	{ value: "random", label: "Random" },
+	{ value: "strict-random", label: "Strict random" },
+	{ value: "cost-optimized", label: "Cost optimized" },
+	{ value: "expiry-first", label: "Expiry first" },
 	{ value: "soonest-reset", label: "Soonest reset" },
 ] as const;
 
@@ -256,6 +265,7 @@ export function ProvidersScreen(): JSX.Element {
 	const [accounts, setAccounts] = useState<AccountView[]>([]);
 	const [error, setError] = useState<string | null>(null);
 	const [now, setNow] = useState(() => Date.now());
+	const [adding, setAdding] = useState(false);
 
 	const reload = () => {
 		Promise.all([getProviders(), getAccounts()])
@@ -287,12 +297,15 @@ export function ProvidersScreen(): JSX.Element {
 					<h1 class="page-title">Providers</h1>
 					<p class="page-sub">Accounts, benches and routing strategy per upstream</p>
 				</div>
+				<span class="spacer" style={{ flex: 1 }} />
+				<Btn variant="primary" onClick={() => setAdding(true)}><Icon name="plus" size={14} /> Add provider</Btn>
 			</header>
+			{adding && <AddProviderDialog onClose={() => setAdding(false)} onAdded={reload} />}
 
 			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
 			{providers === null && error === null && <Empty title="Loading…" />}
 			{providers !== null && providers.length === 0 && (
-				<Card><Empty icon="providers" title="No providers" sub="Providers are configured via provider_config settings." /></Card>
+				<Card><Empty icon="providers" title="No providers" sub="Use Add provider to connect one." /></Card>
 			)}
 			{(providers ?? []).map((p) => (
 				<ProviderCard
