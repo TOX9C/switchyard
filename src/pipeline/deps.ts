@@ -20,13 +20,16 @@ export const DEFAULT_SESSION_TTL_MS = 5 * 60_000;
 // byte, so the limit must sit well above that. CLIProxyAPI sets none at all.
 export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 300_000;
 export const MAX_ATTEMPTS = 8;
-// Once a stream is flowing, NVIDIA Kimi sometimes goes silent mid-generation
-// and its edge closes the socket ~300 s later. Healthy streams never pause
-// this long after the first event, so cut the attempt and recover instead.
-export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 90_000;
+// Silence mid-stream is normal: NVIDIA buffers a whole tool call and sends
+// it in one chunk, so a large write is minutes of silence (measured 2026-11-29:
+// 207 s, then 14 k chars of arguments) and NVIDIA itself closes after ~300 s
+// of silence. This guard only catches sockets that hang past that, and must
+// stay above NVIDIA's cut or it kills tool calls that would have succeeded.
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 600_000;
 // How many times one request may replay a reasoning-only stream on another
-// account after the client has already seen part of it.
-export const MAX_STREAM_REPLAYS = 2;
+// account after the client has already seen part of it. Each failed attempt
+// can cost ~5 min of silence, so one replay bounds the wait.
+export const MAX_STREAM_REPLAYS = 1;
 
 // Providers whose quota windows make soonest-reset the sensible default.
 const SOONEST_RESET_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
@@ -45,7 +48,7 @@ export type PipelineDeps = {
 	now?: () => number;
 	// Test overrides; unset reads routing.firstByteTimeoutMs / the 15s default.
 	firstByteTimeoutMs?: number;
-	// Test override; unset reads routing.streamIdleTimeoutMs / the 90s default.
+	// Test override; unset reads routing.streamIdleTimeoutMs / the 10 min default.
 	streamIdleTimeoutMs?: number;
 	keepAliveMs?: number;
 };
