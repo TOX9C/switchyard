@@ -11,6 +11,7 @@ import {
 	message,
 	parseJsonOrText,
 	type AttemptExec,
+	type AttemptOutcome,
 } from "./outcomes.ts";
 import {
 	loadCandidates,
@@ -19,7 +20,13 @@ import {
 	type Prepared,
 } from "./prepare.ts";
 import { KEEP_ALIVE_MS, pumpStream, readAllText, type StreamSink } from "./stream.ts";
-import { createSelectorCache, firstByteTimeoutMs, type PipelineDeps } from "./deps.ts";
+import {
+	createSelectorCache,
+	firstByteTimeoutMs,
+	MAX_STREAM_REPLAYS,
+	streamIdleTimeoutMs,
+	type PipelineDeps,
+} from "./deps.ts";
 import { createUsageTracker } from "../routing/usage.ts";
 
 export type { PipelineInput } from "./prepare.ts";
@@ -166,6 +173,8 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			};
 			const fbTimeoutMs = deps.firstByteTimeoutMs ?? firstByteTimeoutMs(db);
 			const kaMs = deps.keepAliveMs ?? KEEP_ALIVE_MS;
+			const idleMs = deps.streamIdleTimeoutMs ?? streamIdleTimeoutMs(db);
+			let replaysLeft = MAX_STREAM_REPLAYS;
 			const exec: AttemptExec = async ({ upstream, signal, onClientEvent, onFirstByte }) => {
 				if (upstream.body === null) {
 					return { kind: "network", message: "upstream returned no body" };
@@ -184,30 +193,36 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					now,
 					onClientEvent,
 					onFirstByte,
+					idleTimeoutMs: idleMs,
 				});
 				if (pumped.clientGone || signal.aborted) return { kind: "cancelled" };
-				const base = {
-					clientResponse: pumped.clientEvents as SseEvent[],
-					upstreamResponse: pumped.rawText,
-				};
-				if (pumped.readError !== null) {
-					if (pumped.wroteClientEvent) {
-						return {
-							kind: "stream_truncated",
-							summary: `upstream stream failed: ${message(pumped.readError)}`,
-							committed: true,
-							...base,
-						};
+				const truncated = (summary: string, reason: string): AttemptOutcome => {
+					// The loop retries an uncommitted truncation on the next
+					// account. Output the client already saw commits the attempt
+					// unless it was reasoning only, which a short notice bridges.
+					const notice =
+						pumped.wroteClientEvent && replaysLeft > 0 ? (streamTranslator.replayNotice?.(reason) ?? null) : null;
+					if (notice !== null) {
+						replaysLeft -= 1;
+						for (const event of notice) countingSink.write(event);
 					}
-					return { kind: "network", message: message(pumped.readError) };
-				}
-				if (!pumped.terminated) {
 					return {
 						kind: "stream_truncated",
-						summary: "upstream stream ended before the terminal frame",
-						committed: pumped.wroteClientEvent,
-						...base,
+						summary,
+						committed: pumped.wroteClientEvent && notice === null,
+						clientResponse: pumped.clientEvents as SseEvent[],
+						upstreamResponse: pumped.rawText,
 					};
+				};
+				// A terminal frame (seen or recovered by the translator) means the
+				// client holds a complete answer, even if the read then failed.
+				if (pumped.readError !== null && !pumped.terminated) {
+					if (!pumped.wroteClientEvent) return { kind: "network", message: message(pumped.readError) };
+					const reason = message(pumped.readError);
+					return truncated(`upstream stream failed: ${reason}`, reason);
+				}
+				if (!pumped.terminated) {
+					return truncated("upstream stream ended before the terminal frame", "upstream stream ended early");
 				}
 				return {
 					kind: "success",

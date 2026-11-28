@@ -45,19 +45,29 @@ export async function pumpStream(options: {
 	onClientEvent?: () => void;
 	// Called once, when the first upstream SSE event arrives.
 	onFirstByte?: () => void;
+	// After the first upstream event, a gap longer than this cancels the
+	// upstream and reports a stall as readError. Unset never cuts.
+	idleTimeoutMs?: number;
 }): Promise<StreamPumpResult> {
 	const keepAliveMs = options.keepAliveMs ?? KEEP_ALIVE_MS;
 	const now = options.now ?? (() => Date.now());
 	const limit = options.artifactLimit ?? ARTIFACT_TEXT_LIMIT;
 	const decoder = new TextDecoder();
-	const iterator = parseSse(options.upstream, options.signal)[Symbol.asyncIterator]();
+	const idleTimeoutMs = options.idleTimeoutMs;
+	const stall = new AbortController();
+	const iterator = parseSse(options.upstream, AbortSignal.any([options.signal, stall.signal]))[
+		Symbol.asyncIterator
+	]();
 	const clientEvents: SseEvent[] = [];
 	const rawParts: string[] = [];
 	let rawLength = 0;
 	let clientLength = 0;
 	let wroteClientEvent = false;
 	let clientGone = false;
-	let lastClientWrite = now();
+	// Last write or keep-alive the client saw, so keep-alives stay one per
+	// keepAliveMs even when the loop wakes more often for the idle deadline.
+	let lastClientActivity = now();
+	let lastUpstreamAt: number | null = null;
 	let pending: Promise<IteratorResult<SseEvent>> | null = iterator.next();
 	let readError: unknown = null;
 	let firstByteSent = false;
@@ -69,7 +79,7 @@ export async function pumpStream(options: {
 			return;
 		}
 		wroteClientEvent = true;
-		lastClientWrite = now();
+		lastClientActivity = now();
 		if (clientLength < limit) {
 			clientEvents.push(event);
 			clientLength += event.data.length + (event.event?.length ?? 0);
@@ -80,9 +90,13 @@ export async function pumpStream(options: {
 	try {
 		for (;;) {
 			if (pending === null) break;
+			const idleDeadline =
+				idleTimeoutMs === undefined || lastUpstreamAt === null ? null : lastUpstreamAt + idleTimeoutMs;
+			const keepAliveDue = lastClientActivity + keepAliveMs;
+			const wakeAt = idleDeadline === null ? keepAliveDue : Math.min(keepAliveDue, idleDeadline);
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const tick = new Promise<{ kind: "tick" }>((resolve) => {
-				timer = setTimeout(() => resolve({ kind: "tick" }), keepAliveMs);
+				timer = setTimeout(() => resolve({ kind: "tick" }), Math.max(0, wakeAt - now()));
 				timer.unref?.();
 			});
 			let winner: { kind: "next"; result: IteratorResult<SseEvent> } | { kind: "tick" };
@@ -94,11 +108,18 @@ export async function pumpStream(options: {
 			} catch (error) {
 				readError = error;
 				break;
+			} finally {
+				clearTimeout(timer);
 			}
-			clearTimeout(timer);
 			if (winner.kind === "tick") {
-				if (!wroteClientEvent || now() - lastClientWrite >= keepAliveMs) {
+				if (idleDeadline !== null && now() >= idleDeadline) {
+					readError = new Error(`upstream stalled: no data for ${formatMs(idleTimeoutMs!)}`);
+					stall.abort();
+					break;
+				}
+				if (now() >= keepAliveDue) {
 					options.sink.keepAlive();
+					lastClientActivity = now();
 				}
 				continue;
 			}
@@ -108,6 +129,7 @@ export async function pumpStream(options: {
 			pending = done ? null : iterator.next();
 			if (done) break;
 			const value = result.value as SseEvent;
+			lastUpstreamAt = now();
 			if (!firstByteSent) {
 				firstByteSent = true;
 				options.onFirstByte?.();
@@ -145,6 +167,10 @@ export async function pumpStream(options: {
 		clientGone,
 		readError,
 	};
+}
+
+function formatMs(ms: number): string {
+	return ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
 }
 
 // Reads a non-stream upstream body to text. Aborts with the request signal.

@@ -27,6 +27,10 @@ export type StreamEnd = {
 export interface StreamTranslator {
 	push(event: SseEvent): SseEvent[];
 	finish(): StreamEnd;
+	// When the client has seen only reasoning so far, a failed attempt can be
+	// replayed on another account: returns the events that tell the client a
+	// retry follows. Null (or absent) means the output cannot be replayed.
+	replayNotice?(reason: string): SseEvent[] | null;
 }
 
 export interface Translator {
