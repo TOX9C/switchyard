@@ -50,6 +50,22 @@ export const SUBSCRIPTION_ENTRIES: readonly CatalogEntry[] = [
 		methods: ["device-code", "token-import"],
 		description: "Kimi Code subscription: device-code sign-in, or paste the Kimi CLI auth file.",
 	},
+	{
+		id: "xai",
+		name: "xAI (Grok)",
+		logo: "xai",
+		group: "subscription",
+		methods: ["device-code", "token-import"],
+		description: "Grok subscription via xAI device-code sign-in or a CLIProxyAPI xAI auth file.",
+	},
+	{
+		id: "devin",
+		name: "Devin",
+		logo: "devin",
+		group: "subscription",
+		methods: ["oauth", "token-import"],
+		description: "Devin (Cognition) subscription via PKCE sign-in or a pasted session token.",
+	},
 ];
 
 export const API_KEY_ENTRIES: readonly CatalogEntry[] = [
@@ -108,10 +124,10 @@ export const API_KEY_ENTRIES: readonly CatalogEntry[] = [
 		keyUrl: "https://console.mistral.ai/api-keys",
 	}),
 	apiKeyEntry({
-		id: "xai",
-		name: "xAI",
+		id: "xai-api",
+		name: "xAI API",
 		logo: "xai",
-		description: "Grok models on the xAI API.",
+		description: "Grok models on the pay-as-you-go xAI API (the Grok subscription is the separate xAI entry).",
 		baseUrl: "https://api.x.ai/v1",
 		protocol: "openai-chat",
 		keyUrl: "https://console.x.ai/",

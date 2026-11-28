@@ -7,6 +7,8 @@ import { claudeCodeFlow } from "./claude-flow.ts";
 import { codexSignInFlow } from "./codex.ts";
 import { copilotSignInFlow } from "./copilot.ts";
 import { kimiSignInFlow } from "./kimi.ts";
+import { createDevinFlow } from "./devin.ts";
+import { createXaiFlow } from "./xai.ts";
 
 export const SIGN_IN_FLOWS: readonly SignInFlow[] = [
 	antigravityFlow,
@@ -14,6 +16,8 @@ export const SIGN_IN_FLOWS: readonly SignInFlow[] = [
 	codexSignInFlow,
 	copilotSignInFlow,
 	kimiSignInFlow,
+	createXaiFlow(),
+	createDevinFlow(),
 ];
 
 // Stored account provider ids that share another provider's flow. "agy" is

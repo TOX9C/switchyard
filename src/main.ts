@@ -11,6 +11,8 @@ import { createClaudeCodeExecutor } from "./providers/claude-code.ts";
 import { createCodexExecutor } from "./providers/codex.ts";
 import { createCopilotExecutor } from "./providers/copilot.ts";
 import { createKimiExecutor } from "./providers/kimi.ts";
+import { createDevinExecutor } from "./providers/devin.ts";
+import { createXaiExecutor } from "./providers/xai.ts";
 import type { Protocol } from "./protocols/types.ts";
 import { createCallRecorder } from "./logs/recorder.ts";
 import { createBindingCache } from "./routing/bindings.ts";
@@ -58,6 +60,8 @@ export async function main(): Promise<void> {
 		createCodexExecutor(),
 		createCopilotExecutor(),
 		createKimiExecutor(),
+		createDevinExecutor(),
+		createXaiExecutor(),
 	]);
 	const recorder = createCallRecorder({ db, dataDir: config.dataDir });
 	const bindings = createBindingCache({ ttlMs: () => sessionTtlMs(db) });
