@@ -219,12 +219,17 @@ export function LogsScreen(): JSX.Element {
 	};
 	const total = page?.total ?? 0;
 	const index = selection.selected === null ? -1 : ids.indexOf(selection.selected);
+	const failed = error?.kind === "load" && calls.length === 0;
+	const subtitle =
+		failed ? "Calls unavailable"
+		: page === null || (loading && rows.length === 0) ? "Loading…"
+		: `${total.toLocaleString("en-US")} calls${live.size > 0 ? ` · ${live.size} running` : ""}`;
 	const rowsProps = { rows, selected: selection.selected, entering, onOpen: selection.open, loading };
 
 	return (
 		<Page
 			title="Logs"
-			subtitle={page === null || (loading && rows.length === 0) ? "Loading…" : `${total.toLocaleString("en-US")} calls${live.size > 0 ? ` · ${live.size} running` : ""}`}
+			subtitle={subtitle}
 			actions={
 				<div class="logs-actions">
 					<SegmentedControl<StateFilter> label="Call state" options={STATE_OPTIONS} value={filters.state} onChange={(state) => patch({ state })} />
@@ -250,7 +255,7 @@ export function LogsScreen(): JSX.Element {
 				<LogsTable {...rowsProps} sort={sort} onSort={(key) => setSort((s) => nextSort(s, key))} />
 			)}
 
-			{calls.length < total && (
+			{calls.length > 0 && calls.length < total && (
 				<div class="load-more">
 					<Button onClick={() => void load(calls.length, true)} disabled={loading}>
 						{loading ? "Loading…" : `Load more · ${calls.length.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`}
