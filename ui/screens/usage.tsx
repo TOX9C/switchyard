@@ -1,22 +1,14 @@
-import { Fragment } from "preact";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getUsage } from "../api/usage.ts";
 import { getPricing, refreshPricing, type PricingResponse } from "../api/pricing.ts";
-import type { UsageBucket, UsageDir, UsageGroupNode, UsageRange, UsageReport, UsageSort } from "../api/types.ts";
-import { Button, Card, CardHeader, EmptyState, Icon, ProviderLogo, SegmentedControl, SortHeader, Page } from "../components.tsx";
+import type { UsageDir, UsageRange, UsageReport, UsageSort } from "../api/types.ts";
+import { Button, Card, EmptyState, Icon, Page, SegmentedControl, Skeleton, toast } from "../components.tsx";
 import { formatCount, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
-import {
-	compareUsageNodes,
-	costLabel,
-	formatCost,
-	inputTitle,
-	modelPart,
-	outputTitle,
-	providerOf,
-	regroupByAccount,
-	totalTokens,
-} from "./usage-tree.ts";
+import { Banner } from "./usage-banner.tsx";
+import { UsageHero } from "./usage-hero.tsx";
+import { UsageList, type GroupBy } from "./usage-list.tsx";
+import { formatCost } from "./usage-tree.ts";
 
 const RANGES: readonly { value: UsageRange; label: string }[] = [
 	{ value: "today", label: "Today" },
@@ -28,220 +20,86 @@ const RANGES: readonly { value: UsageRange; label: string }[] = [
 
 const RANGE_TEXT: Record<UsageRange, string> = {
 	today: "today",
-	"24h": "the last 24 hours",
-	"7d": "the last 7 days",
-	"30d": "the last 30 days",
-	all: "all recorded history",
+	"24h": "in the last 24 hours",
+	"7d": "in the last 7 days",
+	"30d": "in the last 30 days",
+	all: "in recorded history",
 };
 
-const GROUPS = [
-	{ value: "provider", label: "Provider" },
-	{ value: "account", label: "Account" },
-] as const;
-type GroupBy = (typeof GROUPS)[number]["value"];
-
-// ---- series chart ----
-
-function bucketLabel(at: string, bucket: UsageBucket, full = false): string {
-	const [day, time] = at.split("T");
-	const [y, m, d] = (day ?? at).split("-").map(Number);
-	const date = new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1).toLocaleDateString("en-US", { month: "short", day: "numeric" });
-	if (bucket === "hour" && time !== undefined) return full ? `${date} ${time.slice(0, 2)}:00` : `${time.slice(0, 2)}:00`;
-	return date;
+function plural(n: number, word: string): string {
+	return `${formatCount(n)} ${word}${n === 1 ? "" : "s"}`;
 }
 
-function TokenChart(props: { report: UsageReport }): JSX.Element {
-	const { report } = props;
-	const points = report.series;
-	const max = points.reduce((m, p) => Math.max(m, p.inputTokens + p.outputTokens), 0);
-	const step = Math.max(1, Math.ceil(points.length / 14));
+function rangeSubtitle(report: UsageReport): string {
+	const head = `${plural(report.totals.requests, "request")} ${RANGE_TEXT[report.range]}`;
+	if (report.fromDay === null) return head;
+	const span = report.toDay !== null && report.toDay !== report.fromDay ? `${report.fromDay} to ${report.toDay}` : report.fromDay;
+	return `${head} · ${span}`;
+}
+
+function Stat(props: { label: string; value: string; detail?: JSX.Element | string | null; tone?: "bad" }): JSX.Element {
 	return (
-		<Card>
-			<CardHeader
-				title="Tokens"
-				sub={report.bucket === "hour" ? "per hour" : "per day"}
-				right={max > 0 ? <span class="mono u-dim">{formatTokens(max)} peak</span> : undefined}
+		<div class="u-stat">
+			<span class="u-stat-k">{props.label}</span>
+			<span class="u-stat-v">{props.value}</span>
+			{props.detail !== undefined && props.detail !== null && <span class={`u-stat-d${props.tone === "bad" ? " bad" : ""}`}>{props.detail}</span>}
+		</div>
+	);
+}
+
+function StatRow(props: { report: UsageReport; pricing: PricingResponse | null }): JSX.Element {
+	const t = props.report.totals;
+	const stamp = props.pricing !== null && props.pricing.snapshot.fetchedAt !== "" ? props.pricing.snapshot.fetchedAt.slice(0, 10) : null;
+	const costDetail = [
+		t.cost.unpricedTokens > 0 ? `${formatTokens(t.cost.unpricedTokens)} unpriced` : null,
+		stamp !== null ? `prices ${stamp}` : null,
+	]
+		.filter((s) => s !== null)
+		.join(" · ");
+	return (
+		<Card class="u-stats">
+			<Stat label="Requests" value={formatCount(t.requests)} detail={t.failures > 0 ? `${formatCount(t.failures)} failed` : null} tone={t.failures > 0 ? "bad" : undefined} />
+			<Stat
+				label="Input tokens"
+				value={formatTokens(t.input.total)}
+				detail={`${formatTokens(t.input.cacheRead)} cached · ${formatTokens(t.input.uncached)} uncached · ${formatTokens(t.input.cacheWrite)} written`}
 			/>
-			<div class="u-plot">
-				{points.map((p, i) => {
-					const tokens = p.inputTokens + p.outputTokens;
-					const pct = max > 0 && tokens > 0 ? Math.max(1.5, (tokens / max) * 100) : 0;
-					return (
-						<div class="u-col" key={p.at}>
-							<div class="u-barzone">
-								{tokens > 0 && (
-									<div class="u-bar" style={{ height: `${pct}%` }}>
-										<span class="u-tip">
-											{bucketLabel(p.at, report.bucket, true)} · {formatTokens(tokens)} tokens<br />
-											{formatCount(p.requests)} requests{p.failures > 0 ? ` · ${formatCount(p.failures)} failed` : ""}
-											<br />in {formatTokens(p.inputTokens)} · out {formatTokens(p.outputTokens)}
-										</span>
-									</div>
-								)}
-							</div>
-							<div class="u-lab">{i % step === 0 || i === points.length - 1 ? bucketLabel(p.at, report.bucket) : ""}</div>
-						</div>
-					);
-				})}
-			</div>
+			<Stat label="Output tokens" value={formatTokens(t.output.total)} detail={`${formatTokens(t.output.reasoning)} reasoning`} />
+			<Stat label="Estimated cost" value={t.cost.usd === null ? UNKNOWN : formatCost(t.cost.usd)} detail={costDetail === "" ? null : costDetail} />
+			<Stat label="Speed" value={`${formatTps(t.tokensPerSecond)}`} detail="tokens per second" />
+			<Stat label="Time to first token" value={formatDuration(t.meanTtftMs)} detail="mean" />
 		</Card>
 	);
 }
 
-// ---- breakdown table ----
-
-function costCell(n: UsageGroupNode): JSX.Element {
-	const { text, unpriced } = costLabel(n);
-	const title = unpriced > 0 ? `${formatTokens(unpriced)} tokens unpriced` : undefined;
+function LoadingState(): JSX.Element {
 	return (
-		<span title={title}>
-			{text}
-			{unpriced > 0 && <span class="u-cost-sub">{n.cost.usd === null ? "unpriced" : `+${formatTokens(unpriced)} unpriced`}</span>}
-		</span>
-	);
-}
-
-function NodeRows(props: {
-	node: UsageGroupNode;
-	depth: number;
-	path: string[];
-	groupBy: GroupBy;
-	grandTotal: number;
-	isOpen: (path: string[], depth: number) => boolean;
-	onToggle: (path: string[], depth: number) => void;
-}): JSX.Element {
-	const { node, depth, path, groupBy, grandTotal, isOpen, onToggle } = props;
-	const pathKey = [...path, node.key];
-	const hasChildren = node.children.length > 0;
-	const open = hasChildren && isOpen(pathKey, depth);
-	const share = grandTotal > 0 ? (totalTokens(node) / grandTotal) * 100 : 0;
-	// depth 1 rows are always "provider/model" keys in both modes.
-	const display = depth === 1 ? modelPart(node.key) : node.key;
-	const dimmed = display === "(all models)" || display === "(unknown)";
-
-	return (
-		<Fragment key={pathKey.join("›")}>
-			<tr class={depth === 0 ? "u-l0" : ""}>
-				<td class="u-name">
-					<span class="u-name-in" style={{ paddingLeft: `${depth * 18}px` }}>
-						{hasChildren ? (
-							<button
-								type="button"
-								class={open ? "u-chev on" : "u-chev"}
-								aria-label={open ? "collapse" : "expand"}
-								onClick={() => onToggle(pathKey, depth)}
-							>
-								<Icon name="chevronRight" size={12} />
-							</button>
-						) : (
-							<span class="u-chev u-chev-sp" />
-						)}
-						{depth === 0 && groupBy === "provider" && <ProviderLogo id={node.key} size={20} />}
-						{depth === 1 && node.key.includes("/") && <ProviderLogo id={providerOf(node.key)} size={14} />}
-						<span class={dimmed ? "mono u-dim u-trunc" : depth === 0 && groupBy === "provider" ? "u-pname" : "mono u-trunc"} title={node.key}>
-							{display}
-						</span>
-					</span>
-				</td>
-				<td class="num" title={node.failures > 0 ? `${formatCount(node.failures)} failed` : undefined}>
-					{formatCount(node.requests)}
-				</td>
-				<td class="num" title={inputTitle(node)}>{formatTokens(node.input.total)}</td>
-				<td class="num" title={outputTitle(node)}>{formatTokens(node.output.total)}</td>
-				<td class="num u-tok">{formatTokens(totalTokens(node))}</td>
-				<td class="num u-cost">{costCell(node)}</td>
-				<td class="u-share-td">
-					<div class="u-share">
-						<span class="u-share-bar"><i style={{ width: `${Math.min(100, share)}%` }} /></span>
-						<span class="u-share-pct">{share >= 0.05 ? `${share < 10 ? share.toFixed(1) : Math.round(share)}%` : ""}</span>
+		<>
+			<Card class="u-stats">
+				{Array.from({ length: 6 }, (_, i) => (
+					<div class="u-stat" key={i}>
+						<Skeleton rows={2} height={12} />
 					</div>
-				</td>
-			</tr>
-			{open &&
-				node.children.map((c) => (
-					<NodeRows
-						key={JSON.stringify([...pathKey, c.key])}
-						node={c}
-						depth={depth + 1}
-						path={pathKey}
-						groupBy={groupBy}
-						grandTotal={grandTotal}
-						isOpen={isOpen}
-						onToggle={onToggle}
-					/>
 				))}
-		</Fragment>
+			</Card>
+			<Card>
+				<Skeleton height={232} />
+			</Card>
+			<Card>
+				<Skeleton rows={6} height={16} />
+			</Card>
+		</>
 	);
 }
 
-function Breakdown(props: {
-	report: UsageReport;
-	groupBy: GroupBy;
-	onGroupBy: (g: GroupBy) => void;
-	sort: UsageSort;
-	dir: UsageDir;
-	onSort: (col: UsageSort) => void;
-}): JSX.Element {
-	const { report, groupBy, onGroupBy, sort, dir, onSort } = props;
-	const roots = useMemo(() => {
-		if (groupBy === "provider") return report.groups;
-		return regroupByAccount(report.groups).sort((a, b) => compareUsageNodes(a, b, sort, dir));
-	}, [report, groupBy, sort, dir]);
-
-	const [openMap, setOpenMap] = useState<ReadonlyMap<string, boolean>>(new Map());
-	// Provider mode opens provider+model rows; account mode opens accounts.
-	const defaultDepth = groupBy === "provider" ? 2 : 1;
-	const isOpen = (path: string[], depth: number) => openMap.get(JSON.stringify(path)) ?? depth < defaultDepth;
-	const onToggle = (path: string[], depth: number) => {
-		const k = JSON.stringify(path);
-		setOpenMap((m) => {
-			const next = new Map(m);
-			next.set(k, !(m.get(k) ?? depth < defaultDepth));
-			return next;
-		});
-	};
-
-	return (
-		<Card>
-			<CardHeader
-				title="Breakdown"
-				sub={groupBy === "provider" ? "provider → model → account" : "account → model"}
-				right={<SegmentedControl options={GROUPS} value={groupBy} onChange={onGroupBy} />}
-			/>
-			<div class="tbl-wrap">
-				<table class="tbl u-tbl">
-					<thead>
-						<tr>
-							<SortHeader label="Name" column="name" active={sort} dir={dir} onSort={onSort} />
-							<SortHeader label="Requests" column="requests" active={sort} dir={dir} onSort={onSort} align="right" />
-							<th class="num">Input</th>
-							<th class="num">Output</th>
-							<SortHeader label="Tokens" column="tokens" active={sort} dir={dir} onSort={onSort} align="right" />
-							<SortHeader label="Est. cost" column="cost" active={sort} dir={dir} onSort={onSort} align="right" />
-							<th class="num">Share</th>
-						</tr>
-					</thead>
-					<tbody>
-						{roots.map((n) => (
-							<NodeRows
-								key={JSON.stringify([n.key])}
-								node={n}
-								depth={0}
-								path={[]}
-								groupBy={groupBy}
-								grandTotal={totalTokens(report.totals)}
-								isOpen={isOpen}
-								onToggle={onToggle}
-							/>
-						))}
-					</tbody>
-				</table>
-			</div>
-		</Card>
-	);
+function honestNotes(report: UsageReport): string[] {
+	const t = report.totals;
+	const notes: string[] = [];
+	if (t.inconsistentRequests > 0) notes.push(`${plural(t.inconsistentRequests, "request")} with inconsistent token totals`);
+	if (t.unknownUsageRequests > 0) notes.push(`${plural(t.unknownUsageRequests, "request")} with unknown usage`);
+	if (t.unclassified > 0) notes.push(`${formatTokens(t.unclassified)} unclassified tokens`);
+	return notes;
 }
-
-// ---- screen ----
 
 export function UsageScreen(): JSX.Element {
 	const [range, setRange] = useState<UsageRange>("today");
@@ -249,23 +107,36 @@ export function UsageScreen(): JSX.Element {
 	const [sort, setSort] = useState<UsageSort>("tokens");
 	const [dir, setDir] = useState<UsageDir>("desc");
 	const [report, setReport] = useState<UsageReport | null>(null);
+	const [loading, setLoading] = useState(true);
 	const [pricing, setPricing] = useState<PricingResponse | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const [refreshNote, setRefreshNote] = useState<string | null>(null);
 	const [refreshing, setRefreshing] = useState(false);
 	const [nonce, setNonce] = useState(0);
 
 	useEffect(() => {
 		const ac = new AbortController();
+		setLoading(true);
 		getUsage(range, ac.signal, { sort, dir })
-			.then((r) => { setReport(r); setError(null); })
-			.catch((e) => { if (!ac.signal.aborted) setError(e instanceof Error ? e.message : "failed to load usage"); });
+			.then((r) => {
+				setReport(r);
+				setError(null);
+				setLoading(false);
+			})
+			.catch((e: unknown) => {
+				if (ac.signal.aborted) return;
+				setError(e instanceof Error ? e.message : "Could not load usage");
+				setLoading(false);
+			});
 		return () => ac.abort();
 	}, [range, sort, dir, nonce]);
 
 	useEffect(() => {
 		const ac = new AbortController();
-		getPricing(ac.signal).then(setPricing).catch(() => { /* pricing is optional context */ });
+		getPricing(ac.signal)
+			.then(setPricing)
+			.catch(() => {
+				// Pricing only adds the snapshot date; the screen works without it.
+			});
 		return () => ac.abort();
 	}, []);
 
@@ -279,42 +150,30 @@ export function UsageScreen(): JSX.Element {
 
 	const onRefreshPrices = async () => {
 		setRefreshing(true);
-		setRefreshNote(null);
 		try {
 			const res = await refreshPricing();
-			setRefreshNote(
-				`Prices refreshed — ${formatCount(res.checked)} models checked, ${formatCount(res.priced)} priced` +
-					(res.unpriced > 0 ? `, ${formatCount(res.unpriced)} still unpriced` : "") +
-					(res.keptManual > 0 ? `, ${formatCount(res.keptManual)} manual overrides kept` : "") +
-					".",
+			toast(
+				`Prices refreshed: ${formatCount(res.priced)} of ${formatCount(res.checked)} models priced` +
+					(res.unpriced > 0 ? `, ${formatCount(res.unpriced)} unpriced` : "") +
+					(res.keptManual > 0 ? `, ${formatCount(res.keptManual)} manual kept` : ""),
 			);
 			setNonce((n) => n + 1);
-			void getPricing().then(setPricing).catch(() => {});
+			void getPricing().then(setPricing).catch(() => undefined);
 		} catch (e) {
-			setRefreshNote(e instanceof Error ? e.message : "price refresh failed");
+			toast(e instanceof Error ? `Price refresh failed: ${e.message}` : "Price refresh failed", "bad");
 		} finally {
 			setRefreshing(false);
 		}
 	};
 
-	const totals = report?.totals ?? null;
-	const honestNotes: string[] = [];
-	if (totals !== null) {
-		if (totals.inconsistentRequests > 0) honestNotes.push(`${formatCount(totals.inconsistentRequests)} request${totals.inconsistentRequests === 1 ? "" : "s"} with inconsistent token totals`);
-		if (totals.unknownUsageRequests > 0) honestNotes.push(`${formatCount(totals.unknownUsageRequests)} request${totals.unknownUsageRequests === 1 ? "" : "s"} with unknown usage`);
-		if (totals.unclassified > 0) honestNotes.push(`${formatTokens(totals.unclassified)} unclassified tokens`);
-	}
-	const noData = report !== null && totals !== null && totals.requests === 0 && report.groups.length === 0;
-	const priceStamp = pricing !== null && pricing.snapshot.fetchedAt !== "" ? pricing.snapshot.fetchedAt.slice(0, 10) : null;
+	const notes = report === null ? [] : honestNotes(report);
+	const noData = report !== null && report.totals.requests === 0 && report.groups.length === 0;
+	const stale = loading && report !== null;
 
 	return (
 		<Page
 			title="Usage"
-			subtitle={
-				report !== null
-					? `${RANGE_TEXT[report.range]}${report.fromDay !== null ? ` · ${report.fromDay}${report.toDay !== null && report.toDay !== report.fromDay ? ` → ${report.toDay}` : ""}` : ""}`
-					: "Token and request accounting"
-			}
+			subtitle={report !== null ? rangeSubtitle(report) : undefined}
 			actions={
 				<>
 					<SegmentedControl label="Range" options={RANGES} value={range} onChange={setRange} />
@@ -324,65 +183,49 @@ export function UsageScreen(): JSX.Element {
 				</>
 			}
 		>
-
-			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
-			{refreshNote !== null && <div class="note"><Icon name="check" size={14} /> {refreshNote}</div>}
-			{honestNotes.length > 0 && (
-				<div class="note">
-					<Icon name="alert" size={14} />
-					<span>Imported history is counted as recorded: {honestNotes.join(" · ")}. These are not estimated or zeroed.</span>
-				</div>
+			{error !== null && (
+				<Banner tone="bad" action={<Button size="sm" onClick={() => setNonce((n) => n + 1)}>Retry</Button>}>
+					Couldn't load usage. {error}
+				</Banner>
+			)}
+			{notes.length > 0 && (
+				<Banner tone="warn">
+					Imported history is counted as recorded, not estimated: {notes.join(" · ")}.
+				</Banner>
 			)}
 
-			{totals !== null && (
-				<div class="u-summary">
-					<span class="u-stat">
-						<span class="u-k">requests</span> <span class="u-v">{formatCount(totals.requests)}</span>
-						{totals.failures > 0 && <span class="u-v u-bad"> · {formatCount(totals.failures)} failed</span>}
-					</span>
-					<span class="u-stat">
-						<span class="u-k">in</span> <span class="u-v">{formatTokens(totals.input.total)}</span>
-						<span class="u-dim"> ({formatTokens(totals.input.uncached)} uncached · {formatTokens(totals.input.cacheRead)} cached · {formatTokens(totals.input.cacheWrite)} written)</span>
-					</span>
-					<span class="u-stat">
-						<span class="u-k">out</span> <span class="u-v">{formatTokens(totals.output.total)}</span>
-						<span class="u-dim"> ({formatTokens(totals.output.nonReasoning)} · {formatTokens(totals.output.reasoning)} reasoning)</span>
-					</span>
-					<span class="u-stat">
-						<span class="u-k">est.</span> <span class="u-v">{totals.cost.usd === null ? UNKNOWN : formatCost(totals.cost.usd)}</span>
-						{totals.cost.unpricedTokens > 0 && <span class="u-dim"> ({formatTokens(totals.cost.unpricedTokens)} unpriced)</span>}
-					</span>
-					<span class="u-stat">
-						<span class="u-k">speed</span> <span class="u-v">{formatTps(totals.tokensPerSecond)} tok/s</span>
-					</span>
-					<span class="u-stat">
-						<span class="u-k">ttft</span> <span class="u-v">{totals.meanTtftMs === null ? UNKNOWN : formatDuration(totals.meanTtftMs)}</span>
-					</span>
-					{priceStamp !== null && (
-						<span class="u-stat u-dim">
-							prices {pricing?.snapshot.source ?? "snapshot"} · {priceStamp}
-						</span>
-					)}
-				</div>
-			)}
-
-			{report === null && error === null && <EmptyState title="Loading…" />}
+			{report === null && error === null && <LoadingState />}
 			{report !== null && noData && (
 				<Card>
-					<EmptyState icon="usage" title={`No usage ${RANGE_TEXT[report.range]}`} sub="Recorded calls and imported history appear here once they exist." />
+					<EmptyState
+						icon="usage"
+						title={`No usage ${RANGE_TEXT[report.range]}`}
+						sub="Recorded calls and imported history show up here."
+						action={
+							report.range !== "all" ? (
+								<Button onClick={() => setRange("all")}>Show all history</Button>
+							) : (
+								<Button onClick={() => (window.location.hash = "#/logs")}>Open Logs</Button>
+							)
+						}
+					/>
 				</Card>
 			)}
-			{report !== null && !noData && report.series.length > 0 && <TokenChart report={report} />}
 			{report !== null && !noData && (
-				<Breakdown
-					key={groupBy}
-					report={report}
-					groupBy={groupBy}
-					onGroupBy={setGroupBy}
-					sort={sort}
-					dir={dir}
-					onSort={onSort}
-				/>
+				<>
+					<StatRow report={report} pricing={pricing} />
+					{report.series.length > 0 && <UsageHero report={report} stale={stale} />}
+					<UsageList
+						key={groupBy}
+						report={report}
+						groupBy={groupBy}
+						onGroupBy={setGroupBy}
+						sort={sort}
+						dir={dir}
+						onSort={onSort}
+						stale={stale}
+					/>
+				</>
 			)}
 		</Page>
 	);
