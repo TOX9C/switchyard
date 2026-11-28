@@ -245,6 +245,9 @@ test("request-grain filter keeps imported account rows out of totals", () => {
 	assert.equal(report.totals.input.uncached, 6);
 	// The tree still surfaces the account-grain row under "(all models)".
 	const provider = report.groups.find((g) => g.key === "nvidia");
+	// The provider node matches the totals instead of adding the account rows on top.
+	assert.equal(provider?.requests, 1);
+	assert.equal(provider?.input.uncached, 6);
 	const allModels = provider?.children.find((m) => m.key === "nvidia/(all models)");
 	assert.equal(allModels?.requests, 5);
 	const account = allModels?.children.find((a) => a.key === "nvidia--main--key-a");

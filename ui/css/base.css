@@ -51,7 +51,6 @@ body {
 	font-family: "Schibsted Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 	font-size: 14px;
 	line-height: 1.5;
-	font-feature-settings: "tnum" 1;
 	-webkit-font-smoothing: antialiased;
 }
 

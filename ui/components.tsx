@@ -307,3 +307,21 @@ export function SortHeader<T extends string>(props: {
 		</th>
 	);
 }
+
+const PROVIDER_LABELS: Readonly<Record<string, string>> = {
+	antigravity: "Antigravity",
+	"claude-code": "Claude Code",
+	codex: "Codex",
+	copilot: "GitHub Copilot",
+	devin: "Devin",
+	kimi: "Kimi",
+	nvidia: "NVIDIA",
+	"opencode-go": "OpenCode Go",
+	"opencode-zen": "OpenCode Zen",
+	xai: "xAI",
+};
+
+// Display name for a provider id; unknown ids show as-is.
+export function providerLabel(id: string): string {
+	return PROVIDER_LABELS[id] ?? id;
+}

@@ -316,7 +316,7 @@ export function LogsScreen(): JSX.Element {
 								<td class="num">{formatTps(row.tps)}</td>
 								<td class="num">{formatDuration(row.durationMs)}</td>
 								<td class="num">{tokenCell(row)}</td>
-								<td>{row.client}</td>
+								<td class="truncate" style={{ maxWidth: 140 }} title={row.client}>{row.client}</td>
 							</tr>
 						))}
 						{rows.length === 0 && !loading && (

@@ -76,12 +76,8 @@
 		gap: 8px;
 	}
 
-	.logs-filters {
-		grid-template-columns: 1fr 1fr;
-	}
-
-	.logs-search {
-		grid-column: 1 / -1;
+	.logs-filters .select {
+		max-width: none;
 	}
 
 	.detail-panel {

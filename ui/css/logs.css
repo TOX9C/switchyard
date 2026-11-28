@@ -7,10 +7,21 @@
 }
 
 .logs-filters {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)) auto;
+	display: flex;
+	flex-wrap: wrap;
 	gap: 8px;
-	align-items: end;
+	align-items: center;
+}
+
+/* Selects size to their longest option; cap them so the row stays one line. */
+.logs-filters .select {
+	flex: 1 1 150px;
+	min-width: 0;
+	max-width: 240px;
+}
+
+.logs-filters .logs-search {
+	flex: 2 1 240px;
 }
 
 .logs-filters .input,
@@ -22,6 +33,11 @@
 .logs-search {
 	position: relative;
 	min-width: 200px;
+}
+
+.logs-search .input {
+	width: 100%;
+	box-sizing: border-box;
 }
 
 .logs-search .icon {
@@ -60,6 +76,7 @@
 
 .logs-tbl-wrap {
 	border-radius: var(--radius-card);
+	overflow-x: auto;
 }
 
 .logs-tbl {

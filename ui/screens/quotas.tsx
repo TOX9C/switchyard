@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getPoolSeries, getQuota, refreshQuota, type PoolSharePoint, type PoolSeries } from "../api/quota.ts";
 import type { PoolAccountProjection, PoolProjection, QuotaSnapshot } from "../api/types.ts";
-import { Btn, Card, Empty, Icon, ProviderLogo, Seg, StatusDot, type StatusTone } from "../components.tsx";
+import { Btn, Card, Empty, Icon, ProviderLogo, providerLabel, Seg, StatusDot, type StatusTone } from "../components.tsx";
 import { formatRelative, UNKNOWN } from "../format.ts";
 
 const HOUR = 3_600_000;
@@ -242,8 +242,8 @@ function PoolRow(props: {
 				<Icon name="chevronRight" size={13} class="chev" />
 				<ProviderLogo id={pool.providerId} />
 				<div class="pmeta-col">
-					<div class="pname">{pool.providerId}</div>
-					<div class="psub">{pool.pool} · {pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</div>
+					<div class="pname">{providerLabel(pool.providerId)}</div>
+					<div class="psub">{pool.pool.startsWith(`${pool.providerId}:`) ? pool.pool.slice(pool.providerId.length + 1) : pool.pool} · {pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</div>
 				</div>
 				<div class="stack">
 					{pool.accounts.map((a) => {

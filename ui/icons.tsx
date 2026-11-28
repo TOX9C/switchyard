@@ -4,7 +4,7 @@ const PATHS: Record<string, string[]> = {
 	overview: ["M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z"],
 	logs: ["M4 6h16M4 12h16M4 18h10", "M2.5 6h.01M2.5 12h.01M2.5 18h.01"],
 	usage: ["M4 20V10M10 20V4M16 20v-7M22 20H2"],
-	quota: ["M12 12V4a8 8 0 0 1 8 8z", "M12 12a8 8 0 1 0-8-8"],
+	quota: ["M12 12V4a8 8 0 0 1 8 8z", "M20 12a8 8 0 1 1-8-8"],
 	providers: ["M4 5h16a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z", "M4 14h16a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z", "M7.5 7.5h.01M7.5 16.5h.01"],
 	settings: ["M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"],
 	dashboard: ["M3 3h7v7H3zM14 3h7v4h-7zM14 11h7v10h-7zM3 14h7v7H3z"],

@@ -9,9 +9,8 @@
 //   - per-account rows: real account_id, model = '' and client_protocol = ''
 //     meaning "all models / all client protocols" (from old key_usage).
 // Totals and the series count request-grain rows only (model <> '') so imported
-// history is not double counted. The group tree includes every row: account
-// -grain rows surface under the "(all models)" model node, which is why a
-// provider node can exceed the corresponding share of totals.
+// history is not double counted. Account-grain rows surface only under the
+// provider's "(all models)" node, so provider nodes add up to the totals.
 import type { DatabaseSync } from "node:sqlite";
 import { loadPriceBook, type PriceBook, type ResolvedPrice } from "../pricing/pricing.ts";
 import {
@@ -112,9 +111,12 @@ export function queryUsage(db: DatabaseSync, range: UsageRange, options: UsageQu
 	const prices = new Map<string, ResolvedPrice | null>();
 	for (const g of grains) {
 		const cost = grainCost(g, prices, db, book);
-		// Tree sees every row; totals and the day series are request-grain only.
+		// Totals, the day series and provider nodes count request-grain rows
+		// only. Imported account-grain rows (model = '') repeat those same
+		// requests split by account, so they appear only under the provider's
+		// "(all models)" node and never add to the provider's own numbers.
 		const providerNode = childNode(root, g.provider);
-		addGrain(providerNode, g, cost);
+		if (g.model !== "") addGrain(providerNode, g, cost);
 		const modelNode = childNode(providerNode, modelNodeKey(g.provider, g.model));
 		addGrain(modelNode, g, cost);
 		addGrain(childNode(modelNode, g.accountId === "" ? "(unknown)" : g.accountId), g, cost);
