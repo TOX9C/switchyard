@@ -9,12 +9,12 @@ import { createAccount } from "../domain/account.ts";
 import type { Credential } from "../providers/types.ts";
 import { getAccount, upsertAccount } from "../storage/accounts.ts";
 import type { SecretBox } from "../storage/secrets.ts";
-import { ANTIGRAVITY_ENDPOINTS, discoverAntigravityProject, refreshAntigravityToken } from "../oauth/antigravity.ts";
-import { CLAUDE_ENDPOINTS, refreshClaudeCode } from "../oauth/claude.ts";
+import { discoverAntigravityProject, ANTIGRAVITY_ENDPOINTS } from "../oauth/antigravity.ts";
+import { signInFlow, SIGN_IN_FLOWS } from "../oauth/flows.ts";
+import type { SignInFlow } from "../oauth/flow.ts";
 import { OAuthTokenError, type OAuthFetch } from "../oauth/http.ts";
 
 const REFRESH_WINDOW_MS = 5 * 60 * 1000;
-const DEFAULT_EXPIRES_IN_S = 3600;
 
 export class InvalidGrantError extends Error {
 	readonly accountId: string;
@@ -33,6 +33,8 @@ export type CredentialStoreDeps = {
 	now?: () => number;
 	// Injectable for tests that exercise Antigravity project discovery polling.
 	sleep?: (ms: number) => Promise<void>;
+	// Flow registry override for tests; defaults to SIGN_IN_FLOWS.
+	flows?: readonly SignInFlow[];
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -96,31 +98,14 @@ async function refreshCredential(
 	}
 	const fetchImpl = deps.fetch;
 	try {
-		if (isAntigravity(account.provider)) {
-			const token = await refreshAntigravityToken(fetchImpl ?? defaultFetch(), ANTIGRAVITY_ENDPOINTS, {
-				refreshToken,
-			});
-			return {
-				kind: "oauth",
-				accessToken: token.accessToken,
-				refreshToken: token.refreshToken ?? refreshToken,
-				expiresAt: now + token.expiresIn * 1000,
-				meta: { ...credential.meta },
-			};
+		const flow = signInFlow(account.provider, deps.flows ?? SIGN_IN_FLOWS);
+		if (flow === null) {
+			throw new Error(`account ${account.id}: no OAuth refresh flow for provider ${account.provider}`);
 		}
-		if (account.provider === "claude-code") {
-			const token = await refreshClaudeCode(fetchImpl ?? defaultFetch(), CLAUDE_ENDPOINTS, {
-				refreshToken,
-			});
-			return {
-				kind: "oauth",
-				accessToken: token.accessToken,
-				refreshToken: token.refreshToken ?? refreshToken,
-				expiresAt: now + token.expiresIn * 1000,
-				meta: { ...credential.meta },
-			};
-		}
-		throw new Error(`account ${account.id}: no OAuth refresh flow for provider ${account.provider}`);
+		return await flow.refresh(
+			{ fetch: fetchImpl ?? defaultFetch(), now: () => now },
+			credential,
+		);
 	} catch (error) {
 		if (error instanceof OAuthTokenError && error.oauthError === "invalid_grant") {
 			throw new InvalidGrantError(account.id, `account ${account.id}: ${error.message}`);

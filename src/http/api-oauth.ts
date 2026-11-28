@@ -1,30 +1,18 @@
-// OAuth sign-in admin API for the OAuth-capable providers (antigravity,
-// claude-code). POST /:provider/start returns {authUrl, state} and parks the
-// PKCE verifier in memory for 10 minutes; GET /callback is the browser
-// redirect target and POST /:provider/complete accepts a pasted code or
-// redirect URL for copy-paste flows. Tokens and secrets never leave the
-// sealed account credential.
+// Generic OAuth sign-in admin API, dispatched over the SignInFlow registry
+// (src/oauth/flows.ts). POST /:provider/start parks the flow's pending state
+// in memory for 10 minutes and returns {state, start}; GET /callback is the
+// browser redirect target; POST /:provider/complete accepts a pasted code or
+// redirect URL; POST /:provider/poll drives device-code flows; POST
+// /:provider/import accepts a vendor CLI auth file. Tokens and secrets never
+// leave the sealed account credential.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import { createAccount } from "../domain/account.ts";
 import type { Account } from "../domain/account.ts";
-import {
-	ANTIGRAVITY_ENDPOINTS,
-	antigravityAuthorizeUrl,
-	exchangeAntigravityCode,
-	fetchAntigravityUserInfo,
-	type AntigravityEndpoints,
-} from "../oauth/antigravity.ts";
-import {
-	CLAUDE_ENDPOINTS,
-	claudeAuthorizeUrl,
-	exchangeClaudeCode,
-	fetchClaudeProfile,
-	type ClaudeEndpoints,
-} from "../oauth/claude.ts";
+import { generateState } from "../oauth/pkce.ts";
 import { defaultOAuthFetch, type OAuthFetch } from "../oauth/http.ts";
-import { codeChallengeS256, generatePkce } from "../oauth/pkce.ts";
-import { CLAUDE_CODE_CLIENT } from "../oauth/public-clients.ts";
+import type { Pending, SignInFlow, SignedIn } from "../oauth/flow.ts";
+import { SIGN_IN_FLOWS, signInFlow } from "../oauth/flows.ts";
 import { getAccount, listAccountsByProvider, upsertAccount } from "../storage/accounts.ts";
 import { getProvider, upsertProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
@@ -35,24 +23,17 @@ export type OAuthRoutesDeps = {
 	secrets: SecretBox;
 	oauthFetch?: OAuthFetch;
 	now?: () => number;
+	// Flow registry override for tests; defaults to SIGN_IN_FLOWS.
+	flows?: readonly SignInFlow[];
 };
 
-const OAUTH_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
 const PENDING_TTL_MS = 10 * 60_000;
 const CALLBACK_PATH = "/api/oauth/callback";
 
 type PendingLogin = {
-	state: string;
-	provider: string;
-	codeVerifier: string;
-	redirectUri: string;
+	flow: SignInFlow;
+	pending: Pending;
 	expiresAt: number;
-};
-
-type TokenSet = {
-	accessToken: string;
-	refreshToken: string | null;
-	expiresIn: number;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -77,13 +58,9 @@ function uniqueOAuthAccountId(db: DatabaseSync, provider: string, label: string)
 	throw new Error("could not allocate an account id");
 }
 
-// Antigravity's Google client is an installed-app client: loopback redirect
-// URIs on any port are accepted, so the browser can be sent straight back to
-// this server's /api/oauth/callback. Claude Code's public client is pinned to
-// its registered http://localhost:54545/callback URI, so that flow stays
-// copy-paste: the browser lands on a dead port and the user pastes the
-// redirect URL into /complete.
-function antigravityRedirectUriFor(request: FastifyRequest): string {
+// Flows with a fixed vendor redirect ignore this and return pasteBack: true;
+// loopback-redirect flows (Antigravity) get the server's own callback URL.
+function serverCallbackUri(request: FastifyRequest): string {
 	const host = request.headers.host ?? "localhost";
 	let port = "";
 	try {
@@ -94,50 +71,9 @@ function antigravityRedirectUriFor(request: FastifyRequest): string {
 	return `http://localhost${port === "" ? "" : `:${port}`}${CALLBACK_PATH}`;
 }
 
-function redirectUriFor(provider: string, request: FastifyRequest): string {
-	return provider === "claude-code" ? CLAUDE_CODE_CLIENT.redirectUri : antigravityRedirectUriFor(request);
-}
-
-function antigravityEndpoints(redirectUri: string): AntigravityEndpoints {
-	return { ...ANTIGRAVITY_ENDPOINTS, redirectUri };
-}
-
-function claudeEndpoints(redirectUri: string): ClaudeEndpoints {
-	return { ...CLAUDE_ENDPOINTS, redirectUri };
-}
-
-function authorizeUrl(provider: string, state: string, challenge: string, redirectUri: string): string {
-	return provider === "claude-code"
-		? claudeAuthorizeUrl(claudeEndpoints(redirectUri), state, challenge)
-		: antigravityAuthorizeUrl(antigravityEndpoints(redirectUri), state, challenge);
-}
-
-async function exchangeCode(
-	provider: string,
-	fetchImpl: OAuthFetch,
-	pending: PendingLogin,
-	code: string,
-): Promise<TokenSet> {
-	if (provider === "claude-code") {
-		return exchangeClaudeCode(fetchImpl, claudeEndpoints(pending.redirectUri), {
-			code,
-			state: pending.state,
-			codeVerifier: pending.codeVerifier,
-		});
-	}
-	return exchangeAntigravityCode(fetchImpl, antigravityEndpoints(pending.redirectUri), {
-		code,
-		codeVerifier: pending.codeVerifier,
-	});
-}
-
-async function profileMeta(provider: string, fetchImpl: OAuthFetch, accessToken: string): Promise<Record<string, string>> {
-	try {
-		if (provider === "claude-code") return await fetchClaudeProfile(fetchImpl, accessToken);
-		return await fetchAntigravityUserInfo(fetchImpl, accessToken);
-	} catch {
-		return {};
-	}
+function pendingState(pending: Pending): string | null {
+	const value = pending.state;
+	return typeof value === "string" && value !== "" ? value : null;
 }
 
 function existingOAuthAccount(db: DatabaseSync, secrets: SecretBox, provider: string, email: string | null): Account | null {
@@ -148,25 +84,25 @@ function existingOAuthAccount(db: DatabaseSync, secrets: SecretBox, provider: st
 	return null;
 }
 
-async function finishLogin(
-	deps: { db: DatabaseSync; secrets: SecretBox; fetchImpl: OAuthFetch; now: number },
-	pending: PendingLogin,
-	code: string,
-): Promise<{ provider: string; accountId: string; label: string; email: string | null }> {
-	const tokens = await exchangeCode(pending.provider, deps.fetchImpl, pending, code);
-	const meta = await profileMeta(pending.provider, deps.fetchImpl, tokens.accessToken);
-	const email = typeof meta.email === "string" && meta.email !== "" ? meta.email : null;
-	const expiresAt = deps.now + tokens.expiresIn * 1000;
-	const existing = existingOAuthAccount(deps.db, deps.secrets, pending.provider, email?.toLowerCase() ?? null);
+// Persists a SignedIn result as an account: re-login with the same OAuth
+// email updates the existing account's credential in place.
+function finishSignIn(
+	deps: { db: DatabaseSync; secrets: SecretBox; now: number },
+	provider: string,
+	signedIn: SignedIn,
+): { provider: string; accountId: string; label: string; email: string | null } {
+	const email = signedIn.email?.toLowerCase() ?? null;
+	const existing = existingOAuthAccount(deps.db, deps.secrets, provider, email);
 	// accounts.provider_id is a foreign key; first sign-in creates the row.
-	if (getProvider(deps.db, pending.provider) === null) {
-		upsertProvider(deps.db, { id: pending.provider });
+	if (getProvider(deps.db, provider) === null) {
+		upsertProvider(deps.db, { id: provider });
 	}
 
 	let account: Account;
 	if (existing !== null) {
 		let priorMeta: Record<string, string> = {};
 		let priorRefresh: string | null = null;
+		let priorExpiresAt: number | null = null;
 		try {
 			const data: unknown = JSON.parse(deps.secrets.open(existing.secret));
 			if (isRecord(data) && isRecord(data.meta)) {
@@ -175,15 +111,16 @@ async function finishLogin(
 				}
 			}
 			if (isRecord(data) && typeof data.refreshToken === "string") priorRefresh = data.refreshToken;
+			if (isRecord(data) && typeof data.expiresAt === "number") priorExpiresAt = data.expiresAt;
 		} catch {
 			priorMeta = {};
 		}
 		const credential = JSON.stringify({
 			kind: "oauth",
-			accessToken: tokens.accessToken,
-			refreshToken: tokens.refreshToken ?? priorRefresh,
-			expiresAt,
-			meta: { ...priorMeta, ...meta },
+			accessToken: signedIn.credential.accessToken,
+			refreshToken: signedIn.credential.refreshToken ?? priorRefresh,
+			expiresAt: signedIn.credential.expiresAt ?? priorExpiresAt,
+			meta: { ...priorMeta, ...signedIn.credential.meta },
 		});
 		account = upsertAccount(
 			deps.db,
@@ -191,19 +128,13 @@ async function finishLogin(
 			deps.now,
 		);
 	} else {
-		const label = email ?? `${pending.provider} account`;
-		const credential = JSON.stringify({
-			kind: "oauth",
-			accessToken: tokens.accessToken,
-			refreshToken: tokens.refreshToken,
-			expiresAt,
-			meta,
-		});
+		const label = signedIn.label !== "" ? signedIn.label : `${provider} account`;
+		const credential = JSON.stringify(signedIn.credential);
 		account = upsertAccount(
 			deps.db,
 			createAccount({
-				id: uniqueOAuthAccountId(deps.db, pending.provider, label),
-				provider: pending.provider,
+				id: uniqueOAuthAccountId(deps.db, provider, label),
+				provider,
 				label,
 				priority: 1,
 				secret: deps.secrets.seal(credential),
@@ -211,7 +142,7 @@ async function finishLogin(
 			deps.now,
 		);
 	}
-	return { provider: pending.provider, accountId: account.id, label: account.label, email };
+	return { provider, accountId: account.id, label: account.label, email: signedIn.email };
 }
 
 function escapeHtml(value: string): string {
@@ -248,9 +179,20 @@ function parsePasted(input: string): { code: string; callbackState: string | nul
 	return { code: trimmed, callbackState: null };
 }
 
+function bodyState(body: Record<string, unknown>): string | null {
+	const value = body.state;
+	return typeof value === "string" && value !== "" ? value : null;
+}
+
+function bodyText(body: Record<string, unknown>, key: string): string | null {
+	const value = body[key];
+	return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
 export function oauthRoutes(deps: OAuthRoutesDeps) {
 	const now = deps.now ?? (() => Date.now());
 	const fetchImpl = deps.oauthFetch ?? defaultOAuthFetch;
+	const flows = deps.flows ?? SIGN_IN_FLOWS;
 	const pending = new Map<string, PendingLogin>();
 
 	function prune(): void {
@@ -267,45 +209,37 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 		return login;
 	}
 
-	async function complete(
-		reply: FastifyReply,
-		provider: string,
-		state: string,
-		code: string,
-	): Promise<FastifyReply> {
-		const login = takePending(state);
-		if (login === null) return sendError(reply, 400, "OAuth state is unknown or expired");
-		if (login.provider !== provider) return sendError(reply, 400, "OAuth state belongs to a different provider");
-		try {
-			const result = await finishLogin({ db: deps.db, secrets: deps.secrets, fetchImpl, now: now() }, login, code);
-			return reply.send({ provider: result.provider, accountId: result.accountId, label: result.label, email: result.email });
-		} catch (error) {
-			const message = error instanceof Error ? error.message : "token exchange failed";
-			return sendError(reply, 502, message);
-		}
+	function peekPending(state: string): PendingLogin | null {
+		prune();
+		return pending.get(state) ?? null;
+	}
+
+	function flowDeps() {
+		return { fetch: fetchImpl, now };
+	}
+
+	function persist(signedIn: SignedIn, provider: string) {
+		return finishSignIn({ db: deps.db, secrets: deps.secrets, now: now() }, provider, signedIn);
 	}
 
 	return async function routes(app: FastifyInstance): Promise<void> {
 		app.post<{ Params: { provider: string } }>("/api/oauth/:provider/start", async (request, reply) => {
-			const { provider } = request.params;
-			if (!OAUTH_PROVIDERS.has(provider)) {
-				return sendError(reply, 404, `unknown OAuth provider: ${provider}`);
+			const flow = signInFlow(request.params.provider, flows);
+			if (flow === null) {
+				return sendError(reply, 404, `unknown OAuth provider: ${request.params.provider}`);
 			}
 			prune();
-			const pkce = generatePkce();
-			const redirectUri = redirectUriFor(provider, request);
-			pending.set(pkce.state, {
-				state: pkce.state,
-				provider,
-				codeVerifier: pkce.codeVerifier,
-				redirectUri,
-				expiresAt: now() + PENDING_TTL_MS,
-			});
-			return {
-				authUrl: authorizeUrl(provider, pkce.state, codeChallengeS256(pkce.codeVerifier), redirectUri),
-				state: pkce.state,
-				redirectUri,
-			};
+			try {
+				const { start, pending: flowPending } = await flow.start(flowDeps(), {
+					redirectUri: serverCallbackUri(request),
+				});
+				const state = pendingState(flowPending) ?? generateState();
+				pending.set(state, { flow, pending: flowPending, expiresAt: now() + PENDING_TTL_MS });
+				return { state, start };
+			} catch (error) {
+				const message = error instanceof Error ? error.message : "sign-in start failed";
+				return sendError(reply, 502, message);
+			}
 		});
 
 		app.get("/api/oauth/callback", async (request, reply) => {
@@ -325,8 +259,12 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			if (login === null) {
 				return reply.code(400).type("text/html").send(htmlPage("Sign-in failed", "This sign-in link is unknown or expired. Start again from the dashboard.", false));
 			}
+			if (login.flow.completeRedirect === undefined) {
+				return reply.code(400).type("text/html").send(htmlPage("Sign-in failed", "This provider does not support redirect sign-in.", false));
+			}
 			try {
-				const result = await finishLogin({ db: deps.db, secrets: deps.secrets, fetchImpl, now: now() }, login, code);
+				const signedIn = await login.flow.completeRedirect(flowDeps(), login.pending, { code, state });
+				const result = persist(signedIn, login.flow.provider);
 				return reply.type("text/html").send(
 					htmlPage("Signed in", `${result.label} was added to ${result.provider}.`, true),
 				);
@@ -337,30 +275,97 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 		});
 
 		app.post<{ Params: { provider: string } }>("/api/oauth/:provider/complete", async (request, reply) => {
-			const { provider } = request.params;
-			if (!OAUTH_PROVIDERS.has(provider)) {
-				return sendError(reply, 404, `unknown OAuth provider: ${provider}`);
+			const flow = signInFlow(request.params.provider, flows);
+			if (flow === null) {
+				return sendError(reply, 404, `unknown OAuth provider: ${request.params.provider}`);
+			}
+			if (flow.completeRedirect === undefined) {
+				return sendError(reply, 400, `${request.params.provider} does not support paste-back completion`);
 			}
 			const body = isRecord(request.body) ? request.body : null;
 			if (body === null) return sendError(reply, 400, "body must be a JSON object");
-			const rawCode = body.code;
-			if (typeof rawCode !== "string" || rawCode.trim() === "") {
+			const rawInput = bodyText(body, "code") ?? bodyText(body, "url");
+			if (rawInput === null) {
 				return sendError(reply, 400, "code is required (a bare code, code#state, or the full redirect URL)");
 			}
 			let parsed: { code: string; callbackState: string | null };
 			try {
-				parsed = parsePasted(rawCode);
+				parsed = parsePasted(rawInput);
 			} catch (error) {
 				return sendError(reply, 400, error instanceof Error ? error.message : "invalid callback value");
 			}
 			if (parsed.code.trim() === "") return sendError(reply, 400, "code is empty");
-			const bodyState = typeof body.state === "string" && body.state !== "" ? body.state : null;
-			if (bodyState !== null && parsed.callbackState !== null && bodyState !== parsed.callbackState) {
+			const explicit = bodyState(body);
+			if (explicit !== null && parsed.callbackState !== null && explicit !== parsed.callbackState) {
 				return sendError(reply, 400, "state does not match the pasted callback");
 			}
-			const state = bodyState ?? parsed.callbackState;
+			const state = explicit ?? parsed.callbackState;
 			if (state === null) return sendError(reply, 400, "state is required");
-			return complete(reply, provider, state, parsed.code);
+			const login = takePending(state);
+			if (login === null) return sendError(reply, 400, "OAuth state is unknown or expired");
+			if (login.flow.provider !== flow.provider) {
+				return sendError(reply, 400, "OAuth state belongs to a different provider");
+			}
+			try {
+				const signedIn = await flow.completeRedirect(flowDeps(), login.pending, {
+					code: parsed.code,
+					state: parsed.callbackState ?? explicit,
+				});
+				const result = persist(signedIn, flow.provider);
+				return reply.send({ provider: result.provider, accountId: result.accountId, label: result.label, email: result.email });
+			} catch (error) {
+				const message = error instanceof Error ? error.message : "token exchange failed";
+				return sendError(reply, 502, message);
+			}
+		});
+
+		app.post<{ Params: { provider: string } }>("/api/oauth/:provider/poll", async (request, reply) => {
+			const flow = signInFlow(request.params.provider, flows);
+			if (flow === null) {
+				return sendError(reply, 404, `unknown OAuth provider: ${request.params.provider}`);
+			}
+			if (flow.pollDevice === undefined) {
+				return sendError(reply, 400, `${request.params.provider} does not support device-code sign-in`);
+			}
+			const body = isRecord(request.body) ? request.body : null;
+			const state = body === null ? null : bodyState(body);
+			if (state === null) return sendError(reply, 400, "state is required");
+			const login = peekPending(state);
+			if (login === null) return sendError(reply, 400, "OAuth state is unknown or expired");
+			if (login.flow.provider !== flow.provider) {
+				return sendError(reply, 400, "OAuth state belongs to a different provider");
+			}
+			try {
+				const result = await flow.pollDevice(flowDeps(), login.pending);
+				if (result === "pending") return { status: "pending" };
+				pending.delete(state);
+				const persisted = persist(result, flow.provider);
+				return { status: "done", accountId: persisted.accountId, label: persisted.label, email: persisted.email };
+			} catch (error) {
+				const message = error instanceof Error ? error.message : "device sign-in failed";
+				return sendError(reply, 502, message);
+			}
+		});
+
+		app.post<{ Params: { provider: string } }>("/api/oauth/:provider/import", async (request, reply) => {
+			const flow = signInFlow(request.params.provider, flows);
+			if (flow === null) {
+				return sendError(reply, 404, `unknown OAuth provider: ${request.params.provider}`);
+			}
+			if (flow.importToken === undefined) {
+				return sendError(reply, 400, `${request.params.provider} does not support token import`);
+			}
+			const body = isRecord(request.body) ? request.body : null;
+			const text = body === null ? null : bodyText(body, "text");
+			if (text === null) return sendError(reply, 400, "text is required (the vendor CLI auth file contents)");
+			try {
+				const signedIn = await flow.importToken(flowDeps(), text);
+				const result = persist(signedIn, flow.provider);
+				return reply.send({ accountId: result.accountId, label: result.label, email: result.email });
+			} catch (error) {
+				const message = error instanceof Error ? error.message : "token import failed";
+				return sendError(reply, 502, message);
+			}
 		});
 	};
 }
