@@ -1,0 +1,195 @@
+/* ---------- providers screen (Graphite) ---------- */
+
+.prov {
+	padding: 0;
+	overflow: hidden;
+}
+
+.prov-h {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 13px 16px;
+	cursor: pointer;
+	user-select: none;
+}
+
+.prov-h .chev {
+	color: var(--faint);
+	transition: transform 140ms var(--ease);
+	flex: 0 0 auto;
+}
+
+.prov.open .prov-h .chev {
+	transform: rotate(90deg);
+}
+
+.prov-id {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.prov-name {
+	font-weight: 600;
+	font-size: 14px;
+	letter-spacing: -0.01em;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.prov-sub {
+	font-size: 11.5px;
+	color: var(--faint);
+	margin-top: 1px;
+}
+
+.prov-chips {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	flex: 0 0 auto;
+}
+
+.prov-strategy {
+	width: 172px;
+	flex: 0 0 auto;
+	font-size: 12px;
+	padding: 5px 9px;
+}
+
+.prov-err {
+	display: block;
+	margin-top: 4px;
+	text-align: right;
+}
+
+.prov-b {
+	border-top: 1px solid var(--line);
+	padding: 14px 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+
+.prov-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 14px;
+	font-size: 12px;
+	color: var(--muted);
+	align-items: center;
+}
+
+.prov-enabled {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.prov-tbl-wrap {
+	border: 1px solid var(--line-2);
+	border-radius: var(--radius-control);
+	overflow-x: auto;
+}
+
+.prov-tbl {
+	font-size: 12px;
+	min-width: 720px;
+}
+
+.prov-tbl th.c,
+.prov-tbl td.c {
+	text-align: center;
+	white-space: nowrap;
+}
+
+.prov-tbl td {
+	vertical-align: top;
+}
+
+.prov-tbl td.bench-cell {
+	white-space: normal;
+	min-width: 220px;
+}
+
+.prov-tbl .acct-name {
+	font-weight: 600;
+	font-size: 12.5px;
+	color: var(--fg);
+}
+
+.prov-tbl .acct-meta {
+	font-size: 10.5px;
+	color: var(--faint);
+	margin-top: 2px;
+}
+
+.prov-tbl .acct-exp {
+	color: var(--bad);
+}
+
+.prov-pri {
+	width: 58px;
+	padding: 4px 8px;
+	font-size: 12px;
+	text-align: center;
+}
+
+.bench-line {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 11.5px;
+	color: var(--muted);
+	padding: 3px 0;
+	flex-wrap: wrap;
+}
+
+.bench-line .sdot {
+	margin-right: -2px;
+}
+
+.bench-line .mono {
+	font-size: 11px;
+}
+
+.acct-err td {
+	padding-top: 0;
+	border-bottom: 1px solid var(--line-2);
+}
+
+.prov-add {
+	display: flex;
+}
+
+.prov-connect {
+	border: 1px solid var(--line-2);
+	border-radius: var(--radius-control);
+	background: var(--card-2);
+	padding: 12px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+/* OAuthBox, restyled flat for Graphite (also used inside the picker). */
+.oauth-box {
+	border: 1px solid var(--line-2);
+	border-radius: var(--radius-control);
+	background: var(--card);
+	padding: 12px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+@media (max-width: 900px) {
+	.prov-chips {
+		display: none;
+	}
+	.prov-strategy {
+		width: 140px;
+	}
+}

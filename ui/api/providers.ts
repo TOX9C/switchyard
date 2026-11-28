@@ -26,6 +26,14 @@ export function getAccounts(signal?: AbortSignal): Promise<AccountsResponse> {
 	return get<AccountsResponse>("/api/accounts", signal);
 }
 
+// GET /api/providers/strategies — the selectable account-fallback strategies
+// with their descriptions, straight from src/routing/strategies.ts.
+export function getStrategies(signal?: AbortSignal): Promise<{
+	strategies: { name: string; description: string }[];
+}> {
+	return get("/api/providers/strategies", signal);
+}
+
 export function updateProvider(
 	id: string,
 	patchBody: Partial<
