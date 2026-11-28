@@ -28,6 +28,24 @@ const result = await build({
 	logLevel: "warning",
 });
 
+// Theme boot: a tiny classic script <head> runs before first paint.
+const boot = await build({
+	entryPoints: [join(uiDir, "theme-boot.ts")],
+	bundle: true,
+	minify: true,
+	target: "es2022",
+	format: "iife",
+	outdir: assetsDir,
+	entryNames: "[name].[hash]",
+	metafile: true,
+	logLevel: "warning",
+});
+const [bootPath, bootOut] = Object.entries(boot.metafile.outputs)[0] ?? [];
+if (bootPath === undefined || bootOut === undefined) {
+	console.error("build-ui: no theme boot output produced");
+	process.exit(1);
+}
+
 let jsPath: string | undefined;
 let cssPath: string | undefined;
 let jsBytes = 0;
@@ -51,6 +69,7 @@ const assetUrl = (abs: string) => "/assets/" + abs.split("/").pop();
 let html = readFileSync(join(uiDir, "index.html"), "utf8");
 html = html
 	.replaceAll("{{JS_URL}}", assetUrl(jsPath))
+	.replaceAll("{{BOOT_URL}}", assetUrl(bootPath))
 	.replaceAll("{{CSS_URL}}", cssPath === undefined ? "" : assetUrl(cssPath));
 if (cssPath === undefined) {
 	html = html.replace(/\s*<link rel="stylesheet" href="" \/>/, "");
@@ -63,8 +82,9 @@ for (const asset of ["favicon.svg", "apple-touch-icon.png"]) {
 	if (existsSync(src)) copyFileSync(src, join(outDir, asset));
 }
 
-const total = jsBytes + cssBytes;
+const total = jsBytes + cssBytes + bootOut.bytes;
 console.log(`ui js:  ${jsBytes} bytes (${assetUrl(jsPath)})`);
+console.log(`ui boot: ${bootOut.bytes} bytes (${assetUrl(bootPath)})`);
 console.log(`ui css: ${cssBytes} bytes${cssPath === undefined ? " (none)" : ` (${assetUrl(cssPath)})`}`);
 console.log(`ui js+css decoded: ${total} bytes (limit ${LIMIT})`);
 if (total > LIMIT) {
