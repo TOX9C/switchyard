@@ -8,6 +8,7 @@ import "./css/logs.css";
 import "./css/screens.css";
 import "./css/settings.css";
 import "./css/picker.css";
+import "./css/providers.css";
 import "./css/responsive.css";
 import { Brand, CopyButton, Icon, IconBtn, StatusDot } from "./components.tsx";
 import { OverviewScreen } from "./screens/overview.tsx";

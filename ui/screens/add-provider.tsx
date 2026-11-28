@@ -26,7 +26,7 @@ function splitKeys(text: string): string[] {
 	return text.split(/\r?\n/).map((k) => k.trim()).filter((k) => k !== "");
 }
 
-function KeysForm(props: { entry: CatalogEntry; onAdded: () => void }): JSX.Element {
+export function KeysForm(props: { entry: CatalogEntry; onAdded: () => void }): JSX.Element {
 	const [keys, setKeys] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -64,7 +64,7 @@ function KeysForm(props: { entry: CatalogEntry; onAdded: () => void }): JSX.Elem
 	);
 }
 
-function ImportForm(props: { entry: CatalogEntry; onAdded: () => void }): JSX.Element {
+export function ImportForm(props: { entry: CatalogEntry; onAdded: () => void }): JSX.Element {
 	const [text, setText] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
