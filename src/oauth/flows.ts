@@ -3,5 +3,7 @@
 // single line so parallel merges stay trivial.
 import type { SignInFlow } from "./flow.ts";
 import { codexSignInFlow } from "./codex.ts";
+import { copilotSignInFlow } from "./copilot.ts";
+import { kimiSignInFlow } from "./kimi.ts";
 
-export const SIGN_IN_FLOWS: readonly SignInFlow[] = [codexSignInFlow];
+export const SIGN_IN_FLOWS: readonly SignInFlow[] = [codexSignInFlow, copilotSignInFlow, kimiSignInFlow];

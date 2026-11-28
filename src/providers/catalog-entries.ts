@@ -12,4 +12,20 @@ export const SUBSCRIPTION_ENTRIES: readonly CatalogEntry[] = [
 		methods: ["oauth", "token-import"],
 		description: "ChatGPT Plus/Pro Codex subscription: browser sign-in or import ~/.codex/auth.json.",
 	},
+	{
+		id: "copilot",
+		name: "GitHub Copilot",
+		logo: "githubcopilot",
+		group: "subscription",
+		methods: ["device-code", "token-import"],
+		description: "GitHub Copilot subscription: device-code sign-in with your GitHub account.",
+	},
+	{
+		id: "kimi",
+		name: "Kimi",
+		logo: "kimi",
+		group: "subscription",
+		methods: ["device-code", "token-import"],
+		description: "Kimi Code subscription: device-code sign-in, or paste the Kimi CLI auth file.",
+	},
 ];
