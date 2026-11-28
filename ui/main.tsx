@@ -28,7 +28,7 @@ import { SettingsScreen } from "./screens/settings.tsx";
 import { get } from "./api/http.ts";
 import { listCalls } from "./api/logs.ts";
 import { getProviders } from "./api/providers.ts";
-import { applyTheme, nextThemePref, readThemePref, writeThemePref } from "./theme.ts";
+import { nextThemePref, onThemePref, readThemePref, setThemePref } from "./theme.ts";
 import type { ThemePref } from "./theme.ts";
 
 type Route = "overview" | "logs" | "usage" | "quotas" | "providers" | "settings";
@@ -164,11 +164,8 @@ function useNavCounts(): NavCounts {
 
 function useTheme(): [ThemePref, () => void] {
 	const [pref, setPref] = useState<ThemePref>(readThemePref);
-	useEffect(() => {
-		applyTheme(pref);
-		writeThemePref(pref);
-	}, [pref]);
-	return [pref, () => setPref(nextThemePref)];
+	useEffect(() => onThemePref(setPref), []);
+	return [pref, () => setThemePref(nextThemePref(pref))];
 }
 
 function isTyping(t: EventTarget | null): boolean {

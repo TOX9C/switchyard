@@ -35,6 +35,20 @@ export function writeThemePref(pref: ThemePref): void {
 	}
 }
 
+// One live preference shared by the sidebar button and Settings.
+const listeners = new Set<(pref: ThemePref) => void>();
+
+export function setThemePref(pref: ThemePref): void {
+	applyTheme(pref);
+	writeThemePref(pref);
+	for (const fn of listeners) fn(pref);
+}
+
+export function onThemePref(fn: (pref: ThemePref) => void): () => void {
+	listeners.add(fn);
+	return () => listeners.delete(fn);
+}
+
 export function nextThemePref(pref: ThemePref): ThemePref {
 	return THEME_PREFS[(THEME_PREFS.indexOf(pref) + 1) % THEME_PREFS.length] ?? "system";
 }
