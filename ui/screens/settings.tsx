@@ -1,365 +1,216 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
-import type { JSX } from "preact";
+import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
+import type { ComponentChildren, JSX } from "preact";
 import pkg from "../../package.json" with { type: "json" };
-import { isRecord } from "../api/http.ts";
 import { getProviders } from "../api/providers.ts";
 import { getSettings, patchSettings } from "../api/settings.ts";
 import type { ProviderView } from "../api/types.ts";
-import { Button, Card, CardHeader, EmptyState, Icon, ProviderLogo, Page } from "../components.tsx";
-import { PricingCard } from "./settings-pricing.tsx";
+import { Page, PopUpButton, ProviderLogo, SegmentedControl, Skeleton, toast } from "../components.tsx";
+import { onThemePref, readThemePref, setThemePref, type ThemePref } from "../theme.ts";
+import {
+	editDraft,
+	pendingChanges,
+	rawOf,
+	RETENTION_FIELDS,
+	ROUTING_FIELDS,
+	strategyField,
+	type Draft,
+	type FieldSpec,
+} from "./settings-model.ts";
+import { PricingGroup } from "./settings-pricing.tsx";
+import { Banner, Group, IntField, Row, SaveBar } from "./settings-rows.tsx";
 
-type Kind = "number" | "select" | "text" | "bool" | "json";
+// Server settings save together from one Save bar: a timeout or retention
+// change takes effect on live traffic, so edits stay a reviewable draft
+// until saved, and several of them go in one PATCH. Appearance is local to
+// this browser and applies at once.
 
-type Spec = {
-	key: string;
-	label: string;
-	desc: string;
-	kind: Kind;
-	options?: readonly string[];
-	validate?: (value: unknown) => string | null;
-};
+type Settings = Readonly<Record<string, unknown>>;
 
-// Client-side mirrors of the ranges enforced by src/http/api-settings.ts.
-const intIn = (min: number, max: number) => (v: unknown) =>
-	typeof v === "number" && Number.isInteger(v) && v >= min && v <= max
-		? null
-		: `must be an integer between ${min} and ${max}`;
-
-const ROUTING_SPECS: Spec[] = [
-	{
-		key: "routing.firstByteTimeoutMs",
-		label: "First-byte timeout",
-		desc: "How long a request waits for the first upstream byte before failing over, in milliseconds.",
-		kind: "number",
-		validate: intIn(1_000, 600_000),
-	},
-	{
-		key: "routing.sessionTtlMs",
-		label: "Session TTL",
-		desc: "How long a client session stays bound to one account, in milliseconds.",
-		kind: "number",
-		validate: intIn(1_000, 86_400_000),
-	},
-	{
-		key: "routing.rebindOn",
-		label: "Rebind on",
-		desc: "When a session may move to a different account.",
-		kind: "select",
-		options: ["any", "quota", "never"],
-		validate: (v) => (typeof v === "string" && ["any", "quota", "never"].includes(v) ? null : "must be any, quota or never"),
-	},
-];
-
-const RETENTION_SPECS: Spec[] = [
-	{
-		key: "logs.retentionDays",
-		label: "Log retention (days)",
-		desc: "Completed calls older than this are pruned.",
-		kind: "number",
-		validate: intIn(1, 3_650),
-	},
-	{
-		key: "logs.retentionBytes",
-		label: "Log retention (bytes)",
-		desc: "Total call-log storage cap; oldest rows prune first.",
-		kind: "number",
-		validate: intIn(0, 1_099_511_627_776),
-	},
-	{
-		key: "logs.retentionFailedDays",
-		label: "Failed log retention (days)",
-		desc: "Failed and cancelled calls are kept longer for debugging.",
-		kind: "number",
-		validate: intIn(1, 3_650),
-	},
-];
-
-// Mirrors src/routing/strategies.ts STRATEGIES (same order as Providers screen).
-const STRATEGY_OPTIONS = [
-	"round-robin",
-	"fill-first",
-	"priority",
-	"least-used",
-	"p2c",
-	"random",
-	"strict-random",
-	"cost-optimized",
-	"expiry-first",
-	"soonest-reset",
+const THEME_OPTIONS = [
+	{ value: "system", label: "System" },
+	{ value: "light", label: "Light" },
+	{ value: "dark", label: "Dark" },
 ] as const;
 
-const STRATEGY_LABELS: Record<string, string> = {
-	"round-robin": "Round robin",
-	"fill-first": "Fill first",
-	priority: "Priority",
-	"least-used": "Least used",
-	p2c: "Power of two choices",
-	random: "Random",
-	"strict-random": "Strict random",
-	"cost-optimized": "Cost optimized",
-	"expiry-first": "Expiry first",
-	"soonest-reset": "Soonest reset",
-};
-
-function inferKind(value: unknown): Kind {
-	if (typeof value === "number") return "number";
-	if (typeof value === "boolean") return "bool";
-	if (typeof value === "string") return "text";
-	return "json";
+function errorText(e: unknown, fallback: string): string {
+	return e instanceof Error && e.message !== "" ? e.message : fallback;
 }
 
-function parseInput(spec: Spec, raw: string): { value?: unknown; error?: string } {
-	switch (spec.kind) {
-		case "number": {
-			const n = Number(raw);
-			if (raw.trim() === "" || !Number.isFinite(n)) return { error: "must be a number" };
-			return { value: n };
-		}
-		case "bool":
-			return { value: raw === "true" };
-		case "json": {
-			try {
-				return { value: JSON.parse(raw) };
-			} catch {
-				return { error: "must be valid JSON" };
-			}
-		}
-		default:
-			return { value: raw };
-	}
-}
-
-function toRaw(value: unknown, kind: Kind): string {
-	if (kind === "json") return JSON.stringify(value, null, 2);
-	if (value === null || value === undefined) return "";
-	return String(value);
-}
-
-function SettingRow(props: { spec: Spec; value: unknown; onSave: (key: string, value: unknown) => Promise<string | null> }): JSX.Element {
-	const { spec } = props;
-	const [raw, setRaw] = useState(() => toRaw(props.value, spec.kind));
-	const [dirty, setDirty] = useState(false);
-	const [saving, setSaving] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const [saved, setSaved] = useState(false);
-
-	useEffect(() => {
-		if (!dirty) setRaw(toRaw(props.value, spec.kind));
-	}, [props.value, spec.kind, dirty]);
-
-	const parsed = useMemo(() => parseInput(spec, raw), [spec, raw]);
-	const clientError =
-		parsed.error ??
-		(parsed.value !== undefined && spec.validate !== undefined ? spec.validate(parsed.value) : null);
-
-	const save = async () => {
-		if (clientError !== null || parsed.value === undefined) { setError(clientError); return; }
-		setSaving(true);
-		setError(null);
-		const err = await props.onSave(spec.key, parsed.value);
-		setSaving(false);
-		if (err !== null) {
-			setError(err);
-		} else {
-			setDirty(false);
-			setSaved(true);
-			setTimeout(() => setSaved(false), 1400);
-		}
-	};
-
-	const control =
-		spec.kind === "select" ? (
-			<select
-				class="select"
-				value={raw}
-				onChange={(e) => { setRaw((e.target as HTMLSelectElement).value); setDirty(true); }}
-			>
-				{(spec.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
-			</select>
-		) : spec.kind === "bool" ? (
-			<select
-				class="select"
-				value={raw === "" ? "false" : raw}
-				onChange={(e) => { setRaw((e.target as HTMLSelectElement).value); setDirty(true); }}
-			>
-				<option value="true">true</option>
-				<option value="false">false</option>
-			</select>
-		) : spec.kind === "json" ? (
-			<textarea
-				class="input mono"
-				rows={3}
-				value={raw}
-				onInput={(e) => { setRaw((e.target as HTMLTextAreaElement).value); setDirty(true); }}
-			/>
-		) : (
-			<input
-				class="input"
-				type={spec.kind === "number" ? "number" : "text"}
-				value={raw}
-				onInput={(e) => { setRaw((e.target as HTMLInputElement).value); setDirty(true); }}
-				onKeyDown={(e) => { if (e.key === "Enter") void save(); }}
-			/>
-		);
-
+function AppearanceGroup(): JSX.Element {
+	const [pref, setPref] = useState<ThemePref>(readThemePref);
+	useEffect(() => onThemePref(setPref), []);
 	return (
-		<div class="setting-row">
-			<div>
-				<div class="setting-key">{spec.key}</div>
-				<div class="setting-desc">{spec.label} — {spec.desc}</div>
-			</div>
-			<div class="setting-control">
-				{control}
-				{error !== null ? (
-					<span class="field-error">{error}</span>
-				) : dirty && clientError !== null ? (
-					<span class="field-error">{clientError}</span>
-				) : null}
-			</div>
-			<Button size="sm" variant={dirty ? "primary" : "secondary"} disabled={!dirty || saving || clientError !== null} onClick={() => void save()}>
-				{saving ? "…" : saved ? "Saved" : "Save"}
-			</Button>
-		</div>
+		<Group title="Appearance">
+			<Row label="Theme" help="System follows your device's light or dark setting.">
+				<SegmentedControl label="Theme" options={THEME_OPTIONS} value={pref} onChange={setThemePref} />
+			</Row>
+		</Group>
+	);
+}
+
+function FieldRow(props: {
+	spec: FieldSpec;
+	label?: ComponentChildren;
+	settings: Settings;
+	draft: Draft;
+	error?: string;
+	onEdit: (key: string, raw: string) => void;
+}): JSX.Element {
+	const { spec } = props;
+	const id = `set-${spec.key.replace(/\W+/g, "-")}`;
+	const raw = props.draft[spec.key] ?? rawOf(props.settings[spec.key]);
+	const changed = props.draft[spec.key] !== undefined;
+	return (
+		<Row label={props.label ?? spec.label} help={spec.help} error={props.error} htmlFor={id} changed={changed}>
+			{spec.kind === "int" ? (
+				<IntField id={id} spec={spec} raw={raw} invalid={props.error !== undefined} onInput={(v) => props.onEdit(spec.key, v)} />
+			) : (
+				<PopUpButton label={spec.label} value={raw} onChange={(v) => props.onEdit(spec.key, v)}>
+					{spec.options.map((o) => (
+						<option key={o.value} value={o.value}>
+							{o.label}
+						</option>
+					))}
+				</PopUpButton>
+			)}
+		</Row>
+	);
+}
+
+function LoadingGroups(): JSX.Element {
+	return (
+		<>
+			{["Routing", "Retention"].map((title) => (
+				<Group key={title} title={title}>
+					{Array.from({ length: 3 }, (_, r) => (
+						<div class="srow" key={r}>
+							<Skeleton width="40%" />
+							<Skeleton width="120px" height={22} />
+						</div>
+					))}
+				</Group>
+			))}
+		</>
 	);
 }
 
 export function SettingsScreen(): JSX.Element {
-	const [settings, setSettings] = useState<Record<string, unknown> | null>(null);
-	const [providers, setProviders] = useState<ProviderView[]>([]);
-	const [error, setError] = useState<string | null>(null);
+	const [settings, setSettings] = useState<Settings | null>(null);
+	const [loadError, setLoadError] = useState<string | null>(null);
+	const [providers, setProviders] = useState<readonly ProviderView[]>([]);
+	const [draft, setDraft] = useState<Draft>({});
+	const [saving, setSaving] = useState(false);
+	const [saveError, setSaveError] = useState<string | null>(null);
 
-	useEffect(() => {
+	const load = useCallback(() => {
+		setLoadError(null);
 		getSettings()
 			.then(setSettings)
-			.catch((e) => setError(e instanceof Error ? e.message : "failed to load settings"));
+			.catch((e: unknown) => setLoadError(errorText(e, "Couldn't load settings.")));
 		getProviders()
 			.then((r) => setProviders(r.providers))
-			.catch(() => {});
+			.catch(() => setProviders([]));
 	}, []);
+	useEffect(load, [load]);
 
-	const save = async (key: string, value: unknown): Promise<string | null> => {
+	const strategies = useMemo(() => providers.map((p) => ({ provider: p, spec: strategyField(p.id, p.label || p.id) })), [providers]);
+	const fields = useMemo(() => [...ROUTING_FIELDS, ...strategies.map((s) => s.spec), ...RETENTION_FIELDS], [strategies]);
+	// Provider defaults fill any strategy key the server did not return.
+	const values = useMemo<Settings>(
+		() => ({ ...Object.fromEntries(providers.map((p) => [`routing.strategy.${p.id}`, p.strategy])), ...settings }),
+		[providers, settings],
+	);
+	const pending = useMemo(() => pendingChanges(fields, values, draft), [fields, values, draft]);
+
+	const edit = (key: string, raw: string) => {
+		setSaveError(null);
+		setDraft((d) => editDraft(d, key, raw, values[key]));
+	};
+
+	const save = async () => {
+		setSaving(true);
+		setSaveError(null);
 		try {
-			const res = await patchSettings({ [key]: value });
-			if (isRecord(res)) setSettings((prev) => ({ ...(prev ?? {}), ...res }));
-			return null;
+			setSettings(await patchSettings(pending.patch));
+			setDraft({});
+			toast(pending.count === 1 ? "Setting saved" : "Settings saved");
 		} catch (e) {
-			return e instanceof Error ? e.message : "save failed";
+			setSaveError(errorText(e, "the server refused the change"));
+			// A rejected PATCH may have written the keys before the bad one.
+			getSettings()
+				.then(setSettings)
+				.catch(() => {});
+		} finally {
+			setSaving(false);
 		}
 	};
 
-	const knownKeys = useMemo(
-		() => new Set([...ROUTING_SPECS, ...RETENTION_SPECS].map((s) => s.key)),
-		[],
+	const row = (spec: FieldSpec) => (
+		<FieldRow key={spec.key} spec={spec} settings={values} draft={draft} error={pending.errors[spec.key]} onEdit={edit} />
 	);
-	const otherSpecs = useMemo(() => {
-		const list: Spec[] = [];
-		if (settings === null) return list;
-		for (const key of Object.keys(settings)) {
-			if (knownKeys.has(key) || key.startsWith("routing.strategy.") || key.startsWith("provider_config.") || key.startsWith("provider_alias.")) continue;
-			list.push({ key, label: key, desc: "Custom setting.", kind: inferKind(settings[key]) });
-		}
-		return list;
-	}, [settings, knownKeys]);
 
 	return (
-		<Page title="Settings" subtitle="Router behaviour, stored in the local database">
+		<Page title="Settings">
+			<div class="settings">
+				{loadError !== null && <Banner message={`Couldn't load settings: ${loadError}`} onRetry={load} />}
+				<AppearanceGroup />
+				{settings === null && loadError === null && <LoadingGroups />}
 
-			{error !== null && <div class="note"><Icon name="alert" size={14} /> {error}</div>}
-			{settings === null && error === null && <EmptyState title="Loading…" />}
-
-			{settings !== null && (
-				<>
-					<Card>
-						<CardHeader title="Routing" sub="Failover timing, session stickiness and per-provider account strategy" />
-						<div class="settings-list">
-							{ROUTING_SPECS.map((spec) => (
-								<SettingRow key={spec.key} spec={spec} value={settings[spec.key]} onSave={save} />
-							))}
-						</div>
-						{providers.length > 0 && (
-							<div class="settings-strategies">
-								<div class="setting-key" style={{ marginBottom: 4 }}>Account strategy</div>
-								{providers.map((p) => {
-									const key = `routing.strategy.${p.id}`;
-									const value = typeof settings[key] === "string" ? (settings[key] as string) : p.strategy;
-									return (
-										<div class="setting-row strategy-row" key={p.id}>
-											<span class="state-cell">
-												<ProviderLogo id={p.id} size={18} />
-												<span class="truncate" style={{ maxWidth: 200 }}>{p.label || p.id}</span>
+				{settings !== null && (
+					<>
+						<Group title="Routing">{ROUTING_FIELDS.map(row)}</Group>
+						{strategies.length > 0 && (
+							<Group title="Account strategy" foot="How each provider picks among its own accounts.">
+								{strategies.map(({ provider, spec }) => (
+									<FieldRow
+										key={provider.id}
+										spec={spec}
+										label={
+											<span class="srow-provider">
+												<ProviderLogo id={provider.id} size={20} />
+												{spec.label}
 											</span>
-											<div class="setting-control">
-												<select
-													class="select"
-													value={value}
-													onChange={(e) => void save(key, (e.target as HTMLSelectElement).value)}
-												>
-													{STRATEGY_OPTIONS.map((s) => (
-														<option key={s} value={s}>{STRATEGY_LABELS[s] ?? s}</option>
-													))}
-												</select>
-											</div>
-											<span class="dim" style={{ fontSize: "12px" }}>within {p.label || p.id}</span>
-										</div>
-									);
-								})}
-							</div>
-						)}
-					</Card>
-
-					<Card>
-						<CardHeader title="Retention" sub="How long call logs and payloads are kept" />
-						<div class="settings-list">
-							{RETENTION_SPECS.map((spec) => (
-								<SettingRow key={spec.key} spec={spec} value={settings[spec.key]} onSave={save} />
-							))}
-							<div class="setting-row">
-								<div>
-									<div class="setting-key">SWITCHYARD_UPSTREAM_PROXY</div>
-									<div class="setting-desc">Upstream proxy — environment variable, not a stored setting. Restart to change.</div>
-								</div>
-								<div class="setting-control"><span class="dim" style={{ fontSize: "12.5px" }}>Set in the process environment</span></div>
-								<span />
-							</div>
-						</div>
-					</Card>
-
-					<PricingCard />
-
-					{otherSpecs.length > 0 && (
-						<Card>
-							<CardHeader title="Other settings" sub="Stored keys without a dedicated editor" />
-							<div class="settings-list">
-								{otherSpecs.map((spec) => (
-									<SettingRow key={spec.key} spec={spec} value={settings[spec.key]} onSave={save} />
+										}
+										settings={values}
+										draft={draft}
+										error={pending.errors[spec.key]}
+										onEdit={edit}
+									/>
 								))}
-							</div>
-						</Card>
-					)}
+							</Group>
+						)}
+						<Group title="Retention">
+							{RETENTION_FIELDS.map(row)}
+							<Row label="Upstream proxy" help="Set with SWITCHYARD_UPSTREAM_PROXY in the environment; restart to change.">
+								<span class="srow-value">Environment</span>
+							</Row>
+						</Group>
+					</>
+				)}
 
-					<Card>
-						<CardHeader title="About" />
-						<div class="settings-list">
-							<div class="setting-row">
-								<div>
-									<div class="setting-key">Version</div>
-									<div class="setting-desc">Switchyard dashboard bundle</div>
-								</div>
-								<div class="setting-control"><span class="mono" style={{ fontSize: "12.5px" }}>{pkg.version}</span></div>
-								<span />
-							</div>
-							<div class="setting-row">
-								<div>
-									<div class="setting-key">Data directory</div>
-									<div class="setting-desc">Where the database and call artifacts live</div>
-								</div>
-								<div class="setting-control"><span class="dim" style={{ fontSize: "12.5px" }}>Not exposed by the API</span></div>
-								<span />
-							</div>
-						</div>
-					</Card>
-				</>
-			)}
+				<PricingGroup />
+
+				<Group title="About">
+					<Row label="Version">
+						<span class="srow-value mono">{pkg.version}</span>
+					</Row>
+					<Row label="Data directory" help="Where the database and call artifacts live.">
+						<span class="srow-value">Not exposed by the API</span>
+					</Row>
+				</Group>
+
+				<SaveBar
+					count={pending.count}
+					invalid={Object.keys(pending.errors).length}
+					saving={saving}
+					error={saveError}
+					onSave={() => void save()}
+					onRevert={() => {
+						setDraft({});
+						setSaveError(null);
+					}}
+				/>
+			</div>
 		</Page>
 	);
 }
