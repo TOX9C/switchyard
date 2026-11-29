@@ -23,6 +23,7 @@ import { KEEP_ALIVE_MS, pumpStream, readAllText, type StreamSink } from "./strea
 import {
 	createSelectorCache,
 	firstByteTimeoutMs,
+	MAX_STREAM_CONTINUATIONS,
 	MAX_STREAM_REPLAYS,
 	streamIdleTimeoutMs,
 	type PipelineDeps,
@@ -175,6 +176,8 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			const kaMs = deps.keepAliveMs ?? KEEP_ALIVE_MS;
 			const idleMs = deps.streamIdleTimeoutMs ?? streamIdleTimeoutMs(db);
 			let replaysLeft = MAX_STREAM_REPLAYS;
+			let continuationsLeft = MAX_STREAM_CONTINUATIONS;
+			const canRewrite = prepared.upstreamProtocol === "openai-chat";
 			const exec: AttemptExec = async ({ upstream, signal, onClientEvent, onFirstByte }) => {
 				if (upstream.body === null) {
 					return { kind: "network", message: "upstream returned no body" };
@@ -197,22 +200,29 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				});
 				if (pumped.clientGone || signal.aborted) return { kind: "cancelled" };
 				const truncated = (summary: string, reason: string): AttemptOutcome => {
-					// The loop retries an uncommitted truncation on the next
-					// account. Output the client already saw commits the attempt
-					// unless it was reasoning only, which a short notice bridges.
-					const notice =
-						pumped.wroteClientEvent && replaysLeft > 0 ? (streamTranslator.replayNotice?.(reason) ?? null) : null;
-					if (notice !== null) {
-						replaysLeft -= 1;
-						for (const event of notice) countingSink.write(event);
-					}
-					return {
-						kind: "stream_truncated",
+					const base = {
+						kind: "stream_truncated" as const,
 						summary,
-						committed: pumped.wroteClientEvent && notice === null,
 						clientResponse: pumped.clientEvents as SseEvent[],
 						upstreamResponse: pumped.rawText,
 					};
+					if (!pumped.wroteClientEvent) return { ...base, committed: false };
+					// Reasoning only: a short notice bridges a replay.
+					const notice = replaysLeft > 0 ? (streamTranslator.replayNotice?.(reason) ?? null) : null;
+					if (notice !== null) {
+						replaysLeft -= 1;
+						for (const event of notice) countingSink.write(event);
+						return { ...base, committed: false, retryWith: canRewrite ? { assistantContent: null } : undefined };
+					}
+					// Answer text but no tool call: the next account continues
+					// the turn with that text as the assistant's message.
+					const partial =
+						canRewrite && continuationsLeft > 0 ? (streamTranslator.continuation?.() ?? null) : null;
+					if (partial !== null) {
+						continuationsLeft -= 1;
+						return { ...base, committed: false, retryWith: { assistantContent: partial.content } };
+					}
+					return { ...base, committed: true };
 				};
 				// A terminal frame (seen or recovered by the translator) means the
 				// client holds a complete answer, even if the read then failed.

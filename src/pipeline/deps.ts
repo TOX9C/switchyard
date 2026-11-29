@@ -30,6 +30,9 @@ export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 600_000;
 // account after the client has already seen part of it. Each failed attempt
 // can cost ~5 min of silence, so one replay bounds the wait.
 export const MAX_STREAM_REPLAYS = 1;
+// How many times one request may continue on another account after the
+// client saw answer text and the stream dropped (see continuation.ts).
+export const MAX_STREAM_CONTINUATIONS = 1;
 
 // Providers whose quota windows make soonest-reset the sensible default.
 const SOONEST_RESET_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
