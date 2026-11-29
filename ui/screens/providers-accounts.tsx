@@ -8,13 +8,15 @@ import {
 	clearAccountBench,
 	clearModelBench,
 	deleteAccount,
+	syncAccountModels,
 	updateAccount,
+	updateAccountModel,
 } from "../api/providers.ts";
 import type { AccountView } from "../api/types.ts";
 import { Button, Chip, EmptyState, Icon, IconButton, Toggle, toast } from "../components.tsx";
 import { formatRelative, formatTimeLeft } from "../format.ts";
 import { ConfirmDialog } from "./providers-confirm.tsx";
-import { accountMatches } from "./providers-model.ts";
+import { accountMatches, accountModelRows } from "./providers-model.ts";
 
 // A provider's accounts as an inset grouped list: switch, name (click to
 // rename), credential, bench chips, priority, remove behind a confirm.
@@ -71,9 +73,11 @@ export function AccountList(props: { accounts: readonly AccountView[]; now: numb
 
 function AccountRow(props: { account: AccountView; now: number; onChanged: () => void }): JSX.Element {
 	const { account: a, now, onChanged } = props;
+	const [open, setOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [enabled, setEnabled] = useState<boolean | null>(null); // optimistic switch
+	const [enabled, setEnabled] = useState<boolean | null>(null); // optimistic account switch
+	const [modelEnabled, setModelEnabled] = useState<Record<string, boolean>>({});
 	const [confirming, setConfirming] = useState(false);
 	const title = accountTitle(a);
 
@@ -98,18 +102,39 @@ function AccountRow(props: { account: AccountView; now: number; onChanged: () =>
 		setEnabled(on);
 		if (!(await run(() => updateAccount(a.id, { enabled: on })))) setEnabled(null);
 	};
-	// Drop the optimistic value once the reload brings the stored one.
+	const toggleModel = async (model: string, on: boolean) => {
+		setModelEnabled((current) => ({ ...current, [model]: on }));
+		if (!(await run(() => updateAccountModel(a.id, model, on)))) {
+			setModelEnabled((current) => {
+				const next = { ...current };
+				delete next[model];
+				return next;
+			});
+		}
+	};
+	// Drop optimistic values once the reload brings the stored ones.
 	useEffect(() => setEnabled(null), [a.enabled]);
+	useEffect(() => setModelEnabled({}), [a.availableModels]);
 
 	const on = enabled ?? a.enabled;
 	const keyTail = accountKeyTail(a);
 	const email = accountEmail(a);
 	const expires = accountTokenExpiresAt(a);
-	const modelBenches = a.models.filter((m) => m.until !== null);
+	const modelRows = accountModelRows(a);
+	const enabledModels = a.availableModels.filter((model) => model.enabled).length;
 
 	return (
-		<li class={on ? "pv-row" : "pv-row off"}>
+		<li class={`${on ? "pv-row" : "pv-row off"}${open ? " open" : ""}`}>
 			<div class="pv-row-main">
+				<button
+					type="button"
+					class="pv-disclosure"
+					aria-label={`${open ? "Collapse" : "Expand"} ${title}`}
+					aria-expanded={open}
+					onClick={() => setOpen((value) => !value)}
+				>
+					<Icon name="chevronRight" size={13} />
+				</button>
 				<Toggle on={on} label={`Use ${title}`} disabled={busy} onChange={(v) => void toggle(v)} />
 				<div class="pv-row-id">
 					<RenameField account={a} disabled={busy} onSave={(label) => run(() => updateAccount(a.id, { label }), "Renamed")} />
@@ -120,6 +145,7 @@ function AccountRow(props: { account: AccountView; now: number; onChanged: () =>
 						{expires !== null && (
 							<span class={expires > now ? "" : "pv-bad"}>{expires > now ? `token ${formatTimeLeft(expires, now)}` : "token expired"}</span>
 						)}
+						{a.availableModels.length > 0 && <span>{enabledModels} of {a.availableModels.length} models on</span>}
 						{a.lastUsedAt !== null && <span>used {formatRelative(a.lastUsedAt, now)}</span>}
 					</div>
 				</div>
@@ -134,25 +160,57 @@ function AccountRow(props: { account: AccountView; now: number; onChanged: () =>
 						/>
 					)}
 				</div>
-				<PriorityField key={a.priority} account={a} disabled={busy} onSave={(n) => void run(() => updateAccount(a.id, { priority: n }), `Priority set to ${n}`)} />
-				<IconButton icon="trash" title={`Remove ${title}`} disabled={busy} onClick={() => setConfirming(true)} />
 			</div>
-			{modelBenches.length > 0 && (
-				<ul class="pv-models" aria-label={`Benched models for ${title}`}>
-					{modelBenches.map((b) => (
-						<li key={b.model} class={b.active ? "" : "dim"}>
-							<span class="mono pv-model">{b.model}</span>
-							<span class="pv-model-why">
-								{b.reason ?? "benched"}
-								{b.lastError !== null ? ` · HTTP ${b.lastError.status ?? "?"} · ${b.lastError.summary}` : ""}
-							</span>
-							<span class="pv-model-left">{b.active ? formatTimeLeft(b.until ?? 0, now) : "expired"}</span>
-							<Button size="sm" variant="plain" disabled={busy} onClick={() => void run(() => clearModelBench(a.id, b.model), "Model bench cleared")}>
-								Clear
-							</Button>
-						</li>
-					))}
-				</ul>
+			{open && (
+				<div class="pv-row-detail">
+					<div class="pv-row-actions">
+						<PriorityField key={a.priority} account={a} disabled={busy} onSave={(n) => void run(() => updateAccount(a.id, { priority: n }), `Priority set to ${n}`)} />
+						<IconButton icon="trash" title={`Remove ${title}`} disabled={busy} onClick={() => setConfirming(true)} />
+					</div>
+					<div class="pv-models-h">
+						<div class="pv-models-title">
+							<h4>Models</h4>
+							<span>{a.availableModels.length === 0 ? "Sync to discover what this account can serve." : `${enabledModels} of ${a.availableModels.length} enabled for routing`}</span>
+						</div>
+						<Button size="sm" disabled={busy} onClick={() => void run(() => syncAccountModels(a.id), "Models synced")}>
+							<Icon name="refresh" size={12} /> Sync models
+						</Button>
+					</div>
+					{modelRows.length > 0 ? (
+						<ul class="pv-models" aria-label={`Models for ${title}`}>
+							{modelRows.map((row) => {
+								const modelOn = modelEnabled[row.model] ?? row.enabled;
+								return (
+									<li key={row.model} class={`${modelOn ? "" : "dim"}${row.bench?.active === true ? " bench" : ""}`}>
+										<Toggle
+											on={modelOn}
+											label={`Use ${row.model} with ${title}`}
+											disabled={busy || !row.synced}
+											onChange={(value) => void toggleModel(row.model, value)}
+										/>
+										<span class="mono pv-model" title={row.model}>{row.model}</span>
+										<span class="pv-model-why">
+											{row.bench !== null ? (
+												<>
+													{row.bench.reason ?? "benched"}
+													{row.bench.lastError !== null ? ` · HTTP ${row.bench.lastError.status ?? "?"} · ${row.bench.lastError.summary}` : ""}
+												</>
+											) : !row.synced ? "Not in latest sync" : modelOn ? "Available" : "Off for this account"}
+										</span>
+										{row.bench !== null && <span class="pv-model-left">{row.bench.active ? formatTimeLeft(row.bench.until ?? 0, now) : "expired"}</span>}
+										{row.bench !== null && (
+											<Button size="sm" variant="plain" disabled={busy} onClick={() => void run(() => clearModelBench(a.id, row.model), "Model bench cleared")}>
+												Clear
+											</Button>
+										)}
+									</li>
+								);
+							})}
+						</ul>
+					) : (
+						<p class="pv-models-empty">No models synced yet.</p>
+					)}
+				</div>
 			)}
 			{error !== null && (
 				<p class="field-error pv-row-error" role="alert">

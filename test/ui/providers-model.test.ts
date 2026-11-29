@@ -20,6 +20,7 @@ import {
 	targetFromProvider,
 	withHashParam,
 } from "../../ui/screens/providers-model.ts";
+import * as providerModel from "../../ui/screens/providers-model.ts";
 
 function entry(over: Partial<CatalogEntry>): CatalogEntry {
 	return { id: "x", name: "X", logo: "x", group: "api-key", methods: ["api-key"], description: "", ...over };
@@ -51,6 +52,7 @@ function account(over: Partial<AccountView>): AccountView {
 		credential: { kind: "api-key", keyTail: "…abcd" },
 		bench: null,
 		models: [],
+		availableModels: [],
 		lastUsedAt: null,
 		...over,
 	};
@@ -115,6 +117,23 @@ test("a flow started on a connected provider never offers the picker", () => {
 	const chosen = flowChoose(fixedMulti, "browser");
 	assert.equal(flowBack(chosen).step, "method");
 	assert.equal(flowAgain(flowDone(chosen, "ok")).step, "method");
+});
+
+test("account model rows merge synced availability with bench state", () => {
+	const view = account({
+		availableModels: [{ model: "model/b", enabled: false }, { model: "model/a", enabled: true }],
+		models: [
+			{ model: "model/c", reason: "quota", until: 100, active: true, lastError: null },
+			{ model: "model/a", reason: "transient", until: 50, active: false, lastError: null },
+		],
+	});
+	assert.equal(typeof providerModel.accountModelRows, "function");
+	const rows = providerModel.accountModelRows(view);
+	assert.deepEqual(rows.map((row) => ({ model: row.model, enabled: row.enabled, synced: row.synced, benched: row.bench?.active ?? null })), [
+		{ model: "model/a", enabled: true, synced: true, benched: false },
+		{ model: "model/b", enabled: false, synced: true, benched: null },
+		{ model: "model/c", enabled: true, synced: false, benched: true },
+	]);
 });
 
 test("health summary names the worst problem first", () => {

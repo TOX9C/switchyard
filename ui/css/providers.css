@@ -321,6 +321,40 @@
 	min-height: 36px;
 }
 
+.pv-disclosure {
+	display: grid;
+	place-items: center;
+	flex: 0 0 auto;
+	width: 22px;
+	height: 26px;
+	margin-left: -4px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--faint);
+	cursor: pointer;
+	transition: color var(--spring-snappy-dur) var(--spring-snappy), background var(--spring-snappy-dur) var(--spring-snappy);
+}
+
+.pv-disclosure:hover {
+	background: var(--fill);
+	color: var(--fg);
+}
+
+.pv-disclosure:focus-visible {
+	outline: none;
+	box-shadow: var(--focus-ring);
+}
+
+.pv-disclosure svg {
+	transition: transform var(--spring-snappy-dur) var(--spring-snappy);
+}
+
+.pv-row.open .pv-disclosure svg {
+	transform: rotate(90deg);
+}
+
 .pv-row.off .pv-row-id {
 	opacity: 0.55;
 }
@@ -434,11 +468,53 @@
 	font-variant-numeric: tabular-nums;
 }
 
+.pv-row-detail {
+	margin: 8px 0 2px 40px;
+	padding-top: 10px;
+	box-shadow: inset 0 0.5px 0 var(--sep);
+}
+
+.pv-row-actions,
+.pv-models-h {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 10px;
+}
+
+.pv-models-h {
+	justify-content: space-between;
+	gap: 16px;
+	margin-top: 10px;
+}
+
+.pv-models-title {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.pv-models-title h4 {
+	margin: 0;
+	font-size: 12px;
+	font-weight: 500;
+}
+
+.pv-models-title span,
+.pv-models-empty {
+	font-size: 11.5px;
+	color: var(--muted);
+}
+
+.pv-models-empty {
+	margin: 10px 0 4px;
+}
+
 .pv-models {
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
-	margin: 8px 0 0 54px;
+	margin: 8px 0 0;
 	padding: 0;
 	list-style: none;
 }
@@ -447,19 +523,26 @@
 	display: flex;
 	align-items: center;
 	gap: 10px;
-	padding: 4px 4px 4px 10px;
+	min-height: 36px;
+	padding: 4px 6px 4px 10px;
 	border-radius: 8px;
-	background: color-mix(in srgb, var(--orange) 9%, transparent);
+	background: var(--fill-2);
 	font-size: 12px;
 }
 
+.pv-models li.bench {
+	background: color-mix(in srgb, var(--orange) 9%, transparent);
+}
+
 .pv-models li.dim {
-	background: var(--fill-2);
 	color: var(--muted);
 }
 
 .pv-model {
+	max-width: 46%;
+	overflow: hidden;
 	font-size: 11.5px;
+	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
@@ -483,7 +566,7 @@
 }
 
 .pv-row-error {
-	margin: 6px 0 0 54px;
+	margin: 6px 0 0 40px;
 }
 
 /* Remove confirmation: a centred alert. */
@@ -575,7 +658,7 @@
 		display: none;
 	}
 
-	.pv-models,
+	.pv-row-detail,
 	.pv-row-error {
 		margin-left: 0;
 	}

@@ -149,6 +149,28 @@ export function splitKeys(text: string): string[] {
 	return text.split(/\r?\n/).map((k) => k.trim()).filter((k) => k !== "");
 }
 
+export type AccountModelRow = {
+	model: string;
+	enabled: boolean;
+	synced: boolean;
+	bench: AccountView["models"][number] | null;
+};
+
+export function accountModelRows(account: AccountView): AccountModelRow[] {
+	const benches = new Map(account.models.map((bench) => [bench.model, bench]));
+	const synced = new Set(account.availableModels.map((entry) => entry.model));
+	const rows: AccountModelRow[] = account.availableModels.map((entry) => ({
+		model: entry.model,
+		enabled: entry.enabled,
+		synced: true,
+		bench: benches.get(entry.model) ?? null,
+	}));
+	for (const bench of account.models) {
+		if (!synced.has(bench.model)) rows.push({ model: bench.model, enabled: true, synced: false, bench });
+	}
+	return rows.sort((a, b) => a.model.localeCompare(b.model));
+}
+
 // ---- Health ----
 
 export type HealthTone = "ok" | "warn" | "bad" | "dim";
