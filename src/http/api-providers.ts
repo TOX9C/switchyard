@@ -9,7 +9,7 @@ import { credentialFor } from "../credentials/store.ts";
 import { defaultStrategyFor, routingStrategy, type PipelineDeps } from "../pipeline/deps.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts";
-import { deleteProvider, getProvider, listProviderModels, listProviders, setProviderModelEnabled, syncProviderModels, updateProviderConfig, upsertProvider, type ProviderRecord } from "../storage/providers.ts";
+import { deleteProvider, getProvider, listProviderModels, listProviders, setProviderModelEnabled, setProviderModelsEnabled, syncProviderModels, updateProviderConfig, upsertProvider, type ProviderRecord } from "../storage/providers.ts";
 import { getSetting, putSetting } from "../storage/settings.ts";
 import { KNOWN_PROTOCOLS, isRecord } from "../pipeline/prepare.ts";
 import { STRATEGIES, STRATEGY_NAMES } from "../routing/strategies.ts";
@@ -227,14 +227,28 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			if (record === null) return sendError(reply, 404, "provider not found");
 			const body = isRecord(request.body) ? request.body : null;
 			if (body === null) return sendError(reply, 400, "body must be a JSON object");
-			const allowed = new Set(["model", "enabled"]);
+			const allowed = new Set(["model", "models", "enabled"]);
 			for (const key of Object.keys(body)) {
 				if (!allowed.has(key)) return sendError(reply, 400, `unknown field "${key}"`);
 			}
-			if (typeof body.model !== "string" || body.model.trim() === "") return sendError(reply, 400, "model is required");
 			if (typeof body.enabled !== "boolean") return sendError(reply, 400, "enabled must be a boolean");
-			if (!setProviderModelEnabled(deps.db, record.id, modelId(body.model), body.enabled, now())) {
-				return sendError(reply, 404, "model not found; sync models first");
+			if ((body.model === undefined) === (body.models === undefined)) {
+				return sendError(reply, 400, "send either model or models");
+			}
+			if (body.models !== undefined) {
+				const list = body.models;
+				if (!Array.isArray(list) || list.length === 0 || !list.every((m) => typeof m === "string" && m.trim() !== "")) {
+					return sendError(reply, 400, "models must be a non-empty array of model ids");
+				}
+				const ids = (list as string[]).map((m) => modelId(m));
+				if (setProviderModelsEnabled(deps.db, record.id, ids, body.enabled, now()) === 0) {
+					return sendError(reply, 404, "no matching models; sync models first");
+				}
+			} else {
+				if (typeof body.model !== "string" || body.model.trim() === "") return sendError(reply, 400, "model is required");
+				if (!setProviderModelEnabled(deps.db, record.id, modelId(body.model), body.enabled, now())) {
+					return sendError(reply, 404, "model not found; sync models first");
+				}
 			}
 			return { provider: providerView(deps.db, record, aliasesByProvider(deps.db), now()) };
 		});

@@ -133,6 +133,21 @@ export function setProviderModelEnabled(db: DatabaseSync, id: string, model: Mod
 	return Number(result.changes) > 0;
 }
 
+export function setProviderModelsEnabled(db: DatabaseSync, id: string, models: readonly ModelId[], enabled: boolean, now: number = Date.now()): number {
+	const providerKey = providerId(id);
+	let changed = 0;
+	withTransaction(db, () => {
+		const update = db.prepare(`
+			UPDATE provider_models SET enabled = ?, updated_at = ?
+			WHERE provider_id = ? AND model = ?
+		`);
+		for (const model of new Set(models)) {
+			changed += Number(update.run(enabled ? 1 : 0, now, providerKey, modelId(model)).changes);
+		}
+	});
+	return changed;
+}
+
 export function providerModelEnabled(db: DatabaseSync, id: string, model: ModelId): boolean {
 	const row = db.prepare(`
 		SELECT enabled FROM provider_models WHERE provider_id = ? AND model = ?

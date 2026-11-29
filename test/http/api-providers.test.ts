@@ -286,6 +286,47 @@ test("provider model controls validate input and known models", async (t) => {
 	assert.equal(missingProvider.statusCode, 404);
 });
 
+test("provider model controls toggle many models at once", async (t) => {
+	const base = stubExecutor("nvidia", () => { throw new Error("not used"); });
+	const executor: Executor = {
+		...base,
+		async listModels() {
+			return [modelId("model/a"), modelId("model/b"), modelId("model/c")];
+		},
+	};
+	const { app, db, secrets } = await makeApp(t, new Map([[executor.provider, executor]]));
+	addAccount(db, secrets, { id: "nvidia--bulk", provider: "nvidia" });
+	assert.equal((await app.inject({ method: "POST", url: "/api/providers/nvidia/models/sync" })).statusCode, 200);
+
+	const off = await app.inject({
+		method: "PATCH",
+		url: "/api/providers/nvidia/models",
+		payload: { models: ["model/a", "model/b"], enabled: false },
+	});
+	assert.equal(off.statusCode, 200);
+	assert.deepEqual((await providers(app))[0]?.availableModels, [
+		{ model: "model/a", enabled: false },
+		{ model: "model/b", enabled: false },
+		{ model: "model/c", enabled: true },
+	]);
+
+	for (const payload of [
+		{ models: [], enabled: true },
+		{ models: "model/a", enabled: true },
+		{ models: ["model/a", 3], enabled: true },
+		{ model: "model/a", models: ["model/a"], enabled: true },
+	]) {
+		const res = await app.inject({ method: "PATCH", url: "/api/providers/nvidia/models", payload });
+		assert.equal(res.statusCode, 400, JSON.stringify(payload));
+	}
+	const unknown = await app.inject({
+		method: "PATCH",
+		url: "/api/providers/nvidia/models",
+		payload: { models: ["nope"], enabled: true },
+	});
+	assert.equal(unknown.statusCode, 404);
+});
+
 test("provider model sync failure preserves the saved catalog", async (t) => {
 	let fail = false;
 	const base = stubExecutor("nvidia", () => { throw new Error("not used"); });

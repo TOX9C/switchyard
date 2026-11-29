@@ -40,3 +40,17 @@ test("provider model toggles survive resyncs and unknown models remain enabled",
 	assert.equal(providerStorage.providerModelEnabled(db, "nvidia", modelId("never-synced")), true);
 	db.close();
 });
+
+test("bulk model toggles update only known models in one call", () => {
+	const db = setup();
+	providerStorage.syncProviderModels(db, "nvidia", [modelId("model/a"), modelId("model/b"), modelId("model/c")], 2);
+
+	assert.equal(providerStorage.setProviderModelsEnabled(db, "nvidia", [modelId("model/a"), modelId("model/c"), modelId("missing")], false, 3), 2);
+	assert.deepEqual(providerStorage.listProviderModels(db, "nvidia"), [
+		{ model: modelId("model/a"), enabled: false },
+		{ model: modelId("model/b"), enabled: true },
+		{ model: modelId("model/c"), enabled: false },
+	]);
+	assert.equal(providerStorage.setProviderModelsEnabled(db, "nvidia", [modelId("missing")], true, 4), 0);
+	db.close();
+});

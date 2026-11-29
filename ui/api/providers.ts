@@ -58,6 +58,10 @@ export function syncProviderModels(id: string): Promise<ProviderResponse> {
 	return post<ProviderResponse>(`/api/providers/${encodeURIComponent(id)}/models/sync`, {});
 }
 
+export function updateProviderModels(id: string, models: readonly string[], enabled: boolean): Promise<ProviderResponse> {
+	return patch<ProviderResponse>(`/api/providers/${encodeURIComponent(id)}/models`, { models, enabled });
+}
+
 export function updateProviderModel(id: string, model: string, enabled: boolean): Promise<ProviderResponse> {
 	return patch<ProviderResponse>(`/api/providers/${encodeURIComponent(id)}/models`, { model, enabled });
 }
