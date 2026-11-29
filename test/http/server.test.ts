@@ -52,3 +52,17 @@ test("cross-site browser writes are refused, same-origin and non-browser writes 
 	assert.equal(post("same-site", "https://apollo.tail1234.ts.net"), "cross-site");
 	assert.equal(post(undefined, "https://apollo.tail1234.ts.net"), "ok");
 });
+
+test("JSON bodies above Fastify's 1 MiB default are accepted", async () => {
+	const app = buildServer();
+	app.post("/echo-size", async (request) => ({ bytes: JSON.stringify(request.body).length }));
+	const payload = JSON.stringify({ messages: [{ role: "user", content: "x".repeat(5 * 1024 * 1024) }] });
+	const response = await app.inject({
+		method: "POST",
+		url: "/echo-size",
+		headers: { host: "127.0.0.1:20128", "content-type": "application/json" },
+		payload,
+	});
+	assert.equal(response.statusCode, 200);
+	await app.close();
+});
