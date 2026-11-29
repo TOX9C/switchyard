@@ -9,8 +9,8 @@ import { translatorFor } from "../protocols/registry.ts";
 import type { Executor } from "../providers/types.ts";
 import type { Candidate } from "../routing/selector.ts";
 import { sessionId as extractSessionId } from "../routing/session.ts";
-import { disabledAccountIdsForModel, listAccountsByProvider, loadAccountState } from "../storage/accounts.ts";
-import { getProvider } from "../storage/providers.ts";
+import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts";
+import { getProvider, providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import type { PipelineDeps } from "./deps.ts";
 
@@ -69,13 +69,11 @@ export function clientToken(userAgent: string | undefined): string {
 }
 
 export function loadCandidates(db: DatabaseSync, provider: ProviderId, model?: ModelId): Candidate[] {
-	const disabled = model === undefined ? null : disabledAccountIdsForModel(db, provider, model);
-	return listAccountsByProvider(db, provider)
-		.filter((account) => disabled?.has(account.id) !== true)
-		.map((account) => ({
-			account,
-			state: loadAccountState(db, account.id),
-		}));
+	if (model !== undefined && !providerModelEnabled(db, provider, model)) return [];
+	return listAccountsByProvider(db, provider).map((account) => ({
+		account,
+		state: loadAccountState(db, account.id),
+	}));
 }
 
 export function enabledAccountCount(candidates: readonly Candidate[]): number {

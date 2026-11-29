@@ -14,9 +14,8 @@ import { saveAccountState, upsertAccount } from "../../src/storage/accounts.ts";
 import { upsertProvider } from "../../src/storage/providers.ts";
 import { createAccount } from "../../src/domain/account.ts";
 import { createAccountState, createModelState } from "../../src/domain/state.ts";
-import { modelId, type ProviderId } from "../../src/domain/ids.ts";
-import type { Executor } from "../../src/providers/types.ts";
-import { TEST_SECRET_ENV, addAccount, stubExecutor } from "../pipeline/helpers.ts";
+import { modelId } from "../../src/domain/ids.ts";
+import { TEST_SECRET_ENV, addAccount } from "../pipeline/helpers.ts";
 
 const NOW = 1_800_000_000_000;
 
@@ -30,15 +29,12 @@ function tempDb(t: TestContext): { db: DatabaseSync; dataDir: string; secrets: S
 	};
 }
 
-async function makeApp(
-	t: TestContext,
-	executors: ReadonlyMap<ProviderId, Executor> = new Map(),
-): Promise<{ app: FastifyInstance; db: DatabaseSync; secrets: SecretBox }> {
+async function makeApp(t: TestContext): Promise<{ app: FastifyInstance; db: DatabaseSync; secrets: SecretBox }> {
 	const { db, dataDir, secrets } = tempDb(t);
 	const app = await buildApp({
 		db,
 		secrets,
-		executors,
+		executors: new Map(),
 		recorder: createCallRecorder({ db, dataDir }),
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
 		dataDir,
@@ -66,7 +62,6 @@ type AccountView = {
 		active: boolean;
 		lastError: { status: number | null; summary: string } | null;
 	}>;
-	availableModels: Array<{ model: string; enabled: boolean }>;
 	lastUsedAt: number | null;
 };
 
@@ -281,75 +276,6 @@ test("POST /api/accounts/:id/models/clear clears one model bench via ?model=", a
 
 	const missing = await app.inject({ method: "POST", url: "/api/accounts/nope/models/clear?model=x" });
 	assert.equal(missing.statusCode, 404);
-});
-
-test("POST models/sync discovers models and PATCH models toggles one", async (t) => {
-	const executor = stubExecutor("nvidia", () => {
-		throw new Error("not used");
-	}, { models: ["model/b", "model/a"] });
-	const { app, db, secrets } = await makeApp(t, new Map([[executor.provider, executor]]));
-	const account = addAccount(db, secrets, { id: "nvidia--models", provider: "nvidia" });
-
-	const synced = await app.inject({ method: "POST", url: `/api/accounts/${account.id}/models/sync` });
-	assert.equal(synced.statusCode, 200);
-	assert.deepEqual((await accounts(app, "nvidia"))[0]?.availableModels, [
-		{ model: "model/a", enabled: true },
-		{ model: "model/b", enabled: true },
-	]);
-
-	const toggled = await app.inject({
-		method: "PATCH",
-		url: `/api/accounts/${account.id}/models`,
-		payload: { model: "model/a", enabled: false },
-	});
-	assert.equal(toggled.statusCode, 200);
-	assert.deepEqual((await accounts(app, "nvidia"))[0]?.availableModels, [
-		{ model: "model/a", enabled: false },
-		{ model: "model/b", enabled: true },
-	]);
-	assert.deepEqual((await accounts(app, "nvidia"))[0]?.availableModels, [
-		{ model: "model/a", enabled: false },
-		{ model: "model/b", enabled: true },
-	]);
-});
-
-test("model toggle validates input and only changes synced models", async (t) => {
-	const { app, db, secrets } = await makeApp(t);
-	const account = addAccount(db, secrets, { id: "nvidia--model-validation", provider: "nvidia" });
-	for (const payload of [{}, { model: "" }, { model: "m" }, { model: "m", enabled: "yes" }, { model: "m", enabled: true, extra: 1 }]) {
-		const res = await app.inject({ method: "PATCH", url: `/api/accounts/${account.id}/models`, payload });
-		assert.equal(res.statusCode, 400, JSON.stringify(payload));
-	}
-	const missingModel = await app.inject({
-		method: "PATCH",
-		url: `/api/accounts/${account.id}/models`,
-		payload: { model: "m", enabled: false },
-	});
-	assert.equal(missingModel.statusCode, 404);
-	const missingAccount = await app.inject({
-		method: "PATCH",
-		url: "/api/accounts/nope/models",
-		payload: { model: "m", enabled: false },
-	});
-	assert.equal(missingAccount.statusCode, 404);
-});
-
-test("model sync reports an upstream failure without replacing the saved catalog", async (t) => {
-	const base = stubExecutor("nvidia", () => {
-		throw new Error("not used");
-	});
-	const executor: Executor = {
-		...base,
-		async listModels() {
-			throw new Error("model listing failed with HTTP 401");
-		},
-	};
-	const { app, db, secrets } = await makeApp(t, new Map([[executor.provider, executor]]));
-	const account = addAccount(db, secrets, { id: "nvidia--sync-error", provider: "nvidia" });
-	const res = await app.inject({ method: "POST", url: `/api/accounts/${account.id}/models/sync` });
-	assert.equal(res.statusCode, 502);
-	assert.match(res.body, /HTTP 401/);
-	assert.deepEqual((await accounts(app, "nvidia"))[0]?.availableModels, []);
 });
 
 test("accounts for OAuth providers report masked metadata, never tokens", async (t) => {

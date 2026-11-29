@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import { providerId, type ProviderId } from "../domain/ids.ts";
+import { modelId, providerId, type ModelId, type ProviderId } from "../domain/ids.ts";
+import { withTransaction } from "./db.ts";
 import { booleanValue, nullableStringValue, numberValue, stringValue } from "./rows.ts";
 
 export type ProviderRecord = {
@@ -93,4 +94,48 @@ export function updateProviderConfig(
 export function deleteProvider(db: DatabaseSync, id: string): boolean {
 	const result = db.prepare("DELETE FROM providers WHERE id = ?").run(providerId(id));
 	return Number(result.changes) > 0;
+}
+
+export type ProviderModel = {
+	model: ModelId;
+	enabled: boolean;
+};
+
+export function listProviderModels(db: DatabaseSync, id: string): ProviderModel[] {
+	const rows = db.prepare(`
+		SELECT model, enabled FROM provider_models
+		WHERE provider_id = ?
+		ORDER BY model
+	`).all(providerId(id)) as Row[];
+	return rows.map((row) => ({
+		model: modelId(stringValue(row.model, "model")),
+		enabled: booleanValue(row.enabled, "enabled"),
+	}));
+}
+
+export function syncProviderModels(db: DatabaseSync, id: string, models: readonly ModelId[], now: number = Date.now()): ProviderModel[] {
+	const providerKey = providerId(id);
+	withTransaction(db, () => {
+		const enabled = new Map(listProviderModels(db, providerKey).map((entry) => [entry.model, entry.enabled]));
+		db.prepare("DELETE FROM provider_models WHERE provider_id = ?").run(providerKey);
+		const insert = db.prepare("INSERT INTO provider_models (provider_id, model, enabled, updated_at) VALUES (?, ?, ?, ?)");
+		const unique = [...new Set(models)].sort((a, b) => a.localeCompare(b));
+		for (const model of unique) insert.run(providerKey, model, enabled.get(model) === false ? 0 : 1, now);
+	});
+	return listProviderModels(db, providerKey);
+}
+
+export function setProviderModelEnabled(db: DatabaseSync, id: string, model: ModelId, enabled: boolean, now: number = Date.now()): boolean {
+	const result = db.prepare(`
+		UPDATE provider_models SET enabled = ?, updated_at = ?
+		WHERE provider_id = ? AND model = ?
+	`).run(enabled ? 1 : 0, now, providerId(id), modelId(model));
+	return Number(result.changes) > 0;
+}
+
+export function providerModelEnabled(db: DatabaseSync, id: string, model: ModelId): boolean {
+	const row = db.prepare(`
+		SELECT enabled FROM provider_models WHERE provider_id = ? AND model = ?
+	`).get(providerId(id), modelId(model)) as Row | undefined;
+	return row === undefined || booleanValue(row.enabled, "enabled");
 }

@@ -14,7 +14,9 @@ import { upsertProvider } from "../../src/storage/providers.ts";
 import { upsertAccount } from "../../src/storage/accounts.ts";
 import { createAccount } from "../../src/domain/account.ts";
 import { putSetting } from "../../src/storage/settings.ts";
-import { TEST_SECRET_ENV } from "../pipeline/helpers.ts";
+import { TEST_SECRET_ENV, addAccount, stubExecutor } from "../pipeline/helpers.ts";
+import { modelId, type ProviderId } from "../../src/domain/ids.ts";
+import type { Executor } from "../../src/providers/types.ts";
 
 function tempDb(t: TestContext): { db: DatabaseSync; dataDir: string; secrets: SecretBox } {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-api-providers-"));
@@ -26,12 +28,15 @@ function tempDb(t: TestContext): { db: DatabaseSync; dataDir: string; secrets: S
 	};
 }
 
-async function makeApp(t: TestContext): Promise<{ app: FastifyInstance; db: DatabaseSync; secrets: SecretBox }> {
+async function makeApp(
+	t: TestContext,
+	executors: ReadonlyMap<ProviderId, Executor> = new Map(),
+): Promise<{ app: FastifyInstance; db: DatabaseSync; secrets: SecretBox }> {
 	const { db, dataDir, secrets } = tempDb(t);
 	const app = await buildApp({
 		db,
 		secrets,
-		executors: new Map(),
+		executors,
 		recorder: createCallRecorder({ db, dataDir }),
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
 		dataDir,
@@ -50,6 +55,7 @@ type ProviderView = {
 	baseUrl: string | null;
 	defaultProtocol: string | null;
 	strategy: string;
+	availableModels: Array<{ model: string; enabled: boolean }>;
 	accounts: { total: number; enabled: number; benched: number; broken: number };
 };
 
@@ -224,6 +230,81 @@ test("POST /api/providers rejects invalid, duplicate and built-in ids", async (t
 		const res = await app.inject({ method: "POST", url: "/api/providers", payload });
 		assert.equal(res.statusCode, 400, JSON.stringify(payload));
 	}
+});
+
+test("provider model sync discovers once and toggles one shared catalog", async (t) => {
+	const discoveredFrom: string[] = [];
+	const base = stubExecutor("nvidia", () => { throw new Error("not used"); });
+	const executor: Executor = {
+		...base,
+		async listModels(ctx) {
+			discoveredFrom.push(ctx.account.id);
+			return [modelId("model/b"), modelId("model/a")];
+		},
+	};
+	const { app, db, secrets } = await makeApp(t, new Map([[executor.provider, executor]]));
+	addAccount(db, secrets, { id: "nvidia--models-a", provider: "nvidia", priority: 0 });
+	addAccount(db, secrets, { id: "nvidia--models-b", provider: "nvidia", priority: 1 });
+
+	const synced = await app.inject({ method: "POST", url: "/api/providers/nvidia/models/sync" });
+	assert.equal(synced.statusCode, 200);
+	assert.deepEqual(discoveredFrom, ["nvidia--models-a"]);
+	assert.deepEqual((await providers(app))[0]?.availableModels, [
+		{ model: "model/a", enabled: true },
+		{ model: "model/b", enabled: true },
+	]);
+
+	const toggled = await app.inject({
+		method: "PATCH",
+		url: "/api/providers/nvidia/models",
+		payload: { model: "model/a", enabled: false },
+	});
+	assert.equal(toggled.statusCode, 200);
+	assert.deepEqual((await providers(app))[0]?.availableModels, [
+		{ model: "model/a", enabled: false },
+		{ model: "model/b", enabled: true },
+	]);
+});
+
+test("provider model controls validate input and known models", async (t) => {
+	const { app, db, secrets } = await makeApp(t);
+	addAccount(db, secrets, { id: "nvidia--model-validation", provider: "nvidia" });
+	for (const payload of [{}, { model: "" }, { model: "m" }, { model: "m", enabled: "yes" }, { model: "m", enabled: true, extra: 1 }]) {
+		const res = await app.inject({ method: "PATCH", url: "/api/providers/nvidia/models", payload });
+		assert.equal(res.statusCode, 400, JSON.stringify(payload));
+	}
+	const missingModel = await app.inject({
+		method: "PATCH",
+		url: "/api/providers/nvidia/models",
+		payload: { model: "m", enabled: false },
+	});
+	assert.equal(missingModel.statusCode, 404);
+	const missingProvider = await app.inject({
+		method: "POST",
+		url: "/api/providers/nope/models/sync",
+	});
+	assert.equal(missingProvider.statusCode, 404);
+});
+
+test("provider model sync failure preserves the saved catalog", async (t) => {
+	let fail = false;
+	const base = stubExecutor("nvidia", () => { throw new Error("not used"); });
+	const executor: Executor = {
+		...base,
+		async listModels() {
+			if (fail) throw new Error("model listing failed with HTTP 401");
+			return [modelId("model/a")];
+		},
+	};
+	const { app, db, secrets } = await makeApp(t, new Map([[executor.provider, executor]]));
+	addAccount(db, secrets, { id: "nvidia--sync-error", provider: "nvidia" });
+	assert.equal((await app.inject({ method: "POST", url: "/api/providers/nvidia/models/sync" })).statusCode, 200);
+	fail = true;
+
+	const res = await app.inject({ method: "POST", url: "/api/providers/nvidia/models/sync" });
+	assert.equal(res.statusCode, 502);
+	assert.match(res.body, /HTTP 401/);
+	assert.deepEqual((await providers(app))[0]?.availableModels, [{ model: "model/a", enabled: true }]);
 });
 
 test("DELETE /api/providers/:id removes custom providers only", async (t) => {

@@ -4,9 +4,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import type { Protocol } from "../protocols/types.ts";
-import { defaultStrategyFor, routingStrategy } from "../pipeline/deps.ts";
+import { modelId } from "../domain/ids.ts";
+import { credentialFor } from "../credentials/store.ts";
+import { defaultStrategyFor, routingStrategy, type PipelineDeps } from "../pipeline/deps.ts";
+import type { SecretBox } from "../storage/secrets.ts";
 import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts";
-import { deleteProvider, getProvider, listProviders, updateProviderConfig, upsertProvider, type ProviderRecord } from "../storage/providers.ts";
+import { deleteProvider, getProvider, listProviderModels, listProviders, setProviderModelEnabled, syncProviderModels, updateProviderConfig, upsertProvider, type ProviderRecord } from "../storage/providers.ts";
 import { getSetting, putSetting } from "../storage/settings.ts";
 import { KNOWN_PROTOCOLS, isRecord } from "../pipeline/prepare.ts";
 import { STRATEGIES, STRATEGY_NAMES } from "../routing/strategies.ts";
@@ -14,6 +17,9 @@ import { CATALOG_PROVIDER_IDS } from "../providers/catalog-entries.ts";
 
 export type ProviderRoutesDeps = {
 	db: DatabaseSync;
+	secrets: SecretBox;
+	executors: PipelineDeps["executors"];
+	oauthFetch?: PipelineDeps["oauthFetch"];
 	now?: () => number;
 };
 
@@ -111,6 +117,7 @@ function providerView(db: DatabaseSync, record: ProviderRecord, aliases: Map<str
 		baseUrl: config.baseUrl,
 		defaultProtocol: config.defaultProtocol,
 		strategy: routingStrategy(db, record.id) || defaultStrategyFor(record.id),
+		availableModels: listProviderModels(db, record.id),
 		accounts: accountCounts(db, record.id, now),
 	};
 }
@@ -187,6 +194,49 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			if (created === null) return sendError(reply, 500, "provider create failed");
 			const at = now();
 			return reply.code(201).send({ provider: providerView(deps.db, created, aliasesByProvider(deps.db), at) });
+		});
+
+		app.post<{ Params: { id: string } }>("/api/providers/:id/models/sync", async (request, reply) => {
+			const record = getProvider(deps.db, request.params.id);
+			if (record === null) return sendError(reply, 404, "provider not found");
+			const account = listAccountsByProvider(deps.db, record.id).find((candidate) => candidate.enabled);
+			if (account === undefined) return sendError(reply, 400, "enable an account before syncing models");
+			const executor = deps.executors.get(record.id);
+			if (executor === undefined) return sendError(reply, 404, `provider not configured: ${record.id}`);
+			let discovered;
+			try {
+				discovered = await executor.listModels({
+					account,
+					credential: credentialFor({ db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch, now }, account),
+					signal: AbortSignal.timeout(30_000),
+				});
+			} catch (error) {
+				return reply.code(502).send({
+					error: {
+						code: "UPSTREAM_ERROR",
+						message: error instanceof Error ? error.message : "Couldn't fetch models",
+					},
+				});
+			}
+			syncProviderModels(deps.db, record.id, discovered, now());
+			return { provider: providerView(deps.db, record, aliasesByProvider(deps.db), now()) };
+		});
+
+		app.patch<{ Params: { id: string } }>("/api/providers/:id/models", async (request, reply) => {
+			const record = getProvider(deps.db, request.params.id);
+			if (record === null) return sendError(reply, 404, "provider not found");
+			const body = isRecord(request.body) ? request.body : null;
+			if (body === null) return sendError(reply, 400, "body must be a JSON object");
+			const allowed = new Set(["model", "enabled"]);
+			for (const key of Object.keys(body)) {
+				if (!allowed.has(key)) return sendError(reply, 400, `unknown field "${key}"`);
+			}
+			if (typeof body.model !== "string" || body.model.trim() === "") return sendError(reply, 400, "model is required");
+			if (typeof body.enabled !== "boolean") return sendError(reply, 400, "enabled must be a boolean");
+			if (!setProviderModelEnabled(deps.db, record.id, modelId(body.model), body.enabled, now())) {
+				return sendError(reply, 404, "model not found; sync models first");
+			}
+			return { provider: providerView(deps.db, record, aliasesByProvider(deps.db), now()) };
 		});
 
 		app.patch<{ Params: { id: string } }>("/api/providers/:id", async (request, reply) => {

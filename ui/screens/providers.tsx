@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
-import { getAccounts, getProviders, getStrategies, updateProvider } from "../api/providers.ts";
+import { getAccounts, getProviders, getStrategies, syncProviderModels, updateProvider, updateProviderModel } from "../api/providers.ts";
 import type { AccountView, ProviderView } from "../api/types.ts";
 import { Button, Card, Chip, EmptyState, Icon, Page, PopUpButton, ProviderLogo, Skeleton, StatusDot, Toggle, toast } from "../components.tsx";
 import { NARROW_QUERY } from "../components/hooks.ts";
@@ -183,6 +183,81 @@ function ProviderTile(props: { provider: ProviderView; selected: boolean; onSele
 	);
 }
 
+function ProviderModels(props: { provider: ProviderView; onChanged: () => void }): JSX.Element {
+	const p = props.provider;
+	const [open, setOpen] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const [modelEnabled, setModelEnabled] = useState<Record<string, boolean>>({});
+	const enabledCount = p.availableModels.filter((model) => model.enabled).length;
+	const name = p.label || p.id;
+
+	const run = async (fn: () => Promise<unknown>, done?: string): Promise<boolean> => {
+		setBusy(true);
+		setError(null);
+		try {
+			await fn();
+			if (done !== undefined) toast(done);
+			props.onChanged();
+			return true;
+		} catch (e) {
+			setError(e instanceof Error ? e.message : "Couldn't update models");
+			toast(`Couldn't update ${name} models`, "bad");
+			return false;
+		} finally {
+			setBusy(false);
+		}
+	};
+	const toggleModel = async (model: string, on: boolean) => {
+		setModelEnabled((current) => ({ ...current, [model]: on }));
+		if (!(await run(() => updateProviderModel(p.id, model, on)))) {
+			setModelEnabled((current) => {
+				const next = { ...current };
+				delete next[model];
+				return next;
+			});
+		}
+	};
+	useEffect(() => setModelEnabled({}), [p.availableModels]);
+
+	return (
+		<section class={`pv-section${open ? " open" : ""}`}>
+			<button type="button" class="pv-section-h" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+				<Icon class="pv-section-chevron" name="chevronRight" size={14} />
+				<span class="pv-section-title">Models</span>
+				<span class="pv-section-summary">{p.availableModels.length === 0 ? "Not synced" : `${enabledCount} of ${p.availableModels.length} on`}</span>
+			</button>
+			{open && (
+				<div class="pv-section-body">
+					<div class="pv-models-h">
+						<span class="pv-section-sub">One catalog shared by every {name} key.</span>
+						<Button size="sm" disabled={busy} onClick={() => void run(() => syncProviderModels(p.id), "Models synced for all keys")}>
+							<Icon name="refresh" size={12} /> Sync models
+						</Button>
+					</div>
+					{error !== null && <p class="field-error" role="alert">{error}</p>}
+					{p.availableModels.length > 0 ? (
+						<ul class="pv-models" aria-label={`Models shared by all ${name} keys`}>
+							{p.availableModels.map((row) => {
+								const modelOn = modelEnabled[row.model] ?? row.enabled;
+								return (
+									<li key={row.model} class={modelOn ? "" : "dim"}>
+										<Toggle on={modelOn} label={`Use ${row.model} for all ${name} keys`} disabled={busy} onChange={(value) => void toggleModel(row.model, value)} />
+										<span class="mono pv-model" title={row.model}>{row.model}</span>
+										<span class="pv-model-why">{modelOn ? "Available to all keys" : "Off for all keys"}</span>
+									</li>
+								);
+							})}
+						</ul>
+					) : (
+						<p class="pv-models-empty">No models synced yet. Sync once for this provider.</p>
+					)}
+				</div>
+			)}
+		</section>
+	);
+}
+
 function ProviderDetail(props: {
 	provider: ProviderView;
 	accounts: AccountView[];
@@ -197,6 +272,7 @@ function ProviderDetail(props: {
 	const [error, setError] = useState<string | null>(null);
 	const [enabled, setEnabled] = useState<boolean | null>(null);
 	const [strategy, setStrategy] = useState<string | null>(null);
+	const [keysOpen, setKeysOpen] = useState(false);
 	const name = p.label || p.id;
 
 	const save = async (patch: { enabled?: boolean; strategy?: string }) => {
@@ -291,16 +367,21 @@ function ProviderDetail(props: {
 				)}
 			</div>
 
-			<div class="pv-accounts-h">
-				<h3>Accounts</h3>
-				<span class="pv-counts">
-					<Chip tone="ok">{h.healthy.toLocaleString()} healthy</Chip>
-					{h.benched > 0 && <Chip tone="warn">{h.benched} benched</Chip>}
-					{h.broken > 0 && <Chip tone="bad">{h.broken} broken</Chip>}
-					{h.off > 0 && <Chip>{h.off} off</Chip>}
-				</span>
-			</div>
-			<AccountList accounts={props.accounts} now={props.now} onChanged={props.onChanged} onAdd={props.onAddAccount} />
+			<section class={`pv-section${keysOpen ? " open" : ""}`}>
+				<button type="button" class="pv-section-h" aria-expanded={keysOpen} onClick={() => setKeysOpen((value) => !value)}>
+					<Icon class="pv-section-chevron" name="chevronRight" size={14} />
+					<span class="pv-section-title">Keys</span>
+					<span class="pv-section-summary">{props.accounts.length.toLocaleString()}</span>
+					<span class="pv-counts">
+						<Chip tone="ok">{h.healthy.toLocaleString()} healthy</Chip>
+						{h.benched > 0 && <Chip tone="warn">{h.benched} benched</Chip>}
+						{h.broken > 0 && <Chip tone="bad">{h.broken} broken</Chip>}
+						{h.off > 0 && <Chip>{h.off} off</Chip>}
+					</span>
+				</button>
+				{keysOpen && <AccountList accounts={props.accounts} now={props.now} onChanged={props.onChanged} onAdd={props.onAddAccount} />}
+			</section>
+			<ProviderModels provider={p} onChanged={props.onChanged} />
 		</Card>
 	);
 }
