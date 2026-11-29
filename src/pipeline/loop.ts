@@ -14,6 +14,7 @@ import type { UpstreamCall } from "../providers/types.ts";
 import { classify } from "../accounts/classify.ts";
 import { createAttemptScope } from "./attempt.ts";
 import { withTruncationNote } from "./continuation.ts";
+import { withoutRepeatedAssistantText } from "./repetition.ts";
 import { finishCall } from "./finish.ts";
 import { firstByteTimeoutMs, MAX_ATTEMPTS, type PipelineDeps } from "./deps.ts";
 import { retryAfterMs } from "./errors.ts";
@@ -76,7 +77,8 @@ export async function runAttempts(options: {
 
 	let upstreamBody: unknown;
 	try {
-		upstreamBody = withUpstreamModel(translator.request(body, { model, stream, clientRequest: body }), upstreamProtocol, model);
+		const translated = withUpstreamModel(translator.request(body, { model, stream, clientRequest: body }), upstreamProtocol, model);
+		upstreamBody = upstreamProtocol === "openai-chat" ? withoutRepeatedAssistantText(translated) : translated;
 	} catch (error) {
 		return {
 			kind: "error",

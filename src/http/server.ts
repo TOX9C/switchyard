@@ -71,12 +71,17 @@ function installAccessGuard(app: FastifyInstance, allowedHosts: readonly string[
 	});
 }
 
+// Fastify's 1 MiB default rejected agent requests carrying screenshots
+// (a 1,089,034-byte Kimi request got 413 on 2026-11-29), while the models
+// behind Switchyard take up to ~1M tokens of context.
+const MAX_BODY_BYTES = 64 * 1024 * 1024;
+
 export type ServerOptions = {
 	allowedHosts?: readonly string[];
 };
 
 export function buildServer(options: ServerOptions = {}): FastifyInstance {
-	const app = Fastify({ logger: false, trustProxy: false });
+	const app = Fastify({ logger: false, trustProxy: false, bodyLimit: MAX_BODY_BYTES });
 	installAccessGuard(app, options.allowedHosts ?? []);
 	app.get("/health", async () => ({ ok: true }));
 	return app;
