@@ -239,6 +239,7 @@ export type AccountView = {
 	credential: CredentialView;
 	bench: AccountBench | null;
 	models: ModelBench[];
+	availableModels: Array<{ model: string; enabled: boolean }>;
 	lastUsedAt: number | null;
 };
 

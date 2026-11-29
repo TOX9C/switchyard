@@ -54,6 +54,14 @@ export function updateAccount(
 	return patch<AccountResponse>(`/api/accounts/${encodeURIComponent(id)}`, patchBody);
 }
 
+export function syncAccountModels(id: string): Promise<AccountResponse> {
+	return post<AccountResponse>(`/api/accounts/${encodeURIComponent(id)}/models/sync`, {});
+}
+
+export function updateAccountModel(id: string, model: string, enabled: boolean): Promise<AccountResponse> {
+	return patch<AccountResponse>(`/api/accounts/${encodeURIComponent(id)}/models`, { model, enabled });
+}
+
 export function addAccount(body: {
 	provider: string;
 	apiKey: string;

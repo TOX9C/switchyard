@@ -58,7 +58,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	await app.register(providerRoutes({ db: deps.db, ...(now === undefined ? {} : { now }) }));
 	await app.register(catalogRoutes({ db: deps.db, secrets: deps.secrets, ...(now === undefined ? {} : { now }) }));
 	await app.register(
-		accountRoutes({ db: deps.db, secrets: deps.secrets, ...(now === undefined ? {} : { now }) }),
+		accountRoutes({
+			db: deps.db,
+			secrets: deps.secrets,
+			executors: deps.executors,
+			...(deps.oauthFetch === undefined ? {} : { oauthFetch: deps.oauthFetch }),
+			...(now === undefined ? {} : { now }),
+		}),
 	);
 	await app.register(settingsRoutes({ db: deps.db, ...(now === undefined ? {} : { now }) }));
 	await app.register(

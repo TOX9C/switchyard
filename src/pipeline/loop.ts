@@ -88,7 +88,7 @@ export async function runAttempts(options: {
 	}
 
 	deps.recorder.begin(call);
-	const maxAttempts = Math.min(enabledAccountCount(loadCandidates(db, provider)), MAX_ATTEMPTS);
+	const maxAttempts = Math.min(enabledAccountCount(loadCandidates(db, provider, model)), MAX_ATTEMPTS);
 	if (maxAttempts === 0) {
 		finishCall(deps, prepared, "failed", { status: 503, failure: "no_account", errorSummary: "no enabled accounts" }, null, { raw: null, account: null, firstByteAt: null });
 		return {
@@ -171,7 +171,7 @@ export async function runAttempts(options: {
 	};
 
 	for (let i = 0; i < maxAttempts; i++) {
-		const candidates = loadCandidates(db, provider).filter((c) => !attempted.has(c.account.id));
+		const candidates = loadCandidates(db, provider, model).filter((c) => !attempted.has(c.account.id));
 		const at = now();
 		let accountToTry: AccountId | null = null;
 		let tag: StickyTag | null = null;

@@ -40,7 +40,7 @@ Real usage history imported from OmniRoute (397,427 requests, 18.4B input tokens
 
 1. Problems first: broken accounts, failed requests and exhausted quotas must be visible without searching.
 2. Dense but calm: one person reads this many times a day; scanning beats decoration.
-3. Everything collapses: long lists (168 keys, 23 models x 8 accounts) start folded with a meaningful summary.
+3. Everything collapses: long lists (168 keys, 23 models x 8 accounts) start folded with a meaningful summary. Expanding an account reveals manual upstream model sync and per-model routing switches; sync failures stay beside that account.
 4. Numbers are honest: show unknown as unknown, never as zero.
 
 ## Accessibility & Inclusion

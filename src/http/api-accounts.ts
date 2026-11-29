@@ -7,13 +7,17 @@ import type { Account } from "../domain/account.ts";
 import { accountId, modelId } from "../domain/ids.ts";
 import { createAccountState } from "../domain/state.ts";
 import type { AccountState, ModelState } from "../domain/state.ts";
-import { getAccount, listAccountsByProvider, loadAccountState, saveAccountState, upsertAccount, deleteAccount } from "../storage/accounts.ts";
+import { deleteAccount, getAccount, listAccountModels, listAccountsByProvider, loadAccountState, saveAccountState, setAccountModelEnabled, syncAccountModels, upsertAccount } from "../storage/accounts.ts";
 import { getProvider, upsertProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
+import { credentialFor } from "../credentials/store.ts";
+import type { PipelineDeps } from "../pipeline/deps.ts";
 
 export type AccountRoutesDeps = {
 	db: DatabaseSync;
 	secrets: SecretBox;
+	executors: PipelineDeps["executors"];
+	oauthFetch?: PipelineDeps["oauthFetch"];
 	now?: () => number;
 };
 
@@ -98,6 +102,7 @@ export type AccountView = {
 	credential: CredentialView;
 	bench: AccountBenchView | null;
 	models: ModelBenchView[];
+	availableModels: Array<{ model: string; enabled: boolean }>;
 	lastUsedAt: number | null;
 };
 
@@ -137,6 +142,7 @@ export function accountView(
 		credential: credentialView(deps.secrets, account),
 		bench,
 		models,
+		availableModels: listAccountModels(deps.db, account.id),
 		lastUsedAt,
 	};
 }
@@ -316,6 +322,62 @@ export function accountRoutes(deps: AccountRoutesDeps) {
 			if (account === null) return sendError(reply, 404, "account not found");
 			saveAccountState(deps.db, account.id, createAccountState(), now());
 			return { cleared: true };
+		});
+
+		app.post<{ Params: { id: string } }>("/api/accounts/:id/models/sync", async (request, reply) => {
+			const account = getAccount(deps.db, accountId(request.params.id));
+			if (account === null) return sendError(reply, 404, "account not found");
+			const executor = deps.executors.get(account.provider);
+			if (executor === undefined) return sendError(reply, 404, `provider not configured: ${account.provider}`);
+			let discovered;
+			try {
+				discovered = await executor.listModels({
+					account,
+					credential: credentialFor({ db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch, now }, account),
+					signal: AbortSignal.timeout(30_000),
+				});
+			} catch (error) {
+				return reply.code(502).send({
+					error: {
+						code: "UPSTREAM_ERROR",
+						message: error instanceof Error ? error.message : "Couldn't fetch models",
+					},
+				});
+			}
+			syncAccountModels(deps.db, account.id, discovered, now());
+			return {
+				account: accountView(
+					{ db: deps.db, secrets: deps.secrets, now: now() },
+					account,
+					loadAccountState(deps.db, account.id),
+					lastUsedMap(deps.db).get(account.id) ?? null,
+				),
+			};
+		});
+
+		app.patch<{ Params: { id: string } }>("/api/accounts/:id/models", async (request, reply) => {
+			const account = getAccount(deps.db, accountId(request.params.id));
+			if (account === null) return sendError(reply, 404, "account not found");
+			const body = bodyObject(request.body);
+			if (body === null) return sendError(reply, 400, "body must be a JSON object");
+			const allowed = new Set(["model", "enabled"]);
+			for (const key of Object.keys(body)) {
+				if (!allowed.has(key)) return sendError(reply, 400, `unknown field "${key}"`);
+			}
+			const model = single(body.model);
+			if (model === undefined || model.trim() === "") return sendError(reply, 400, "model is required");
+			if (typeof body.enabled !== "boolean") return sendError(reply, 400, "enabled must be a boolean");
+			if (!setAccountModelEnabled(deps.db, account.id, modelId(model), body.enabled, now())) {
+				return sendError(reply, 404, "model not found; sync models first");
+			}
+			return {
+				account: accountView(
+					{ db: deps.db, secrets: deps.secrets, now: now() },
+					account,
+					loadAccountState(deps.db, account.id),
+					lastUsedMap(deps.db).get(account.id) ?? null,
+				),
+			};
 		});
 
 		app.post<{ Params: { id: string } }>("/api/accounts/:id/models/clear", async (request, reply) => {
