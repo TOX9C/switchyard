@@ -31,6 +31,10 @@ export interface StreamTranslator {
 	// replayed on another account: returns the events that tell the client a
 	// retry follows. Null (or absent) means the output cannot be replayed.
 	replayNotice?(reason: string): SseEvent[] | null;
+	// When the client has seen answer text but no tool call, a dropped
+	// attempt can continue on another account: returns that text so the next
+	// request carries it as the assistant's turn. Null means it cannot.
+	continuation?(): { content: string } | null;
 }
 
 export interface Translator {

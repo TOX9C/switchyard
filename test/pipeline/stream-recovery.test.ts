@@ -116,8 +116,16 @@ test("reasoning-only clean EOF retries on the next account", async (t) => {
 	assert.equal(lastCall(h.db)?.state, "done");
 });
 
-test("a stall after answer content is not replayed and fails fast", async (t) => {
-	const executor = stubExecutor("nvidia", () => stallingUpstream(openAIChunk("partial answer")));
+type ChatMessage = { role: string; content: unknown };
+function sentMessages(call: { call: { body: unknown } }): ChatMessage[] {
+	return (call.call.body as { messages: ChatMessage[] }).messages;
+}
+
+test("content then a dropped stream continues on the next account with the partial answer and a size note", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account }) => {
+		if (account.id === "acct-a") return stallingUpstream(openAIChunk("Building now."));
+		return sseUpstream(`${openAIChunk(" Done.")}${SSE_DONE}`);
+	});
 	const h = makeHarness(t, [executor]);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
@@ -129,11 +137,75 @@ test("a stall after answer content is not replayed and fails fast", async (t) =>
 		sink,
 	);
 	assert.equal(res.kind, "done");
-	assert.equal(executor.calls.length, 1);
+	assert.equal(executor.calls.length, 2);
+	assert.deepEqual(sentMessages(executor.calls[0]!), [{ role: "user", content: "hi" }]);
+	const retried = sentMessages(executor.calls[1]!);
+	assert.equal(retried.length, 3);
+	assert.deepEqual(retried[1], { role: "assistant", content: "Building now." });
+	assert.equal(retried[2]!.role, "user");
+	assert.match(String(retried[2]!.content), /8,000 characters/);
+	const data = sink.events.map((e) => e.data);
+	assert.ok(data.some((d) => d.includes("Building now.")));
+	assert.ok(data.some((d) => d.includes(" Done.")));
+	assert.equal(data.at(-1), "[DONE]");
+	assert.ok(!data.some((d) => d.includes('"error"')));
+	assert.equal(lastCall(h.db)?.state, "done");
+});
+
+test("continuations are capped and then fail with an error event", async (t) => {
+	const executor = stubExecutor("nvidia", () => sseUpstream(openAIChunk("partial answer")));
+	const h = makeHarness(t, [executor]);
+	for (const id of ["acct-a", "acct-b", "acct-c"]) addAccount(h.db, h.secrets, { id, provider: "nvidia" });
+	const sink = collectSink();
+
+	const res = await h.pipeline.handleStream(
+		input("openai-chat", chatBody("nvidia/test-model", { stream: true })),
+		sink,
+	);
+	assert.equal(res.kind, "done");
+	assert.equal(executor.calls.length, 2, "first attempt plus one continuation");
 	assert.ok(sink.events.at(-1)!.data.includes('"error"'));
 	const call = lastCall(h.db);
 	assert.equal(call?.failure, "stream_truncated");
-	assert.match(call?.errorSummary ?? "", /stalled/);
+});
+
+test("a partial tool call the client already saw is not continued", async (t) => {
+	const partialTool = `data: ${JSON.stringify({
+		id: "chatcmpl-t",
+		object: "chat.completion.chunk",
+		choices: [
+			{
+				index: 0,
+				delta: { tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: "write", arguments: "{\"path\":" } }] },
+				finish_reason: null,
+			},
+		],
+	})}\n\n`;
+	const executor = stubExecutor("nvidia", () => sseUpstream(partialTool));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const sink = collectSink();
+
+	await h.pipeline.handleStream(input("openai-chat", chatBody("nvidia/test-model", { stream: true })), sink);
+	assert.equal(executor.calls.length, 1);
+	assert.ok(sink.events.at(-1)!.data.includes('"error"'));
+});
+
+test("a reasoning-only replay also carries the size note", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account }) => {
+		if (account.id === "acct-a") return sseUpstream(reasoningChunk("hmm"));
+		return sseUpstream(`${openAIChunk("from b")}${SSE_DONE}`);
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+
+	await h.pipeline.handleStream(input("openai-chat", chatBody("nvidia/test-model", { stream: true })), collectSink());
+	assert.equal(executor.calls.length, 2);
+	const retried = sentMessages(executor.calls[1]!);
+	assert.equal(retried.length, 2, "no assistant turn: the client saw only reasoning");
+	assert.match(String(retried[1]!.content), /8,000 characters/);
 });
 
 test("a stall right after a complete tool call ends the stream normally", async (t) => {

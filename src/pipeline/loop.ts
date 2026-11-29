@@ -13,6 +13,7 @@ import type { Selector } from "../routing/selector.ts";
 import type { UpstreamCall } from "../providers/types.ts";
 import { classify } from "../accounts/classify.ts";
 import { createAttemptScope } from "./attempt.ts";
+import { withTruncationNote } from "./continuation.ts";
 import { finishCall } from "./finish.ts";
 import { firstByteTimeoutMs, MAX_ATTEMPTS, type PipelineDeps } from "./deps.ts";
 import { retryAfterMs } from "./errors.ts";
@@ -382,6 +383,9 @@ export async function runAttempts(options: {
 			);
 		}
 
+		if (outcome.kind === "stream_truncated" && outcome.retryWith !== undefined && upstreamProtocol === "openai-chat") {
+			upstreamBody = withTruncationNote(upstreamBody, outcome.retryWith);
+		}
 		lastFailure = { ...clientErr, account };
 	}
 

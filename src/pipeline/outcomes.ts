@@ -8,6 +8,7 @@ import type { CallOutcome } from "../accounts/classify.ts";
 import type { UpstreamResponse } from "../providers/types.ts";
 import type { Account } from "../domain/account.ts";
 import { upstreamErrorMessage } from "./errors.ts";
+import type { RetryWith } from "./continuation.ts";
 
 export const REQUEST_SCOPED = new Set([400, 413, 422]);
 const SUMMARY_LIMIT = 300;
@@ -50,6 +51,9 @@ export type AttemptOutcome =
 			committed: boolean;
 			clientResponse: unknown;
 			upstreamResponse: unknown;
+			// Set on an uncommitted truncation: the next attempt's request
+			// gets the size note (and the partial answer, if any).
+			retryWith?: RetryWith;
 	  }
 	| { kind: "network"; message: string }
 	| { kind: "cancelled" };

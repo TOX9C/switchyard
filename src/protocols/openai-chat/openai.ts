@@ -39,6 +39,10 @@ class OpenAIChatStreamTranslator implements StreamTranslator {
 	private lastToolChunk: Record<string, unknown> | null = null;
 	private endsOnToolCall = false;
 	private answered = false;
+	// Set when the client saw output a continuation cannot reproduce:
+	// non-JSON data, extra choices, or answer fields other than content.
+	private opaque = false;
+	private content = "";
 
 	push(event: SseEvent): SseEvent[] {
 		const data = event.data.trim();
@@ -59,6 +63,7 @@ class OpenAIChatStreamTranslator implements StreamTranslator {
 			// Non-JSON data passes through untouched, and we can no longer
 			// tell what the client saw.
 			this.answered = true;
+			this.opaque = true;
 			return [event];
 		}
 		if (isObject(root)) this.observe(root);
@@ -78,7 +83,14 @@ class OpenAIChatStreamTranslator implements StreamTranslator {
 			const delta = get(c, "delta");
 			if (isObject(delta)) {
 				for (const [key, value] of Object.entries(delta)) {
-					if (!NON_ANSWER_DELTA_KEYS.has(key) && isFilled(value)) this.answered = true;
+					if (NON_ANSWER_DELTA_KEYS.has(key) || !isFilled(value)) continue;
+					this.answered = true;
+					if (key !== "content" && key !== "tool_calls") this.opaque = true;
+				}
+				const text = delta["content"];
+				if (typeof text === "string") {
+					if (choiceIndex === 0) this.content += text;
+					else if (text !== "") this.opaque = true;
 				}
 			}
 			const calls = get(delta, "tool_calls");
@@ -120,6 +132,11 @@ class OpenAIChatStreamTranslator implements StreamTranslator {
 			],
 		};
 		return [{ event: null, data: JSON.stringify(chunk) }];
+	}
+
+	continuation(): { content: string } | null {
+		if (this.terminated || this.opaque || this.toolCalls.size > 0 || this.content === "") return null;
+		return { content: this.content };
 	}
 
 	finish(): StreamEnd {
