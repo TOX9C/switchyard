@@ -1,10 +1,10 @@
 import { get, qs } from "./http.ts";
+import { createLogsHub, type LogsHub, type LogsStreamHandlers } from "./logs-stream.ts";
 import type {
 	Call,
 	CallDetail,
 	CallFacets,
 	CallListItem,
-	CallRecorderEvent,
 } from "./types.ts";
 
 export type LogsQuery = {
@@ -52,29 +52,19 @@ export function callToListItem(call: Call, now: number): CallListItem {
 	};
 }
 
-export type LogsStreamHandlers = {
-	onUpsert: (call: Call) => void;
-	onDelete?: (ids: string[]) => void;
-	onError?: () => void;
-};
+// Live updates from /api/logs/stream, over one shared stream per tab (see
+// logs-stream.ts). No snapshot event exists: callers fetch /api/logs first,
+// then reconcile, and refetch on onResync.
+let hub: LogsHub | null = null;
 
-// Subscribes to /api/logs/stream (SSE "upsert"/"delete" events). Returns an
-// unsubscribe function. No snapshot event exists — callers fetch /api/logs
-// first, then reconcile.
 export function subscribeLogs(handlers: LogsStreamHandlers): () => void {
-	const source = new EventSource("/api/logs/stream");
-	const onMessage = (kind: "upsert" | "delete") => (event: Event) => {
-		try {
-			const data = JSON.parse((event as MessageEvent).data) as CallRecorderEvent;
-			if (kind === "upsert" && data.type === "upsert") handlers.onUpsert(data.call);
-			if (kind === "delete" && data.type === "delete") handlers.onDelete?.(data.ids);
-		} catch {
-			// Malformed event; ignore.
-		}
-	};
-	source.addEventListener("upsert", onMessage("upsert"));
-	source.addEventListener("delete", onMessage("delete"));
-	source.onerror = () => handlers.onError?.();
-	return () => source.close();
+	hub ??= createLogsHub({
+		open: () => new EventSource("/api/logs/stream"),
+		isHidden: () => document.hidden,
+		onVisibilityChange: (fn) => {
+			document.addEventListener("visibilitychange", fn);
+			return () => document.removeEventListener("visibilitychange", fn);
+		},
+	});
+	return hub.subscribe(handlers);
 }
-

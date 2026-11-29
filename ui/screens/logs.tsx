@@ -166,6 +166,11 @@ export function LogsScreen(): JSX.Element {
 				setLive((m) => drop(m, ids));
 			},
 			onError: () => setError((e) => e ?? { kind: "stream", message: "Live updates disconnected. Reconnecting…" }),
+			onResync: () => {
+				setError((e) => (e?.kind === "stream" ? null : e));
+				setLive(new Map());
+				void load(0, false);
+			},
 		});
 		return () => {
 			unsub();

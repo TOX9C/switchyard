@@ -258,6 +258,7 @@ export function LogDetail(props: {
 					void getCall(props.id).then(setDetail).catch(() => undefined);
 				}, 1500);
 			},
+			onResync: () => void getCall(props.id).then(setDetail).catch(() => undefined),
 		});
 		const tick = setInterval(() => setNow(Date.now()), 1000);
 		return () => {
