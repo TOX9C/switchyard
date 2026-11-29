@@ -499,6 +499,39 @@
 	margin-top: 10px;
 }
 
+.pv-models-tools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 12px;
+}
+
+.pv-models-tools .search {
+	width: 260px;
+	max-width: 100%;
+}
+
+.pv-models-count {
+	font-size: 11.5px;
+	font-variant-numeric: tabular-nums;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.pv-link {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+}
+
+.pv-link:hover {
+	text-decoration: underline;
+}
+
 .pv-models-empty {
 	font-size: 11.5px;
 	color: var(--muted);
@@ -671,6 +704,11 @@
 
 	.pv-models li {
 		flex-wrap: wrap;
+	}
+
+	.pv-models-tools .search {
+		flex-basis: 100%;
+		width: auto;
 	}
 }
 

@@ -134,6 +134,15 @@ export function filterCatalog(entries: readonly CatalogEntry[], query: string): 
 	return entries.filter((e) => e.name.toLowerCase().includes(q) || e.id.toLowerCase().includes(q) || e.description.toLowerCase().includes(q));
 }
 
+export function filterModels<T extends { model: string }>(models: readonly T[], query: string): T[] {
+	const words = query.trim().toLowerCase().split(/\s+/).filter((w) => w !== "");
+	if (words.length === 0) return [...models];
+	return models.filter((m) => {
+		const id = m.model.toLowerCase();
+		return words.every((w) => id.includes(w));
+	});
+}
+
 export function accountMatches(a: AccountView, query: string): boolean {
 	const q = query.trim().toLowerCase();
 	if (q === "") return true;

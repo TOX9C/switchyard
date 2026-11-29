@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
-import { getAccounts, getProviders, getStrategies, syncProviderModels, updateProvider, updateProviderModel } from "../api/providers.ts";
+import { getAccounts, getProviders, getStrategies, syncProviderModels, updateProvider, updateProviderModel, updateProviderModels } from "../api/providers.ts";
 import type { AccountView, ProviderView } from "../api/types.ts";
-import { Button, Card, Chip, EmptyState, Icon, Page, PopUpButton, ProviderLogo, Skeleton, StatusDot, Toggle, toast } from "../components.tsx";
+import { Button, Card, Chip, EmptyState, Icon, Page, PopUpButton, ProviderLogo, SearchField, Skeleton, StatusDot, Toggle, toast } from "../components.tsx";
 import { NARROW_QUERY } from "../components/hooks.ts";
 import { AddProviderSheet } from "./add-provider.tsx";
 import { AccountList } from "./providers-accounts.tsx";
-import { hashParam, providerHealth, sortAccounts, strategyLabel, targetFromProvider, withHashParam } from "./providers-model.ts";
+import { filterModels, hashParam, providerHealth, sortAccounts, strategyLabel, targetFromProvider, withHashParam } from "./providers-model.ts";
 import type { ConnectTarget } from "./providers-model.ts";
 
 // Providers: a grid of provider cards; the selected one opens below as a
@@ -189,6 +189,7 @@ function ProviderModels(props: { provider: ProviderView; onChanged: () => void }
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [modelEnabled, setModelEnabled] = useState<Record<string, boolean>>({});
+	const [query, setQuery] = useState("");
 	const enabledCount = p.availableModels.filter((model) => model.enabled).length;
 	const name = p.label || p.id;
 
@@ -218,7 +219,21 @@ function ProviderModels(props: { provider: ProviderView; onChanged: () => void }
 			});
 		}
 	};
+	const setAll = async (models: readonly string[], on: boolean) => {
+		const overrides = Object.fromEntries(models.map((model) => [model, on]));
+		setModelEnabled((current) => ({ ...current, ...overrides }));
+		const what = models.length === p.availableModels.length ? "all models" : `${models.length} model${models.length === 1 ? "" : "s"}`;
+		if (!(await run(() => updateProviderModels(p.id, models, on), `${on ? "Enabled" : "Disabled"} ${what} for all keys`))) {
+			setModelEnabled((current) => Object.fromEntries(Object.entries(current).filter(([model]) => !(model in overrides))));
+		}
+	};
 	useEffect(() => setModelEnabled({}), [p.availableModels]);
+
+	const shown = filterModels(p.availableModels, query);
+	const isOn = (model: string) => modelEnabled[model] ?? p.availableModels.find((row) => row.model === model)?.enabled ?? true;
+	const toEnable = shown.filter((row) => !isOn(row.model)).map((row) => row.model);
+	const toDisable = shown.filter((row) => isOn(row.model)).map((row) => row.model);
+	const scope = query.trim() === "" ? "all" : "shown";
 
 	return (
 		<section class={`pv-section${open ? " open" : ""}`}>
@@ -236,9 +251,27 @@ function ProviderModels(props: { provider: ProviderView; onChanged: () => void }
 						</Button>
 					</div>
 					{error !== null && <p class="field-error" role="alert">{error}</p>}
-					{p.availableModels.length > 0 ? (
+					{p.availableModels.length > 0 && (
+						<div class="pv-models-tools">
+							<SearchField value={query} onInput={setQuery} placeholder="Search models" label={`Search ${name} models`} />
+							<span class="pv-models-count">{scope === "all" ? `${p.availableModels.length} models` : `${shown.length} of ${p.availableModels.length}`}</span>
+							<span class="spacer" />
+							<Button size="sm" disabled={busy || toEnable.length === 0} onClick={() => void setAll(toEnable, true)}>
+								Enable {scope}
+							</Button>
+							<Button size="sm" disabled={busy || toDisable.length === 0} onClick={() => void setAll(toDisable, false)}>
+								Disable {scope}
+							</Button>
+						</div>
+					)}
+					{p.availableModels.length > 0 && shown.length === 0 ? (
+						<p class="pv-models-empty">
+							No models match “{query.trim()}”.{" "}
+							<button type="button" class="pv-link" onClick={() => setQuery("")}>Clear search</button>
+						</p>
+					) : p.availableModels.length > 0 ? (
 						<ul class="pv-models" aria-label={`Models shared by all ${name} keys`}>
-							{p.availableModels.map((row) => {
+							{shown.map((row) => {
 								const modelOn = modelEnabled[row.model] ?? row.enabled;
 								return (
 									<li key={row.model} class={modelOn ? "" : "dim"}>

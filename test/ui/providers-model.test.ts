@@ -5,6 +5,7 @@ import {
 	accountMatches,
 	canGoBack,
 	filterCatalog,
+	filterModels,
 	flowAgain,
 	flowBack,
 	flowChoose,
@@ -154,4 +155,16 @@ test("hash params read and write without disturbing the route", () => {
 	assert.equal(withHashParam("#/providers?add=1", "add", null), "#/providers");
 	assert.equal(withHashParam("#/providers", "p", "nvidia"), "#/providers?p=nvidia");
 	assert.equal(withHashParam("#/providers?p=a&add=1", "add", null), "#/providers?p=a");
+});
+
+test("filterModels matches every query word against the model id, case-insensitively", () => {
+	const models = [
+		{ model: "moonshotai/kimi-k3.1-pro", enabled: true },
+		{ model: "nvidia/nemotron-3.5-embed-1b", enabled: false },
+		{ model: "nvidia/nemotron-3-ultra-550b-a55b", enabled: true },
+	];
+	assert.deepEqual(filterModels(models, ""), models);
+	assert.deepEqual(filterModels(models, "  KIMI "), [models[0]]);
+	assert.deepEqual(filterModels(models, "nemotron embed"), [models[1]]);
+	assert.deepEqual(filterModels(models, "deepseek"), []);
 });
