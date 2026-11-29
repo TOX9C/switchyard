@@ -104,8 +104,13 @@ export function OverviewScreen(): JSX.Element {
 					setLive((m) => (ids.some((id) => m.has(id)) ? new Map([...m].filter(([id]) => !gone.has(id))) : m));
 				},
 				onError: () => setStreaming(false),
+				onResync: () => {
+					setStreaming(true);
+					setLive(new Map());
+					load();
+				},
 			}),
-		[],
+		[load],
 	);
 
 	const rows = useMemo(() => {

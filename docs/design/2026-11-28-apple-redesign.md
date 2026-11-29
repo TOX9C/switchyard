@@ -21,7 +21,7 @@ All colour lives in tokens on `:root`, redefined for dark under `@media (prefers
 |---|---|---|---|
 | `--canvas` | `#eceef3` | `#0a0b0e` | window ground under the wash |
 | `--wash-1/2/3` | blue / teal / amber radial glows | same, deeper | static atmosphere behind glass |
-| `--glass`, `--glass-thick` | white 58% / 72% | graphite 52% / 70% | light material (controls) / heavy material (sidebar, sheets) |
+| `--glass`, `--glass-thick` | white 58% / 72% | graphite 52% / 70% | light material (controls) / heavy material (sidebar, popovers) |
 | `--glass-edge`, `--glass-line` | top highlight, hairline | | `inset 0 0.5px 0 edge, 0 0 0 0.5px line` |
 | `--surface` | white 82% | graphite 72% | cards |
 | `--fg --fg-2 --muted --faint` | Apple label colours | | text tiers |
@@ -31,7 +31,7 @@ All colour lives in tokens on `:root`, redefined for dark under `@media (prefers
 
 Radii: window 14, card 18, control 9, pill 999. Spacing in rem on a 4px grid.
 
-Never stack light glass on light glass. Cards are `--surface` (mostly opaque) so text never sits on raw blur. Glass is reserved for chrome: sidebar, toolbar controls, sheets, popovers, segmented thumbs.
+Never stack light glass on light glass. Cards and tables are `--surface` (mostly opaque) with no backdrop blur, so text never sits on raw blur. The log sheet is `--surface-solid`. Glass is reserved for chrome: sidebar, toolbar controls, popovers, segmented thumbs. Blur under large or moving surfaces is re-sampled every frame and cost Firefox two thirds of its frame rate on the Logs screen.
 
 ## 3. Typography
 

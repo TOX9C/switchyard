@@ -14,15 +14,15 @@
 	pointer-events: auto;
 }
 
-/* Position comes from the spring in sheet.tsx (inline transform). */
+/* Position comes from the spring in sheet.tsx (inline transform). Opaque,
+   not glass: a backdrop blur that moves with the sheet is re-sampled every
+   frame of the slide and halves its frame rate in Firefox. */
 .sheet {
 	position: absolute;
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
-	background: var(--glass-thick);
-	backdrop-filter: var(--glass-blur-thick);
-	-webkit-backdrop-filter: var(--glass-blur-thick);
+	background: var(--surface-solid);
 	box-shadow: var(--edge), var(--shadow-lg);
 	pointer-events: auto;
 	outline: none;

@@ -22,13 +22,20 @@ body {
 	-webkit-font-smoothing: antialiased;
 	-moz-osx-font-smoothing: grayscale;
 	font-optical-sizing: auto;
-	/* Static atmosphere behind the glass; it never moves. */
+}
+
+/* Static atmosphere behind the glass; it never moves. A fixed layer rather
+   than background-attachment: fixed, which repaints on every scroll. */
+body::before {
+	content: "";
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
 	background:
 		radial-gradient(60% 50% at 12% 8%, var(--wash-1), transparent 70%),
 		radial-gradient(50% 45% at 92% 18%, var(--wash-2), transparent 70%),
-		radial-gradient(55% 50% at 70% 100%, var(--wash-3), transparent 70%),
-		var(--canvas);
-	background-attachment: fixed;
+		radial-gradient(55% 50% at 70% 100%, var(--wash-3), transparent 70%);
 }
 
 ::selection {
