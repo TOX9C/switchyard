@@ -31,9 +31,9 @@
 	min-width: 0;
 	padding: 16px 18px;
 	border-radius: var(--r-card);
+	/* No backdrop blur: content surfaces sit on the static wash, where a blur
+	   shows nothing, and it repaints on every scrolled frame. */
 	background: var(--surface);
-	backdrop-filter: var(--glass-blur);
-	-webkit-backdrop-filter: var(--glass-blur);
 	box-shadow: var(--edge), var(--shadow);
 }
 
