@@ -19,7 +19,6 @@ function account(overrides: Partial<AccountView> = {}): AccountView {
 		credential: { kind: "api-key", keyTail: "…1234" },
 		bench: null,
 		models: [],
-		availableModels: [],
 		lastUsedAt: null,
 		...overrides,
 	};

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadAccountState, saveAccountState, setAccountModelEnabled, syncAccountModels } from "../../src/storage/accounts.ts";
+import { loadAccountState, saveAccountState } from "../../src/storage/accounts.ts";
+import { setProviderModelEnabled, syncProviderModels } from "../../src/storage/providers.ts";
 import { readCall } from "../../src/logs/rows.ts";
 import { createAccountState, createModelState } from "../../src/domain/state.ts";
 import { putSetting } from "../../src/storage/settings.ts";
@@ -198,27 +199,25 @@ test("no enabled accounts returns 503", async (t) => {
 	assert.equal(res.status, 503);
 });
 
-test("a disabled model skips only that account and model combination", async (t) => {
+test("a disabled provider model skips every account without affecting other models", async (t) => {
 	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
 	const h = makeHarness(t, [executor]);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia", priority: 0 });
 	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia", priority: 1 });
-	syncAccountModels(h.db, "acct-a", [modelId("test-model")]);
-	syncAccountModels(h.db, "acct-b", [modelId("test-model")]);
-	setAccountModelEnabled(h.db, "acct-a", modelId("test-model"), false);
+	syncProviderModels(h.db, "nvidia", [modelId("test-model"), modelId("other-model")]);
+	setProviderModelEnabled(h.db, "nvidia", modelId("test-model"), false);
 
 	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
 	assert.equal(res.kind, "json");
 	if (res.kind !== "json") return;
-	assert.equal(res.status, 200);
-	assert.equal(executor.calls.length, 1);
-	assert.equal(executor.calls[0]!.account.id, "acct-b");
+	assert.equal(res.status, 503);
+	assert.equal(executor.calls.length, 0);
 
 	const other = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/other-model")));
 	assert.equal(other.kind, "json");
 	if (other.kind !== "json") return;
 	assert.equal(other.status, 200);
-	assert.equal(executor.calls[1]!.account.id, "acct-a");
+	assert.equal(executor.calls[0]!.account.id, "acct-a");
 });
 
 test("session stickiness keeps one account across requests", async (t) => {

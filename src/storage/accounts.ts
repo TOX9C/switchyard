@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { accountId, modelId, providerId, type AccountId, type ModelId } from "../domain/ids.ts";
+import { accountId, modelId, providerId, type ModelId } from "../domain/ids.ts";
 import { ACCOUNT_REASONS, MODEL_REASONS, createAccountState, createModelState, type AccountReason, type AccountState, type ModelReason, type ModelState } from "../domain/state.ts";
 import { sealedSecret, type Account } from "../domain/account.ts";
 import { withTransaction } from "./db.ts";
@@ -91,53 +91,6 @@ export function upsertAccount(db: DatabaseSync, account: Account, now: number = 
 export function deleteAccount(db: DatabaseSync, id: string): boolean {
 	const result = db.prepare("DELETE FROM accounts WHERE id = ?").run(accountId(id));
 	return Number(result.changes) > 0;
-}
-
-export type AccountModel = {
-	model: ModelId;
-	enabled: boolean;
-};
-
-export function listAccountModels(db: DatabaseSync, id: string): AccountModel[] {
-	const rows = db.prepare(`
-		SELECT model, enabled FROM account_models
-		WHERE account_id = ?
-		ORDER BY model
-	`).all(accountId(id)) as Row[];
-	return rows.map((row) => ({
-		model: modelId(stringValue(row.model, "model")),
-		enabled: booleanValue(row.enabled, "enabled"),
-	}));
-}
-
-export function syncAccountModels(db: DatabaseSync, id: string, models: readonly ModelId[], now: number = Date.now()): AccountModel[] {
-	const accountKey = accountId(id);
-	withTransaction(db, () => {
-		const enabled = new Map(listAccountModels(db, accountKey).map((entry) => [entry.model, entry.enabled]));
-		db.prepare("DELETE FROM account_models WHERE account_id = ?").run(accountKey);
-		const insert = db.prepare("INSERT INTO account_models (account_id, model, enabled, updated_at) VALUES (?, ?, ?, ?)");
-		const unique = [...new Set(models)].sort((a, b) => a.localeCompare(b));
-		for (const model of unique) insert.run(accountKey, model, enabled.get(model) === false ? 0 : 1, now);
-	});
-	return listAccountModels(db, accountKey);
-}
-
-export function setAccountModelEnabled(db: DatabaseSync, id: string, model: ModelId, enabled: boolean, now: number = Date.now()): boolean {
-	const result = db.prepare(`
-		UPDATE account_models SET enabled = ?, updated_at = ?
-		WHERE account_id = ? AND model = ?
-	`).run(enabled ? 1 : 0, now, accountId(id), modelId(model));
-	return Number(result.changes) > 0;
-}
-
-export function disabledAccountIdsForModel(db: DatabaseSync, provider: string, model: ModelId): ReadonlySet<AccountId> {
-	const rows = db.prepare(`
-		SELECT am.account_id
-		FROM account_models am
-		JOIN accounts a ON a.id = am.account_id
-		WHERE a.provider_id = ? AND am.model = ? AND am.enabled = 0
-	`).all(providerId(provider), modelId(model)) as Row[];
-	return new Set(rows.map((row) => accountId(stringValue(row.account_id, "account_id"))));
 }
 
 export function saveAccountState(db: DatabaseSync, id: string, state: AccountState, now: number = Date.now()): void {

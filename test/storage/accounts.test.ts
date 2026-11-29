@@ -14,7 +14,6 @@ import {
 import { openDb } from "../../src/storage/db.ts";
 import { upsertProvider } from "../../src/storage/providers.ts";
 import { loadSecretBox } from "../../src/storage/secrets.ts";
-import * as accountStorage from "../../src/storage/accounts.ts";
 
 function setup() {
 	const db = openDb(":memory:");
@@ -101,42 +100,6 @@ test("account state round-trips account and per-model state", () => {
 	const cleared = createAccountState({ models: new Map() });
 	saveAccountState(db, account.id, cleared, 3000);
 	assert.deepEqual(loadAccountState(db, account.id), cleared);
-	db.close();
-});
-
-test("model sync stores a sorted, de-duplicated catalog enabled by default", () => {
-	const db = setup();
-	const box = loadSecretBox({ SWITCHYARD_SECRET_KEY: Buffer.alloc(32, 3).toString("base64") });
-	const account = createAccount({ id: "key-models", provider: "nvidia", label: "models", secret: box.seal("s") });
-	upsertAccount(db, account, 1);
-	assert.equal(typeof accountStorage.syncAccountModels, "function");
-
-	accountStorage.syncAccountModels(db, account.id, [modelId("model/b"), modelId("model/a"), modelId("model/a")], 2);
-
-	assert.deepEqual(accountStorage.listAccountModels(db, account.id), [
-		{ model: modelId("model/a"), enabled: true },
-		{ model: modelId("model/b"), enabled: true },
-	]);
-	db.close();
-});
-
-test("model toggles survive resyncs and health-state writes", () => {
-	const db = setup();
-	const box = loadSecretBox({ SWITCHYARD_SECRET_KEY: Buffer.alloc(32, 3).toString("base64") });
-	const account = createAccount({ id: "key-toggle", provider: "nvidia", label: "toggle", secret: box.seal("s") });
-	upsertAccount(db, account, 1);
-	accountStorage.syncAccountModels(db, account.id, [modelId("model/a"), modelId("model/b")], 2);
-	assert.equal(typeof accountStorage.setAccountModelEnabled, "function");
-
-	assert.equal(accountStorage.setAccountModelEnabled(db, account.id, modelId("model/a"), false, 3), true);
-	assert.equal(accountStorage.setAccountModelEnabled(db, account.id, modelId("missing"), false, 3), false);
-	accountStorage.syncAccountModels(db, account.id, [modelId("model/a"), modelId("model/c")], 4);
-	saveAccountState(db, account.id, createAccountState({ accountRetryAfter: 50, accountReason: "unauthorized" }), 5);
-
-	assert.deepEqual(accountStorage.listAccountModels(db, account.id), [
-		{ model: modelId("model/a"), enabled: false },
-		{ model: modelId("model/c"), enabled: true },
-	]);
 	db.close();
 });
 

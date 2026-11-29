@@ -212,6 +212,7 @@ export type ProviderView = {
 	baseUrl: string | null;
 	defaultProtocol: string | null;
 	strategy: string;
+	availableModels: Array<{ model: string; enabled: boolean }>;
 	accounts: { total: number; enabled: number; benched: number; broken: number };
 };
 
@@ -239,7 +240,6 @@ export type AccountView = {
 	credential: CredentialView;
 	bench: AccountBench | null;
 	models: ModelBench[];
-	availableModels: Array<{ model: string; enabled: boolean }>;
 	lastUsedAt: number | null;
 };
 
