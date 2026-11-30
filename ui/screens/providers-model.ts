@@ -186,6 +186,19 @@ export function providerHealth(p: ProviderView): Health {
 	return { ...counts, tone: "ok", summary: total === 1 ? "Healthy" : `All ${total} healthy` };
 }
 
+// The per-key limit used when the toggle is switched on with no stored value;
+// matches the NVIDIA default in src/pipeline/deps.ts.
+export const KEY_LIMIT_DEFAULT = 3;
+const KEY_LIMIT_MAX = 999;
+
+// parseKeyLimit reads the per-key box: a whole number 1..999, else null.
+export function parseKeyLimit(text: string): number | null {
+	const trimmed = text.trim();
+	if (!/^\d+$/.test(trimmed)) return null;
+	const n = Number(trimmed);
+	return n >= 1 && n <= KEY_LIMIT_MAX ? n : null;
+}
+
 export function strategyLabel(name: string): string {
 	return name
 		.split("-")

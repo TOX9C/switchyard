@@ -34,6 +34,12 @@ export const MAX_STREAM_REPLAYS = 1;
 // client saw answer text and the stream dropped (see continuation.ts).
 export const MAX_STREAM_CONTINUATIONS = 1;
 
+// Per-key in-flight ceilings; 0 means unlimited. NVIDIA's rate rises with
+// open requests on one key (prod calls 2026-11-26..30: 1 open 0.5%, 3 open
+// 8%, 5 open 35%, 8 open 53% 429s), independent of other keys' load.
+const DEFAULT_MAX_CONCURRENT: Readonly<Record<string, number>> = { nvidia: 3 };
+export const MAX_CONCURRENT_PREFIX = "routing.maxConcurrent.";
+
 // Providers whose quota windows make soonest-reset the sensible default.
 const SOONEST_RESET_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
 
@@ -80,6 +86,16 @@ export function streamIdleTimeoutMs(db: DatabaseSync): number {
 export function routingStrategy(db: DatabaseSync, provider: ProviderId): string {
 	const value = getSetting<unknown>(db, `routing.strategy.${provider}`);
 	return typeof value === "string" && value !== "" ? value : "";
+}
+
+export function isConcurrencyLimit(value: unknown): value is number {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+// maxConcurrent is the provider-wide cap on in-flight requests per account.
+export function maxConcurrent(db: DatabaseSync, provider: ProviderId): number {
+	const value = getSetting<unknown>(db, `${MAX_CONCURRENT_PREFIX}${provider}`);
+	return isConcurrencyLimit(value) ? value : (DEFAULT_MAX_CONCURRENT[provider] ?? 0);
 }
 
 export function defaultStrategyFor(provider: ProviderId): string {

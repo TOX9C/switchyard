@@ -16,7 +16,7 @@ import { createAttemptScope } from "./attempt.ts";
 import { withTruncationNote } from "./continuation.ts";
 import { withoutRepeatedAssistantText } from "./repetition.ts";
 import { finishCall } from "./finish.ts";
-import { firstByteTimeoutMs, MAX_ATTEMPTS, type PipelineDeps } from "./deps.ts";
+import { firstByteTimeoutMs, MAX_ATTEMPTS, maxConcurrent, type PipelineDeps } from "./deps.ts";
 import { retryAfterMs } from "./errors.ts";
 import {
 	enabledAccountCount,
@@ -105,6 +105,14 @@ export async function runAttempts(options: {
 	}
 
 	const fbTimeoutMs = options.firstByteTimeoutMs ?? firstByteTimeoutMs(db);
+	const slotLimit = maxConcurrent(db, provider);
+	const usage = options.usage;
+	// Accounts at the per-key ceiling sit out the pick; when that leaves no
+	// one to pick, the request waits for any slot to free and picks again.
+	const withFreeSlot = (all: ReturnType<typeof loadCandidates>) =>
+		slotLimit > 0 && usage !== undefined
+			? all.filter((c) => usage.stats(c.account.id).inFlight < slotLimit)
+			: all;
 
 	const attempted = new Set<AccountId>();
 	const artifactAttempts: CallArtifact["attempts"][number][] = [];
@@ -174,7 +182,8 @@ export async function runAttempts(options: {
 	};
 
 	for (let i = 0; i < maxAttempts; i++) {
-		const candidates = loadCandidates(db, provider, model).filter((c) => !attempted.has(c.account.id));
+		const untried = loadCandidates(db, provider, model).filter((c) => !attempted.has(c.account.id));
+		const candidates = withFreeSlot(untried);
 		const at = now();
 		let accountToTry: AccountId | null = null;
 		let tag: StickyTag | null = null;
@@ -197,6 +206,16 @@ export async function runAttempts(options: {
 			accountToTry = res.accountId;
 			tag = res.tag;
 			blockedRetryAfterMs = res.retryAfterMs;
+		}
+
+		if (accountToTry === null && usage !== undefined && candidates.length < untried.length) {
+			await usage.waitForFinish(input.signal);
+			if (input.signal.aborted) {
+				finishCall(deps, prepared, "cancelled", { sticky, firstByteAt }, null, { raw: null, account: null, firstByteAt });
+				return { kind: "cancelled" };
+			}
+			i -= 1;
+			continue;
 		}
 
 		if (accountToTry === null) {

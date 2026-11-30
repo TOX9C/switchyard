@@ -20,6 +20,10 @@ import {
 	sseUpstream,
 } from "./helpers.ts";
 
+function nextTurn(): Promise<void> {
+	return new Promise((resolve) => setImmediate(resolve));
+}
+
 function lastCall(db: import("node:sqlite").DatabaseSync) {
 	const row = db.prepare("SELECT id FROM calls ORDER BY started_at DESC LIMIT 1").get() as
 		| { id: string }
@@ -361,6 +365,61 @@ test("model bench does not block account-level serving of other models", async (
 	assert.equal(res.kind, "json");
 	if (res.kind !== "json") return;
 	assert.equal(res.status, 200);
+});
+
+test("per-key concurrency queues a request only when every key is full", async (t) => {
+	const releases: Array<() => void> = [];
+	const executor = stubExecutor("nvidia", async () => {
+		await new Promise<void>((resolve) => releases.push(resolve));
+		return jsonUpstream(chatCompletion());
+	});
+	const h = makeHarness(t, [executor]);
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const request = () => h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+
+	const first = request();
+	const second = request();
+	await nextTurn();
+	assert.equal(executor.calls.length, 2);
+	assert.equal(new Set(executor.calls.map((call) => call.account.id)).size, 2);
+
+	const third = request();
+	await nextTurn();
+	assert.equal(executor.calls.length, 2, "the third request must wait for a free key slot");
+	releases[0]!();
+	await nextTurn();
+	assert.equal(executor.calls.length, 3);
+	for (const release of releases.slice(1)) release();
+	const results = await Promise.all([first, second, third]);
+	assert.deepEqual(results.map((result) => result.kind), ["json", "json", "json"]);
+});
+
+test("a client disconnect cancels a request waiting for a key slot", async (t) => {
+	let releaseFirst!: () => void;
+	const executor = stubExecutor("nvidia", async () => {
+		if (executor.calls.length === 1) {
+			await new Promise<void>((resolve) => {
+				releaseFirst = resolve;
+			});
+		}
+		return jsonUpstream(chatCompletion());
+	});
+	const h = makeHarness(t, [executor]);
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const first = h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	await nextTurn();
+	const controller = new AbortController();
+	const queued = h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), {}, controller.signal));
+	await nextTurn();
+	controller.abort();
+	assert.equal((await queued).kind, "cancelled");
+	releaseFirst();
+	assert.equal((await first).kind, "json");
+	assert.equal(executor.calls.length, 1);
 });
 
 test("per-model pre-seeded bench leaves other models available", async (t) => {

@@ -14,6 +14,7 @@ import {
 	flowStart,
 	flowSteps,
 	hashParam,
+	parseKeyLimit,
 	providerHealth,
 	sortAccounts,
 	splitKeys,
@@ -38,6 +39,7 @@ function provider(over: Partial<ProviderView>): ProviderView {
 		baseUrl: null,
 		defaultProtocol: null,
 		strategy: "round-robin",
+		maxConcurrent: 0,
 		availableModels: [],
 		accounts: { total: 2, enabled: 2, benched: 0, broken: 0 },
 		...over,
@@ -167,4 +169,10 @@ test("filterModels matches every query word against the model id, case-insensiti
 	assert.deepEqual(filterModels(models, "  KIMI "), [models[0]]);
 	assert.deepEqual(filterModels(models, "nemotron embed"), [models[1]]);
 	assert.deepEqual(filterModels(models, "deepseek"), []);
+});
+
+test("the per-key limit box accepts whole numbers from 1 and ignores the rest", () => {
+	assert.equal(parseKeyLimit("4"), 4);
+	assert.equal(parseKeyLimit(" 12 "), 12);
+	for (const bad of ["", "0", "-1", "2.5", "abc", "1000"]) assert.equal(parseKeyLimit(bad), null, bad);
 });

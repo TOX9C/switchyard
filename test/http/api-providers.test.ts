@@ -13,7 +13,7 @@ import { openDb } from "../../src/storage/db.ts";
 import { upsertProvider } from "../../src/storage/providers.ts";
 import { upsertAccount } from "../../src/storage/accounts.ts";
 import { createAccount } from "../../src/domain/account.ts";
-import { putSetting } from "../../src/storage/settings.ts";
+import { getSetting, putSetting } from "../../src/storage/settings.ts";
 import { TEST_SECRET_ENV, addAccount, stubExecutor } from "../pipeline/helpers.ts";
 import { modelId, type ProviderId } from "../../src/domain/ids.ts";
 import type { Executor } from "../../src/providers/types.ts";
@@ -55,6 +55,7 @@ type ProviderView = {
 	baseUrl: string | null;
 	defaultProtocol: string | null;
 	strategy: string;
+	maxConcurrent: number;
 	availableModels: Array<{ model: string; enabled: boolean }>;
 	accounts: { total: number; enabled: number; benched: number; broken: number };
 };
@@ -101,6 +102,7 @@ test("GET /api/providers lists providers with aliases, config, strategy and acco
 	assert.equal(nvidia.custom, false);
 	assert.deepEqual(nvidia.aliases, ["gem", "gemini"]);
 	assert.equal(nvidia.strategy, "round-robin");
+	assert.equal(nvidia.maxConcurrent, 3);
 	assert.deepEqual(nvidia.accounts, { total: 2, enabled: 1, benched: 0, broken: 0 });
 });
 
@@ -160,6 +162,25 @@ test("PATCH /api/providers/:id updates enabled, label, base_url, protocol and st
 	});
 	assert.equal(reset.statusCode, 200);
 	assert.equal((reset.json() as { provider: ProviderView }).provider.strategy, "round-robin");
+});
+
+test("PATCH /api/providers/:id saves and validates the provider-wide key concurrency limit", async (t) => {
+	const { app, db } = await makeApp(t);
+	upsertProvider(db, { id: "nvidia" });
+
+	const res = await app.inject({ method: "PATCH", url: "/api/providers/nvidia", payload: { maxConcurrent: 8 } });
+	assert.equal(res.statusCode, 200);
+	assert.equal((res.json() as { provider: ProviderView }).provider.maxConcurrent, 8);
+	assert.equal(getSetting(db, "routing.maxConcurrent.nvidia"), 8);
+
+	for (const maxConcurrent of [-1, 1.5, "5", null]) {
+		const bad = await app.inject({ method: "PATCH", url: "/api/providers/nvidia", payload: { maxConcurrent } });
+		assert.equal(bad.statusCode, 400, JSON.stringify(maxConcurrent));
+		assert.equal(getSetting(db, "routing.maxConcurrent.nvidia"), 8);
+	}
+	const off = await app.inject({ method: "PATCH", url: "/api/providers/nvidia", payload: { maxConcurrent: 0 } });
+	assert.equal(off.statusCode, 200);
+	assert.equal((off.json() as { provider: ProviderView }).provider.maxConcurrent, 0);
 });
 
 test("PATCH /api/providers/:id rejects bad input and missing providers", async (t) => {
