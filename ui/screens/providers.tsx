@@ -6,6 +6,7 @@ import { Button, Card, Chip, EmptyState, Icon, Page, PopUpButton, ProviderLogo, 
 import { NARROW_QUERY } from "../components/hooks.ts";
 import { AddProviderSheet } from "./add-provider.tsx";
 import { AccountList } from "./providers-accounts.tsx";
+import { KeyLimitSetting } from "./providers-limit.tsx";
 import { filterModels, hashParam, providerHealth, sortAccounts, strategyLabel, targetFromProvider, withHashParam } from "./providers-model.ts";
 import type { ConnectTarget } from "./providers-model.ts";
 
@@ -308,7 +309,7 @@ function ProviderDetail(props: {
 	const [keysOpen, setKeysOpen] = useState(false);
 	const name = p.label || p.id;
 
-	const save = async (patch: { enabled?: boolean; strategy?: string }) => {
+	const save = async (patch: { enabled?: boolean; strategy?: string; maxConcurrent?: number }) => {
 		setBusy(true);
 		setError(null);
 		try {
@@ -393,6 +394,7 @@ function ProviderDetail(props: {
 						))}
 					</PopUpButton>
 				</div>
+				<KeyLimitSetting limit={p.maxConcurrent} disabled={busy} onSave={(limit) => void save({ maxConcurrent: limit })} />
 				{error !== null && (
 					<p class="field-error pv-settings-error" role="alert">
 						{error}

@@ -37,7 +37,7 @@ export function getStrategies(signal?: AbortSignal): Promise<{
 export function updateProvider(
 	id: string,
 	patchBody: Partial<
-		Pick<ProviderView, "enabled" | "baseUrl" | "defaultProtocol" | "label"> & { strategy: string | null }
+		Pick<ProviderView, "enabled" | "baseUrl" | "defaultProtocol" | "label" | "maxConcurrent"> & { strategy: string | null }
 	>,
 ): Promise<ProviderResponse> {
 	return patch<ProviderResponse>(`/api/providers/${encodeURIComponent(id)}`, patchBody);

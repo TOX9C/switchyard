@@ -6,7 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Protocol } from "../protocols/types.ts";
 import { modelId } from "../domain/ids.ts";
 import { credentialFor } from "../credentials/store.ts";
-import { defaultStrategyFor, routingStrategy, type PipelineDeps } from "../pipeline/deps.ts";
+import { defaultStrategyFor, isConcurrencyLimit, MAX_CONCURRENT_PREFIX, maxConcurrent, routingStrategy, type PipelineDeps } from "../pipeline/deps.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts";
 import { deleteProvider, getProvider, listProviderModels, listProviders, setProviderModelEnabled, setProviderModelsEnabled, syncProviderModels, updateProviderConfig, upsertProvider, type ProviderRecord } from "../storage/providers.ts";
@@ -117,6 +117,7 @@ function providerView(db: DatabaseSync, record: ProviderRecord, aliases: Map<str
 		baseUrl: config.baseUrl,
 		defaultProtocol: config.defaultProtocol,
 		strategy: routingStrategy(db, record.id) || defaultStrategyFor(record.id),
+		maxConcurrent: maxConcurrent(db, record.id),
 		availableModels: listProviderModels(db, record.id),
 		accounts: accountCounts(db, record.id, now),
 	};
@@ -258,9 +259,12 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			if (record === null) return sendError(reply, 404, "provider not found");
 			const body = isRecord(request.body) ? request.body : null;
 			if (body === null) return sendError(reply, 400, "body must be a JSON object");
-			const allowed = new Set(["enabled", "label", "base_url", "baseUrl", "default_protocol", "defaultProtocol", "strategy"]);
+			const allowed = new Set(["enabled", "label", "base_url", "baseUrl", "default_protocol", "defaultProtocol", "strategy", "maxConcurrent"]);
 			for (const key of Object.keys(body)) {
 				if (!allowed.has(key)) return sendError(reply, 400, `unknown field "${key}"`);
+			}
+			if (body.maxConcurrent !== undefined && !isConcurrencyLimit(body.maxConcurrent)) {
+				return sendError(reply, 400, "maxConcurrent must be a whole number of requests per key, 0 for unlimited");
 			}
 			let label = record.label;
 			if (body.label !== undefined) {
@@ -302,6 +306,9 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 					return sendError(reply, 400, `strategy must be one of ${STRATEGIES.map((s) => s.name).join(", ")}, or null`);
 				}
 			}
+			if (body.maxConcurrent !== undefined) {
+				putSetting(deps.db, `${MAX_CONCURRENT_PREFIX}${record.id}`, body.maxConcurrent, now());
+			}
 			const at = now();
 			const updated = getProvider(deps.db, record.id);
 			if (updated === null) return sendError(reply, 404, "provider not found");
@@ -317,6 +324,7 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			deleteProvider(deps.db, record.id);
 			deps.db.prepare("DELETE FROM settings WHERE key = ?").run(`provider_config.${record.id}`);
 			deps.db.prepare("DELETE FROM settings WHERE key = ?").run(`${STRATEGY_PREFIX}${record.id}`);
+			deps.db.prepare("DELETE FROM settings WHERE key = ?").run(`${MAX_CONCURRENT_PREFIX}${record.id}`);
 			const aliasRows = deps.db
 				.prepare("SELECT key FROM settings WHERE key LIKE ?")
 				.all(`${PROVIDER_ALIAS_PREFIX}%`) as Array<{ key: string }>;
