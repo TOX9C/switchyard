@@ -161,18 +161,20 @@ export class SoonestResetSelector implements Selector {
 
 	pick(provider: ProviderId, model: ModelId, candidates: readonly Candidate[], now: number): PickResult {
 		return pickAvailable(provider, model, candidates, now, (tier, _key, model) => {
-			const ordered = [...tier].sort((a, b) => {
-				const resetA = this.resetAt(a.account.id, model);
-				const resetB = this.resetAt(b.account.id, model);
-				if (resetA === null && resetB !== null) return 1;
-				if (resetA !== null && resetB === null) return -1;
-				if (resetA !== null && resetB !== null && resetA !== resetB) return resetA - resetB;
-				const usedA = this.lastUsed.get(a.account.id) ?? Number.NEGATIVE_INFINITY;
-				const usedB = this.lastUsed.get(b.account.id) ?? Number.NEGATIVE_INFINITY;
-				if (usedA !== usedB) return usedA - usedB;
-				return byAccountId(a.account, b.account);
-			});
-			const picked = ordered[0]!.account;
+			const ordered = tier
+				.map((candidate) => ({ candidate, resetAt: this.resetAt(candidate.account.id, model) }))
+				.sort((a, b) => {
+					const resetA = a.resetAt;
+					const resetB = b.resetAt;
+					if (resetA === null && resetB !== null) return 1;
+					if (resetA !== null && resetB === null) return -1;
+					if (resetA !== null && resetB !== null && resetA !== resetB) return resetA - resetB;
+					const usedA = this.lastUsed.get(a.candidate.account.id) ?? Number.NEGATIVE_INFINITY;
+					const usedB = this.lastUsed.get(b.candidate.account.id) ?? Number.NEGATIVE_INFINITY;
+					if (usedA !== usedB) return usedA - usedB;
+					return byAccountId(a.candidate.account, b.candidate.account);
+				});
+			const picked = ordered[0]!.candidate.account;
 			this.lastUsed.set(picked.id, now);
 			return picked;
 		});

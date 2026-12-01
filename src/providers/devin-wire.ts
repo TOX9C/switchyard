@@ -62,7 +62,7 @@ export type DevinTool = { name: string; description: string; parameters: Uint8Ar
 
 // BuildDevinClientMetadataBytes: ClientMetadata is request field 1.
 export function buildDevinClientMetadata(sessionToken: string, deviceSeed = "", osName = process.platform): Uint8Array {
-	const parts: number[][] = [
+	const parts: Uint8Array[] = [
 		bytesField(1, DEVIN_CLIENT_NAME),
 		bytesField(2, DEVIN_CLIENT_VERSION),
 		bytesField(3, sessionToken),
@@ -94,19 +94,19 @@ export function buildDevinGetChatMessageRequest(args: {
 	const maxTokens = args.maxTokens !== undefined && args.maxTokens > 0 ? args.maxTokens : DEVIN_DEFAULT_MAX_TOKENS;
 	const temperature = args.temperature ?? 1.0;
 
-	const parts: number[][] = [];
+	const parts: Uint8Array[] = [];
 	// 1. ClientMetadata
 	parts.push(bytesField(1, buildDevinClientMetadata(args.sessionToken, args.deviceSeed ?? "")));
 	// 2. System prompt
 	if (args.systemPrompt !== "") parts.push(bytesField(2, args.systemPrompt));
 	// 3. History prompts
 	for (const p of args.prompts) {
-		const pp: number[][] = [];
+		const pp: Uint8Array[] = [];
 		pp.push(bytesField(1, p.messageId !== undefined && p.messageId !== "" ? p.messageId : randomUUID()));
 		pp.push(varintField(2, p.source > 0 ? p.source : 1));
 		pp.push(bytesField(3, p.content));
 		for (const tc of p.toolCalls ?? []) {
-			const t: number[][] = [];
+			const t: Uint8Array[] = [];
 			if (tc.id !== "") t.push(bytesField(1, tc.id));
 			if (tc.name !== "") t.push(bytesField(2, tc.name));
 			if (tc.arguments !== "") t.push(bytesField(3, tc.arguments));
@@ -116,7 +116,7 @@ export function buildDevinGetChatMessageRequest(args: {
 		for (const img of p.images ?? []) {
 			const data = img.base64Data.trim();
 			if (data === "") continue;
-			const ib: number[][] = [bytesField(1, data), bytesField(2, img.mimeType.trim() === "" ? "image/png" : img.mimeType.trim())];
+			const ib: Uint8Array[] = [bytesField(1, data), bytesField(2, img.mimeType.trim() === "" ? "image/png" : img.mimeType.trim())];
 			pp.push(bytesField(10, concat(ib)));
 		}
 		if (p.thinking !== undefined && p.thinking !== "") pp.push(bytesField(11, p.thinking));
@@ -127,7 +127,7 @@ export function buildDevinGetChatMessageRequest(args: {
 	// 4. Fixed flags
 	parts.push(varintField(7, 5));
 	// 5. Completion config (field 8)
-	const f8: number[][] = [
+	const f8: Uint8Array[] = [
 		varintField(1, 1),
 		varintField(2, maxTokens),
 		varintField(3, 400),
@@ -139,7 +139,7 @@ export function buildDevinGetChatMessageRequest(args: {
 	// 6. Tools (field 10)
 	for (const tool of args.tools) {
 		if (tool.name === "") continue;
-		const t: number[][] = [bytesField(1, tool.name)];
+		const t: Uint8Array[] = [bytesField(1, tool.name)];
 		if (tool.description !== "") t.push(bytesField(2, tool.description));
 		if (tool.parameters !== undefined && tool.parameters !== "" && (typeof tool.parameters === "string" ? tool.parameters !== "" : tool.parameters.length > 0)) {
 			t.push(bytesField(3, tool.parameters));
@@ -149,7 +149,7 @@ export function buildDevinGetChatMessageRequest(args: {
 	// 7. Thread session metadata (field 15)
 	// Field 1: sessionID, Field 2: turnIndex (omitted when 0), Field 3: 4,
 	// Field 4: 14 on user-turn boundaries.
-	const f15: number[][] = [bytesField(1, sessionID)];
+	const f15: Uint8Array[] = [bytesField(1, sessionID)];
 	if ((args.turnIndex ?? 0) > 0) f15.push(varintField(2, args.turnIndex ?? 0));
 	f15.push(varintField(3, 4));
 	const last = args.prompts[args.prompts.length - 1];

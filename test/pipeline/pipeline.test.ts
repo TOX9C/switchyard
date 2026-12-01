@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAccountState, saveAccountState } from "../../src/storage/accounts.ts";
 import { setProviderModelEnabled, syncProviderModels } from "../../src/storage/providers.ts";
@@ -24,7 +25,17 @@ function nextTurn(): Promise<void> {
 	return new Promise((resolve) => setImmediate(resolve));
 }
 
-function lastCall(db: import("node:sqlite").DatabaseSync) {
+function countStatements(db: DatabaseSync, fragment: string): () => number {
+	const prepare = db.prepare.bind(db);
+	let count = 0;
+	db.prepare = (sql) => {
+		if (sql.includes(fragment)) count += 1;
+		return prepare(sql);
+	};
+	return () => count;
+}
+
+function lastCall(db: DatabaseSync) {
 	const row = db.prepare("SELECT id FROM calls ORDER BY started_at DESC LIMIT 1").get() as
 		| { id: string }
 		| undefined;
@@ -107,6 +118,21 @@ test("openai-responses client protocol succeeds", async (t) => {
 	assert.equal(typeof res.body, "object");
 });
 
+test("clean one-attempt success loads candidates once and skips account-state writes", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	const candidateLoads = countStatements(h.db, "WHERE provider_id = ?\n\t\tORDER BY priority ASC, id ASC");
+	const accountStateWrites = countStatements(h.db, "INSERT INTO account_state");
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+	assert.equal(candidateLoads(), 1);
+	assert.equal(accountStateWrites(), 0);
+});
+
 test("429 on account A retries on account B and benches only that model", async (t) => {
 	const executor = stubExecutor("nvidia", ({ account }) => {
 		if (account.id === "acct-a") {
@@ -120,6 +146,7 @@ test("429 on account A retries on account B and benches only that model", async 
 	const h = makeHarness(t, [executor]);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const candidateLoads = countStatements(h.db, "WHERE provider_id = ?\n\t\tORDER BY priority ASC, id ASC");
 
 	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
 	assert.equal(res.kind, "json");
@@ -128,6 +155,7 @@ test("429 on account A retries on account B and benches only that model", async 
 	assert.equal(executor.calls.length, 2);
 	assert.equal(executor.calls[0]!.account.id, "acct-a");
 	assert.equal(executor.calls[1]!.account.id, "acct-b");
+	assert.equal(candidateLoads(), 2, "a retry reloads candidates");
 
 	const stateA = loadAccountState(h.db, "acct-a");
 	const modelState = stateA.models.get(modelId("test-model"));
@@ -143,13 +171,30 @@ test("429 on account A retries on account B and benches only that model", async 
 	assert.equal(executor.calls[2]!.account.id, "acct-a");
 });
 
-test("400 is returned immediately without retry", async (t) => {
+test("400 is returned immediately without retry or account-state writes", async (t) => {
 	const executor = stubExecutor("nvidia", () =>
 		jsonUpstream({ error: { message: "bad request" } }, { status: 400 }),
 	);
 	const h = makeHarness(t, [executor]);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const otherModelState = createModelState({
+		retryAfter: Date.now() + 60_000,
+		backoffLevel: 2,
+		reason: "quota",
+		lastError: { status: 429, summary: "still limited" },
+	});
+	saveAccountState(
+		h.db,
+		"acct-a",
+		createAccountState({
+			accountRetryAfter: Date.now() - 1_000,
+			accountReason: "unauthorized",
+			models: [[modelId("other-model"), otherModelState]],
+		}),
+	);
+	const before = loadAccountState(h.db, "acct-a");
+	const accountStateWrites = countStatements(h.db, "INSERT INTO account_state");
 
 	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
 	assert.equal(res.kind, "json");
@@ -159,6 +204,42 @@ test("400 is returned immediately without retry", async (t) => {
 	const call = lastCall(h.db);
 	assert.equal(call?.state, "failed");
 	assert.equal(call?.failure, "bad_request");
+	assert.equal(accountStateWrites(), 0);
+	assert.deepEqual(loadAccountState(h.db, "acct-a"), before);
+});
+
+test("success classifies against state written during the attempt", async (t) => {
+	const otherModelState = createModelState({ retryAfter: Date.now() + 60_000, reason: "quota" });
+	const executor = stubExecutor("nvidia", () => {
+		saveAccountState(
+			h.db,
+			"acct-a",
+			createAccountState({
+				accountRetryAfter: Date.now() - 1_000,
+				accountReason: "unauthorized",
+				models: [
+					[
+						modelId("test-model"),
+						createModelState({ retryAfter: Date.now() + 60_000, reason: "transient" }),
+					],
+					[modelId("other-model"), otherModelState],
+				],
+			}),
+		);
+		return jsonUpstream(chatCompletion());
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+	const state = loadAccountState(h.db, "acct-a");
+	assert.equal(state.accountRetryAfter, null);
+	assert.equal(state.accountReason, null);
+	assert.equal(state.models.has(modelId("test-model")), false);
+	assert.deepEqual(state.models.get(modelId("other-model")), otherModelState);
 });
 
 test("all accounts blocked returns 429 with retryAfterSeconds", async (t) => {

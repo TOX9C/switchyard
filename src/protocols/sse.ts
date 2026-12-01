@@ -2,11 +2,15 @@ export type SseEvent = { event: string | null; data: string };
 
 const encoder = new TextEncoder();
 
-export function encodeSse(event: SseEvent): Uint8Array {
+export function formatSse(event: SseEvent): string {
 	let out = "";
 	if (event.event !== null) out += `event: ${event.event}\n`;
 	for (const line of event.data.split("\n")) out += `data: ${line}\n`;
-	return encoder.encode(`${out}\n`);
+	return `${out}\n`;
+}
+
+export function encodeSse(event: SseEvent): Uint8Array {
+	return encoder.encode(formatSse(event));
 }
 
 export async function* parseSse(

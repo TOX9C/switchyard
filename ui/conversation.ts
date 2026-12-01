@@ -24,7 +24,7 @@ export type Turn = {
 export type PayloadSection = {
 	key: string;
 	title: string;
-	json: string | null;
+	json: (() => string) | null;
 	omitted: boolean;
 };
 
@@ -259,14 +259,11 @@ export function buildConversation(
 	return { request: requestTurns(clientRequest), reply: responseTurns(clientResponse) };
 }
 
-function pretty(value: unknown): { json: string | null; omitted: boolean } {
-	if (typeof value === "string" && value.startsWith("[omitted:")) {
-		return { json: null, omitted: true };
-	}
+function pretty(value: unknown): string {
 	try {
-		return { json: JSON.stringify(value, null, 2), omitted: false };
+		return JSON.stringify(value, null, 2);
 	} catch {
-		return { json: String(value), omitted: false };
+		return String(value);
 	}
 }
 
@@ -277,7 +274,12 @@ export function payloadSections(artifact: {
 }): PayloadSection[] {
 	const sections: PayloadSection[] = [];
 	const push = (key: string, title: string, value: unknown) => {
-		const { json, omitted } = pretty(value);
+		const omitted = typeof value === "string" && value.startsWith("[omitted:");
+		let cached: { json: string } | null = null;
+		const json = omitted ? null : () => {
+			if (cached === null) cached = { json: pretty(value) };
+			return cached.json;
+		};
 		sections.push({ key, title, json, omitted });
 	};
 	push("client-request", "Client request", artifact.clientRequest);

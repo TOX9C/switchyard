@@ -8,7 +8,9 @@ export const WT_FIXED64 = 1;
 export const WT_BYTES = 2;
 export const WT_FIXED32 = 5;
 
-export function concat(parts: number[][]): Uint8Array {
+const textEncoder = new TextEncoder();
+
+export function concat(parts: readonly Uint8Array[]): Uint8Array {
 	const total = parts.reduce((n, p) => n + p.length, 0);
 	const out = new Uint8Array(total);
 	let offset = 0;
@@ -19,36 +21,61 @@ export function concat(parts: number[][]): Uint8Array {
 	return out;
 }
 
-export function varintBytes(value: number): number[] {
-	// Values on this wire are well below 2^53.
-	let v = BigInt(Math.trunc(value));
-	const out: number[] = [];
-	while (v > 0x7fn) {
-		out.push(Number(v & 0x7fn) | 0x80);
-		v >>= 7n;
+function varintLength(value: bigint): number {
+	let length = 1;
+	while (value > 0x7fn) {
+		value >>= 7n;
+		length++;
 	}
-	out.push(Number(v));
+	return length;
+}
+
+function writeVarint(value: bigint, out: Uint8Array, offset: number): void {
+	while (value > 0x7fn) {
+		out[offset++] = Number(value & 0x7fn) | 0x80;
+		value >>= 7n;
+	}
+	out[offset] = Number(value);
+}
+
+export function varintBytes(value: number): Uint8Array {
+	// Values on this wire are well below 2^53.
+	const v = BigInt(Math.trunc(value));
+	const out = new Uint8Array(varintLength(v));
+	writeVarint(v, out, 0);
 	return out;
 }
 
-function tagBytes(field: number, wire: number): number[] {
-	return varintBytes(field * 8 + wire);
+export function bytesField(field: number, data: Uint8Array | string): Uint8Array {
+	const bytes = typeof data === "string" ? textEncoder.encode(data) : data;
+	const tag = BigInt(field * 8 + WT_BYTES);
+	const length = BigInt(bytes.length);
+	const tagLength = varintLength(tag);
+	const lengthLength = varintLength(length);
+	const out = new Uint8Array(tagLength + lengthLength + bytes.length);
+	writeVarint(tag, out, 0);
+	writeVarint(length, out, tagLength);
+	out.set(bytes, tagLength + lengthLength);
+	return out;
 }
 
-export function bytesField(field: number, data: Uint8Array | string): number[] {
-	const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-	return [...tagBytes(field, WT_BYTES), ...varintBytes(bytes.length), ...bytes];
+export function varintField(field: number, value: number): Uint8Array {
+	const tag = BigInt(field * 8 + WT_VARINT);
+	const v = BigInt(Math.trunc(value));
+	const tagLength = varintLength(tag);
+	const out = new Uint8Array(tagLength + varintLength(v));
+	writeVarint(tag, out, 0);
+	writeVarint(v, out, tagLength);
+	return out;
 }
 
-export function varintField(field: number, value: number): number[] {
-	return [...tagBytes(field, WT_VARINT), ...varintBytes(value)];
-}
-
-export function fixed64Field(field: number, value: number): number[] {
-	const buf = new ArrayBuffer(8);
-	new DataView(buf).setFloat64(0, value, true);
-	const bytes = Array.from(new Uint8Array(buf));
-	return [...tagBytes(field, WT_FIXED64), ...bytes];
+export function fixed64Field(field: number, value: number): Uint8Array {
+	const tag = BigInt(field * 8 + WT_FIXED64);
+	const tagLength = varintLength(tag);
+	const out = new Uint8Array(tagLength + 8);
+	writeVarint(tag, out, 0);
+	new DataView(out.buffer, out.byteOffset + tagLength, 8).setFloat64(0, value, true);
+	return out;
 }
 
 export class PbReader {

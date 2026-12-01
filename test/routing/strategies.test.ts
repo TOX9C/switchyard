@@ -143,6 +143,18 @@ test("expiry-first breaks equal expiries by least recently used", () => {
 	assert.equal(pickedId(selector, candidates, NOW + 1), "b");
 });
 
+test("expiry-first reads each eligible credential expiry once per pick", () => {
+	const usage = createUsageTracker();
+	const calls = new Map<string, number>();
+	const selector = new ExpiryFirstSelector(usage, (account) => {
+		calls.set(account.id, (calls.get(account.id) ?? 0) + 1);
+		return NOW + 10_000;
+	});
+	const candidates = [candidate("c"), candidate("a"), candidate("b"), candidate("other-tier", 2)];
+	assert.equal(pickedId(selector, candidates), "a");
+	assert.deepEqual([...calls.entries()].sort(), [["a", 1], ["b", 1], ["c", 1]]);
+});
+
 test("usage tracker counts picks, finishes and the consecutive streak", () => {
 	const usage = createUsageTracker();
 	assert.deepEqual(usage.stats(accountId("a")), { lastUsedAt: null, inFlight: 0, requests: 0, consecutive: 0 });

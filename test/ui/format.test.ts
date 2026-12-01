@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	formatBytes,
+	formatClock,
 	formatCount,
+	formatDateTime,
 	formatDuration,
 	formatPercent,
 	formatRelative,
 	formatTimeLeft,
 	formatTokens,
 	formatTps,
+	formatWhen,
 	UNKNOWN,
 } from "../../ui/format.ts";
 
@@ -46,6 +49,23 @@ test("tps, bytes, percent and counts", () => {
 	assert.equal(formatPercent(1), "100%");
 	assert.equal(formatCount(null), UNKNOWN);
 	assert.equal(formatCount(1234567), "1,234,567");
+});
+
+test("date and time formatting matches locale helpers, including midnight", () => {
+	const date = new Date(2026, 0, 2, 0, 0, 0);
+	const ts = date.getTime();
+	const time = date.toLocaleTimeString("en-US", { hour12: false });
+	assert.equal(formatWhen(ts), time);
+	assert.equal(formatClock(ts), time);
+	assert.equal(
+		formatDateTime(ts),
+		`${date.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`,
+	);
+	assert.equal(formatWhen(null), UNKNOWN);
+	assert.equal(formatDateTime(undefined), UNKNOWN);
+	assert.equal(formatWhen(Number.MAX_VALUE), "Invalid Date");
+	assert.equal(formatDateTime(Number.MAX_VALUE), "Invalid Date, Invalid Date");
+	assert.equal(formatClock(Number.MAX_VALUE), "Invalid Date");
 });
 
 test("relative time reads as in/ago", () => {

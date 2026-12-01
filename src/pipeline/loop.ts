@@ -2,6 +2,7 @@
 // ported from cliproxy's conductor execution/selection loops
 // (sdk/cliproxy/auth/conductor_execution.go, conductor_selection.go,
 // conductor_cooldown.go @ 47f18e4).
+import { isDeepStrictEqual } from "node:util";
 import type { Account } from "../domain/account.ts";
 import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
 import type { AccountId } from "../domain/ids.ts";
@@ -91,7 +92,8 @@ export async function runAttempts(options: {
 	}
 
 	deps.recorder.begin(call);
-	const maxAttempts = Math.min(enabledAccountCount(loadCandidates(db, provider, model)), MAX_ATTEMPTS);
+	const initialCandidates = loadCandidates(db, provider, model);
+	const maxAttempts = Math.min(enabledAccountCount(initialCandidates), MAX_ATTEMPTS);
 	if (maxAttempts === 0) {
 		finishCall(deps, prepared, "failed", { status: 503, failure: "no_account", errorSummary: "no enabled accounts" }, null, { raw: null, account: null, firstByteAt: null });
 		return {
@@ -177,12 +179,15 @@ export async function runAttempts(options: {
 		const prev = loadAccountState(db, account.id);
 		const prevModel = prev.models.get(model);
 		const next = classify(callOutcome, at, prevModel, prev);
-		saveAccountState(db, account.id, next, at);
+		if (next !== prev && !isDeepStrictEqual(prev, next)) saveAccountState(db, account.id, next, at);
 		return benchDelta(prev, next, model, at);
 	};
 
+	let useInitialCandidates = true;
 	for (let i = 0; i < maxAttempts; i++) {
-		const untried = loadCandidates(db, provider, model).filter((c) => !attempted.has(c.account.id));
+		const all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
+		useInitialCandidates = false;
+		const untried = all.filter((c) => !attempted.has(c.account.id));
 		const candidates = withFreeSlot(untried);
 		const at = now();
 		let accountToTry: AccountId | null = null;

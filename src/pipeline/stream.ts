@@ -1,7 +1,7 @@
 // SSE forwarding for the /v1 pipeline: pulls upstream SSE events through the
 // stream translator into the client sink, sends comment keep-alives while the
 // stream is quiet, and accumulates capped copies for the call artifact.
-import { encodeSse, parseSse, type SseEvent } from "../protocols/sse.ts";
+import { formatSse, parseSse, type SseEvent } from "../protocols/sse.ts";
 import type { RawUsage, StreamTranslator } from "../protocols/types.ts";
 
 export const KEEP_ALIVE_MS = 15_000;
@@ -52,7 +52,6 @@ export async function pumpStream(options: {
 	const keepAliveMs = options.keepAliveMs ?? KEEP_ALIVE_MS;
 	const now = options.now ?? (() => Date.now());
 	const limit = options.artifactLimit ?? ARTIFACT_TEXT_LIMIT;
-	const decoder = new TextDecoder();
 	const idleTimeoutMs = options.idleTimeoutMs;
 	const stall = new AbortController();
 	const iterator = parseSse(options.upstream, AbortSignal.any([options.signal, stall.signal]))[
@@ -87,44 +86,41 @@ export async function pumpStream(options: {
 		options.onClientEvent?.();
 	};
 
+	const timer = setInterval(
+		() => {
+			if (readError !== null) return;
+			const time = now();
+			if (
+				idleTimeoutMs !== undefined &&
+				lastUpstreamAt !== null &&
+				time >= lastUpstreamAt + idleTimeoutMs
+			) {
+				readError = new Error(`upstream stalled: no data for ${formatMs(idleTimeoutMs)}`);
+				stall.abort();
+				return;
+			}
+			if (time >= lastClientActivity + keepAliveMs) {
+				options.sink.keepAlive();
+				lastClientActivity = now();
+			}
+		},
+		Math.min(keepAliveMs, idleTimeoutMs ?? keepAliveMs),
+	);
+	timer.unref?.();
+
 	try {
 		for (;;) {
 			if (pending === null) break;
-			const idleDeadline =
-				idleTimeoutMs === undefined || lastUpstreamAt === null ? null : lastUpstreamAt + idleTimeoutMs;
-			const keepAliveDue = lastClientActivity + keepAliveMs;
-			const wakeAt = idleDeadline === null ? keepAliveDue : Math.min(keepAliveDue, idleDeadline);
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const tick = new Promise<{ kind: "tick" }>((resolve) => {
-				timer = setTimeout(() => resolve({ kind: "tick" }), Math.max(0, wakeAt - now()));
-				timer.unref?.();
-			});
-			let winner: { kind: "next"; result: IteratorResult<SseEvent> } | { kind: "tick" };
+			let result: IteratorResult<SseEvent>;
 			try {
-				winner = await Promise.race([
-					pending.then((result) => ({ kind: "next" as const, result })),
-					tick,
-				]);
+				result = await pending;
 			} catch (error) {
-				readError = error;
+				if (readError === null) readError = error;
 				break;
-			} finally {
-				clearTimeout(timer);
 			}
-			if (winner.kind === "tick") {
-				if (idleDeadline !== null && now() >= idleDeadline) {
-					readError = new Error(`upstream stalled: no data for ${formatMs(idleTimeoutMs!)}`);
-					stall.abort();
-					break;
-				}
-				if (now() >= keepAliveDue) {
-					options.sink.keepAlive();
-					lastClientActivity = now();
-				}
-				continue;
-			}
-			if (winner.kind !== "next") continue;
-			const result: IteratorResult<SseEvent> = winner.result;
+			// An idle abort can let parseSse drain buffered events; the old race
+			// had already stopped by then, so do not forward those events.
+			if (readError !== null) break;
 			const done: boolean = result.done === true;
 			pending = done ? null : iterator.next();
 			if (done) break;
@@ -135,7 +131,7 @@ export async function pumpStream(options: {
 				options.onFirstByte?.();
 			}
 			if (rawLength < limit) {
-				const raw = decoder.decode(encodeSse(value));
+				const raw = formatSse(value);
 				rawParts.push(raw);
 				rawLength += raw.length;
 			}
@@ -146,6 +142,7 @@ export async function pumpStream(options: {
 			if (clientGone) break;
 		}
 	} finally {
+		clearInterval(timer);
 		if (pending !== null) {
 			pending.catch(() => {});
 			void iterator.return?.(undefined)?.catch(() => {});

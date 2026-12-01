@@ -93,7 +93,25 @@ test("omitted artifact sections are marked, not blank", () => {
 	assert.equal(sections[1]!.omitted, false);
 	assert.equal(sections[2]!.omitted, true);
 	assert.equal(sections[3]!.omitted, false);
-	assert.ok(sections[3]!.json?.includes('"ok"'));
+	assert.equal(sections[3]!.json?.(), '{\n  "ok": true\n}');
+});
+
+test("payload json is deferred until requested", () => {
+	let serializations = 0;
+	const sections = payloadSections({
+		clientRequest: {
+			toJSON() {
+				serializations++;
+				return { ok: true };
+			},
+		},
+		attempts: [],
+		clientResponse: null,
+	});
+	assert.equal(serializations, 0);
+	assert.equal(sections[0]!.json?.(), '{\n  "ok": true\n}');
+	assert.equal(sections[0]!.json?.(), '{\n  "ok": true\n}');
+	assert.equal(serializations, 1);
 });
 
 test("non-object request still yields a turn", () => {
