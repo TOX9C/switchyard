@@ -208,6 +208,30 @@ test("400 is returned immediately without retry or account-state writes", async 
 	assert.deepEqual(loadAccountState(h.db, "acct-a"), before);
 });
 
+test("upstream no enabled accounts error is returned immediately without retry", async (t) => {
+	const executor = stubExecutor("nvidia", () =>
+		jsonUpstream({ error: { message: "No accounts enabled for this model" } }, { status: 404 }),
+	);
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const accountStateWrites = countStatements(h.db, "INSERT INTO account_state");
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 404);
+	assert.equal(executor.calls.length, 1);
+	assert.equal(accountStateWrites(), 0);
+	assert.deepEqual(res.body, {
+		error: {
+			message: "No accounts enabled for this model",
+			type: "invalid_request_error",
+			code: "model_not_found",
+		},
+	});
+});
+
 test("success classifies against state written during the attempt", async (t) => {
 	const otherModelState = createModelState({ retryAfter: Date.now() + 60_000, reason: "quota" });
 	const executor = stubExecutor("nvidia", () => {
