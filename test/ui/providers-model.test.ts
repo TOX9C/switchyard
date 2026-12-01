@@ -18,6 +18,7 @@ import {
 	providerHealth,
 	sortAccounts,
 	splitKeys,
+	syncModelsMessage,
 	targetFromCatalog,
 	targetFromProvider,
 	withHashParam,
@@ -169,6 +170,20 @@ test("filterModels matches every query word against the model id, case-insensiti
 	assert.deepEqual(filterModels(models, "  KIMI "), [models[0]]);
 	assert.deepEqual(filterModels(models, "nemotron embed"), [models[1]]);
 	assert.deepEqual(filterModels(models, "deepseek"), []);
+});
+
+test("syncModelsMessage counts new model IDs without double-counting duplicates", () => {
+	const before = [{ model: "a" }, { model: "b" }];
+	assert.equal(syncModelsMessage(before, [...before, { model: "c" }, { model: "d" }]), "2 new models added · 4 total");
+	assert.equal(syncModelsMessage([{ model: "a" }], [{ model: "a" }, { model: "b" }]), "1 new model added · 2 total");
+	assert.equal(syncModelsMessage([{ model: "a" }], [{ model: "a" }, { model: "b" }, { model: "b" }]), "1 new model added · 3 total");
+});
+
+test("syncModelsMessage reports catalogs with no additions as up to date", () => {
+	const before = [{ model: "a" }, { model: "b" }];
+	assert.equal(syncModelsMessage(before, [{ model: "b" }, { model: "a" }]), "Models up to date · 2 total");
+	assert.equal(syncModelsMessage(before, [{ model: "b" }]), "Models up to date · 1 total");
+	assert.equal(syncModelsMessage([], []), "Models up to date · 0 total");
 });
 
 test("the per-key limit box accepts whole numbers from 1 and ignores the rest", () => {

@@ -143,6 +143,16 @@ export function filterModels<T extends { model: string }>(models: readonly T[], 
 	});
 }
 
+export function syncModelsMessage(before: readonly { model: string }[], after: readonly { model: string }[]): string {
+	const previous = new Set(before.map((row) => row.model));
+	const added = new Set<string>();
+	for (const row of after) {
+		if (!previous.has(row.model)) added.add(row.model);
+	}
+	if (added.size === 0) return `Models up to date · ${after.length} total`;
+	return `${added.size} new model${added.size === 1 ? "" : "s"} added · ${after.length} total`;
+}
+
 export function accountMatches(a: AccountView, query: string): boolean {
 	const q = query.trim().toLowerCase();
 	if (q === "") return true;

@@ -7,7 +7,7 @@ import { NARROW_QUERY } from "../components/hooks.ts";
 import { AddProviderSheet } from "./add-provider.tsx";
 import { AccountList } from "./providers-accounts.tsx";
 import { KeyLimitSetting } from "./providers-limit.tsx";
-import { filterModels, hashParam, providerHealth, sortAccounts, strategyLabel, targetFromProvider, withHashParam } from "./providers-model.ts";
+import { filterModels, hashParam, providerHealth, sortAccounts, strategyLabel, syncModelsMessage, targetFromProvider, withHashParam } from "./providers-model.ts";
 import type { ConnectTarget } from "./providers-model.ts";
 
 // Providers: a grid of provider cards; the selected one opens below as a
@@ -210,6 +210,10 @@ function ProviderModels(props: { provider: ProviderView; onChanged: () => void }
 			setBusy(false);
 		}
 	};
+	const syncModels = async () => {
+		const response = await syncProviderModels(p.id);
+		toast(syncModelsMessage(p.availableModels, response.provider.availableModels));
+	};
 	const toggleModel = async (model: string, on: boolean) => {
 		setModelEnabled((current) => ({ ...current, [model]: on }));
 		if (!(await run(() => updateProviderModel(p.id, model, on)))) {
@@ -247,7 +251,7 @@ function ProviderModels(props: { provider: ProviderView; onChanged: () => void }
 				<div class="pv-section-body">
 					<div class="pv-models-h">
 						<span class="pv-section-sub">One catalog shared by every {name} key.</span>
-						<Button size="sm" disabled={busy} onClick={() => void run(() => syncProviderModels(p.id), "Models synced for all keys")}>
+						<Button size="sm" disabled={busy} onClick={() => void run(syncModels)}>
 							<Icon name="refresh" size={12} /> Sync models
 						</Button>
 					</div>
