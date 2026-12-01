@@ -347,7 +347,11 @@ export async function runAttempts(options: {
 			return { kind: "cancelled" };
 		}
 
-		const benched = applyOutcome(outcome, account);
+		const terminalHttpError =
+			outcome.kind === "http" &&
+			(REQUEST_SCOPED.has(outcome.status) ||
+				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
+		const benched = terminalHttpError ? null : applyOutcome(outcome, account);
 		artifactAttempts.push({
 			upstreamRequest: upstreamBody,
 			upstreamResponse: outcomeArtifact(outcome),
@@ -384,9 +388,9 @@ export async function runAttempts(options: {
 		}
 
 		const clientErr = outcomeError(outcome);
-		// Request-scoped statuses (400/413/422) are returned to the client
+		// Request-scoped statuses and disabled-account errors are returned
 		// immediately: retrying another account cannot fix the request.
-		if (outcome.kind === "http" && REQUEST_SCOPED.has(outcome.status)) {
+		if (terminalHttpError) {
 			return failNow(
 				clientErr.failure,
 				clientErr.status,
