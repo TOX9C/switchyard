@@ -129,6 +129,24 @@ test("soonest-reset breaks reset ties by least recently used, unknown last", () 
 	assert.equal(r3.kind === "picked" && r3.account.id, "c");
 });
 
+test("soonest-reset reads each eligible reset once per pick", () => {
+	const calls = new Map<AccountId, number>();
+	const selector = new SoonestResetSelector((id: AccountId) => {
+		calls.set(id, (calls.get(id) ?? 0) + 1);
+		return NOW + 10_000;
+	});
+	const candidates = [
+		candidate("c"),
+		candidate("a"),
+		candidate("b"),
+		benched("blocked", NOW + 60_000),
+		candidate("other-tier", 1),
+	];
+	const result = selector.pick(PROVIDER, MODEL, candidates, NOW);
+	assert.equal(result.kind === "picked" && result.account.id, "a");
+	assert.deepEqual([...calls.entries()].sort(), [["a", 1], ["b", 1], ["c", 1]]);
+});
+
 test("pick over 168 accounts stays under 0.2 ms p95", () => {
 	const selector = new RoundRobinSelector();
 	const candidates = Array.from({ length: 168 }, (_, i) => candidate(`acct-${String(i).padStart(3, "0")}`));

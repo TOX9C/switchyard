@@ -44,15 +44,17 @@ export class ExpiryFirstSelector implements Selector {
 
 	pick(provider: ProviderId, model: ModelId, candidates: readonly Candidate[], now: number): PickResult {
 		return pickAvailable(provider, model, candidates, now, (tier, _key, pickModel) => {
-			const ordered = [...tier].sort((a, b) => {
-				const expiryA = this.expiry(a.account);
-				const expiryB = this.expiry(b.account);
-				if (expiryA === null && expiryB !== null) return 1;
-				if (expiryA !== null && expiryB === null) return -1;
-				if (expiryA !== null && expiryB !== null && expiryA !== expiryB) return expiryA - expiryB;
-				return leastRecentlyUsed(a, b, pickModel, this.usage);
-			});
-			return ordered[0]?.account;
+			const ordered = tier
+				.map((candidate) => ({ candidate, expiry: this.expiry(candidate.account) }))
+				.sort((a, b) => {
+					const expiryA = a.expiry;
+					const expiryB = b.expiry;
+					if (expiryA === null && expiryB !== null) return 1;
+					if (expiryA !== null && expiryB === null) return -1;
+					if (expiryA !== null && expiryB !== null && expiryA !== expiryB) return expiryA - expiryB;
+					return leastRecentlyUsed(a.candidate, b.candidate, pickModel, this.usage);
+				});
+			return ordered[0]?.candidate.account;
 		});
 	}
 }

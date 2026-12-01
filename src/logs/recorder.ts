@@ -52,8 +52,9 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 	const now = options.now ?? (() => Date.now());
 	const listeners = new Set<(event: CallRecorderEvent) => void>();
 	const pendingWrites = new Set<Promise<void>>();
-	let lastRetentionAt = 0;
+	let lastRetentionAt = Number.NEGATIVE_INFINITY;
 	let retentionInFlight = false;
+	let retentionTimer: NodeJS.Timeout | null = null;
 
 	function emit(event: CallRecorderEvent): void {
 		for (const listener of [...listeners]) {
@@ -106,19 +107,23 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 	}
 
 	function scheduleRetention(): void {
+		if (retentionTimer !== null) return;
 		const elapsed = now() - lastRetentionAt;
 		if (elapsed >= RETENTION_THROTTLE_MS) {
-			lastRetentionAt = now();
 			void runRetentionPass();
 			return;
 		}
-		setTimeout(() => void runRetentionPass(), RETENTION_THROTTLE_MS - elapsed).unref();
+		retentionTimer = setTimeout(() => {
+			retentionTimer = null;
+			void runRetentionPass();
+		}, RETENTION_THROTTLE_MS - elapsed).unref();
 	}
 
 	function runRetentionPass(): void {
 		if (retentionInFlight) return;
 		retentionInFlight = true;
 		try {
+			lastRetentionAt = now();
 			const result = runRetention(db, dataDir, options.retention ?? {}, now());
 			if (result.deletedIds.length > 0) {
 				emit({ type: "delete", ids: result.deletedIds });

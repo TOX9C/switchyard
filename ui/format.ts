@@ -3,6 +3,16 @@
 
 export const UNKNOWN = "—";
 
+const INVALID_DATE = "Invalid Date";
+const COUNT_FORMAT = new Intl.NumberFormat("en-US");
+const DATE_FORMAT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const TIME_FORMAT = new Intl.DateTimeFormat("en-US", {
+	hour: "numeric",
+	minute: "numeric",
+	second: "numeric",
+	hour12: false,
+});
+
 export function formatTokens(n: number | null | undefined): string {
 	if (n === null || n === undefined || !Number.isFinite(n)) return UNKNOWN;
 	if (n < 1000) return String(Math.round(n));
@@ -13,7 +23,7 @@ export function formatTokens(n: number | null | undefined): string {
 
 export function formatCount(n: number | null | undefined): string {
 	if (n === null || n === undefined || !Number.isFinite(n)) return UNKNOWN;
-	return n.toLocaleString("en-US");
+	return COUNT_FORMAT.format(n);
 }
 
 export function formatDuration(ms: number | null | undefined): string {
@@ -49,13 +59,15 @@ export function formatPercent(fraction: number | null | undefined): string {
 export function formatWhen(ts: number | null | undefined): string {
 	if (ts === null || ts === undefined || !Number.isFinite(ts)) return UNKNOWN;
 	const d = new Date(ts);
-	return d.toLocaleTimeString("en-US", { hour12: false });
+	if (Number.isNaN(d.getTime())) return INVALID_DATE;
+	return TIME_FORMAT.format(d);
 }
 
 export function formatDateTime(ts: number | null | undefined): string {
 	if (ts === null || ts === undefined || !Number.isFinite(ts)) return UNKNOWN;
 	const d = new Date(ts);
-	return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${d.toLocaleTimeString("en-US", { hour12: false })}`;
+	if (Number.isNaN(d.getTime())) return `${INVALID_DATE}, ${INVALID_DATE}`;
+	return `${DATE_FORMAT.format(d)}, ${TIME_FORMAT.format(d)}`;
 }
 
 const MINUTE = 60_000;
@@ -83,5 +95,7 @@ export function formatTimeLeft(until: number | null | undefined, now: number): s
 }
 
 export function formatClock(ts: number): string {
-	return new Date(ts).toLocaleTimeString("en-US", { hour12: false });
+	const d = new Date(ts);
+	if (Number.isNaN(d.getTime())) return INVALID_DATE;
+	return TIME_FORMAT.format(d);
 }

@@ -50,7 +50,7 @@ function call(overrides: Partial<UpstreamCall> = {}): UpstreamCall {
 	};
 }
 
-function concat(parts: number[][]): Uint8Array {
+function concat(parts: Uint8Array[]): Uint8Array {
 	const total = parts.reduce((n, p) => n + p.length, 0);
 	const out = new Uint8Array(total);
 	let o = 0;
@@ -66,11 +66,11 @@ function connectStream(frames: Uint8Array[], trailer: unknown = {}): Uint8Array 
 	const parts = frames.map((f) => wrapConnectEnvelope(f));
 	const trailerBytes = new TextEncoder().encode(JSON.stringify(trailer));
 	parts.push(wrapConnectEnvelope(trailerBytes, CONNECT_FLAG_END_STREAM));
-	return concat(parts.map((f) => Array.from(f)));
+	return concat(parts);
 }
 
 function framePayload(fields: { text?: string; thinking?: string; stop?: number; usage?: Uint8Array }): Uint8Array {
-	const parts: number[][] = [];
+	const parts: Uint8Array[] = [];
 	if (fields.text !== undefined) parts.push(bytesField(3, fields.text));
 	if (fields.thinking !== undefined) parts.push(bytesField(9, fields.thinking));
 	if (fields.stop !== undefined) parts.push(varintField(5, fields.stop));
@@ -256,6 +256,28 @@ test("listModels parses GetCliModelConfigs uids and falls back when empty", asyn
 	const fallback = await createDevinExecutor({ fetch: empty.fetchImpl }).listModels(ctx());
 	assert.ok(fallback.length > 50);
 	assert.ok(fallback.map(String).includes("swe-2"));
+});
+
+test("protobuf byte fields preserve UTF-8, nesting, and length boundaries", () => {
+	const cases = [
+		{ field: bytesField(1, "hello"), expected: [0x0a, 0x05, 0x68, 0x65, 0x6c, 0x6c, 0x6f] },
+		{ field: bytesField(1, "hé🌍"), expected: [0x0a, 0x07, 0x68, 0xc3, 0xa9, 0xf0, 0x9f, 0x8c, 0x8d] },
+		{ field: bytesField(3, bytesField(3, "🌍")), expected: [0x1a, 0x06, 0x1a, 0x04, 0xf0, 0x9f, 0x8c, 0x8d] },
+	];
+	for (const { field, expected } of cases) assert.deepEqual(field, Uint8Array.from(expected));
+
+	for (const [length, prefix] of [
+		[127, [0x0a, 0x7f]],
+		[128, [0x0a, 0x80, 0x01]],
+		[16383, [0x0a, 0xff, 0x7f]],
+		[16384, [0x0a, 0x80, 0x80, 0x01]],
+	] as const) {
+		const value = "a".repeat(length);
+		const field = bytesField(1, value);
+		assert.deepEqual(field.subarray(0, prefix.length), Uint8Array.from(prefix));
+		assert.equal(field.length, prefix.length + length);
+		assert.equal(new TextDecoder().decode(field.subarray(prefix.length)), value);
+	}
 });
 
 test("resolveDevinChatModelUID maps efforts to upstream UIDs", () => {

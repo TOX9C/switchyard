@@ -172,3 +172,40 @@ test("oversized artifact sections get the omission marker", () => {
 	assert.equal(stored.attempts[0]?.upstreamRequest, marker);
 	assert.equal(stored.attempts[0]?.upstreamResponse, "small");
 });
+
+test("retention bursts share one timer and one follow-up pass", (t) => {
+	const { db, dataDir } = tempDirs(t);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	let now = 1_700_000_100_000;
+	const recorder = createCallRecorder({ db, dataDir, now: () => now, retention: { days: 0 } });
+	const deleteEvents: string[][] = [];
+	let replacement = 0;
+	recorder.subscribe((event) => {
+		if (event.type !== "delete") return;
+		deleteEvents.push(event.ids);
+		recorder.begin(makeCall({
+			id: `retention-replacement-${replacement++}`,
+			state: "done",
+			startedAt: now - 1,
+			endedAt: now,
+		}));
+	});
+	const finish = (id: string) => {
+		recorder.begin(makeCall({ id, startedAt: now - 1 }));
+		recorder.finish(id, { state: "done", endedAt: now }, null);
+	};
+
+	finish("retention-initial");
+	assert.equal(deleteEvents.length, 1);
+
+	for (let i = 0; i < 100; i++) finish(`retention-burst-${i}`);
+	assert.equal(deleteEvents.length, 1);
+
+	now += 60_000;
+	t.mock.timers.tick(60_000);
+	assert.equal(deleteEvents.length, 2);
+
+	finish("retention-after-follow-up");
+	assert.equal(deleteEvents.length, 2);
+	db.close();
+});

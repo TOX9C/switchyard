@@ -1,8 +1,9 @@
 import { useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import type { CallDetail } from "../api/types.ts";
-import { buildConversation, payloadSections, type Turn } from "../conversation.ts";
-import { Button, Collapsible, CopyButton, EmptyState } from "../components.tsx";
+import { buildConversation, payloadSections, type PayloadSection, type Turn } from "../conversation.ts";
+import { Button, Collapsible, copyText, EmptyState, Icon } from "../components.tsx";
+import { formatCount } from "../format.ts";
 import { isLongTurn } from "./logs-model.ts";
 
 const ROLE_LABEL: Record<Turn["role"], string> = {
@@ -33,7 +34,7 @@ function Bubble(props: { turn: Turn }): JSX.Element {
 				{t.text !== "" && <div class={`bubble-text${expanded ? "" : " clamped"}`}>{t.text}</div>}
 				{long && (
 					<Button variant="plain" size="sm" onClick={() => setExpanded((v) => !v)}>
-						{expanded ? "Show less" : `Show all · ${t.text.length.toLocaleString("en-US")} characters`}
+						{expanded ? "Show less" : `Show all · ${formatCount(t.text.length)} characters`}
 					</Button>
 				)}
 				{t.toolCalls?.map((c, i) => <pre class="bubble-tool" key={i}>{c.name}({c.args})</pre>)}
@@ -60,6 +61,22 @@ export function LogConversation(props: { clientRequest: unknown; clientResponse:
 	);
 }
 
+function CopyJsonButton(props: { text: () => string }): JSX.Element {
+	return (
+		<Button variant="secondary" size="sm" onClick={() => void copyText(props.text())}>
+			<Icon name="copy" size={12} /> Copy JSON
+		</Button>
+	);
+}
+
+function PayloadBody(props: { section: PayloadSection }): JSX.Element {
+	const s = props.section;
+	if (s.omitted) {
+		return <div class="payload-omitted">Section omitted. The call log artifact size limit was exceeded.</div>;
+	}
+	return <pre class="payload-json">{s.json?.()}</pre>;
+}
+
 export function PayloadSections(props: { artifact: NonNullable<CallDetail["artifact"]> }): JSX.Element {
 	const sections = useMemo(() => payloadSections(props.artifact), [props.artifact]);
 	return (
@@ -70,13 +87,9 @@ export function PayloadSections(props: { artifact: NonNullable<CallDetail["artif
 					title={s.title}
 					sub={s.omitted ? "Omitted at the artifact size limit" : undefined}
 					defaultOpen={false}
-					right={s.json !== null ? <CopyButton text={s.json} label="Copy JSON" /> : undefined}
+					right={s.json !== null ? <CopyJsonButton text={s.json} /> : undefined}
 				>
-					{s.omitted ? (
-						<div class="payload-omitted">Section omitted. The call log artifact size limit was exceeded.</div>
-					) : (
-						<pre class="payload-json">{s.json}</pre>
-					)}
+					<PayloadBody section={s} />
 				</Collapsible>
 			))}
 		</div>
