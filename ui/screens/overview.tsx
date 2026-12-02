@@ -4,11 +4,11 @@ import { callToListItem, listCalls, subscribeLogs } from "../api/logs.ts";
 import { getOverview } from "../api/overview.ts";
 import { getQuota } from "../api/quota.ts";
 import { getUsage } from "../api/usage.ts";
-import { clearAccountBench, clearModelBench } from "../api/providers.ts";
+import { clearAccountBench, clearAllAccountBenches, clearModelBench } from "../api/providers.ts";
 import type { Call, CallListItem, OverviewResponse, QuotaSnapshot, UsageReport } from "../api/types.ts";
 import { Button, Chip, Icon, Page, toast } from "../components.tsx";
 import { formatCount, formatTokens, UNKNOWN } from "../format.ts";
-import { accountHealth, attentionItems, poolHealth } from "./overview-model.ts";
+import { accountHealth, attentionItems, dismissAttentionNotices, poolHealth, pruneDismissedNotices } from "./overview-model.ts";
 import type { AttentionItem } from "./overview-model.ts";
 import { AttentionBanner, InlineError, QuotaHealth, RecentCalls, StatTile } from "./overview-parts.tsx";
 
@@ -43,6 +43,7 @@ export function OverviewScreen(): JSX.Element {
 	const [errors, setErrors] = useState<Errors>(NO_ERRORS);
 	const [now, setNow] = useState(() => Date.now());
 	const [clearing, setClearing] = useState<string | null>(null);
+	const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
 
 	const fail = (key: keyof Errors, fallback: string) => (e: unknown) =>
 		setErrors((prev) => ({ ...prev, [key]: message(e, fallback) }));
@@ -120,7 +121,16 @@ export function OverviewScreen(): JSX.Element {
 		return [...running, ...calls].sort((a, b) => b.startedAt - a.startedAt).slice(0, RECENT_CALLS);
 	}, [calls, live, now]);
 
-	const attention = useMemo(() => (overview === null ? [] : attentionItems(overview, now)), [overview, now]);
+	const allAttention = useMemo(() => (overview === null ? [] : attentionItems(overview, now)), [overview, now]);
+	const attention = useMemo(() => allAttention.filter((item) => !dismissed.has(item.key)), [allAttention, dismissed]);
+
+	useEffect(() => {
+		setDismissed((prev) => {
+			const next = pruneDismissedNotices(allAttention, prev);
+			return next.size === prev.size ? prev : next;
+		});
+	}, [allAttention]);
+
 	const pools = useMemo(() => (quota === null ? null : poolHealth(quota.pools)), [quota]);
 	const accounts = useMemo(() => (quota === null ? null : accountHealth(quota.accounts, now)), [quota, now]);
 
@@ -134,6 +144,20 @@ export function OverviewScreen(): JSX.Element {
 			load();
 		} catch (e) {
 			toast(message(e, "Couldn't clear the bench"), "bad");
+		} finally {
+			setClearing(null);
+		}
+	};
+
+	const clearAll = async () => {
+		setClearing("all");
+		try {
+			await clearAllAccountBenches();
+			setDismissed((prev) => dismissAttentionNotices(attention, prev));
+			toast("Benches cleared; notices dismissed");
+			load();
+		} catch (e) {
+			toast(message(e, "Couldn't clear all attention items"), "bad");
 		} finally {
 			setClearing(null);
 		}
@@ -162,7 +186,9 @@ export function OverviewScreen(): JSX.Element {
 			}
 		>
 			{errors.overview !== null && <InlineError message={errors.overview} onRetry={load} />}
-			{attention.length > 0 && <AttentionBanner items={attention} busy={clearing} onClear={(i) => void clearBench(i)} />}
+			{attention.length > 0 && (
+				<AttentionBanner items={attention} busy={clearing} onClear={(i) => void clearBench(i)} onClearAll={() => void clearAll()} />
+			)}
 
 			<div class="ov-stats">
 				<StatTile

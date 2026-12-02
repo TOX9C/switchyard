@@ -15,7 +15,7 @@ import {
 	StatusDot,
 } from "../components.tsx";
 import { formatDuration, formatRelative, UNKNOWN } from "../format.ts";
-import { splitFigure } from "./overview-model.ts";
+import { splitFigure, visibleAttentionItems } from "./overview-model.ts";
 import type { AccountHealth, AttentionItem, PoolHealth } from "./overview-model.ts";
 
 // Presentational pieces of the Overview screen. Data loading lives in
@@ -88,16 +88,24 @@ export function AttentionBanner(props: {
 	items: readonly AttentionItem[];
 	busy: string | null;
 	onClear: (item: AttentionItem) => void;
+	onClearAll: () => void;
 }): JSX.Element {
+	const [expanded, setExpanded] = useState(false);
 	const bad = props.items.some((i) => i.tone === "bad");
+	const visible = visibleAttentionItems(props.items, expanded);
 	return (
 		<section class={`ov-attn${bad ? " ov-attn-bad" : ""}`} aria-label="Needs attention">
 			<header class="ov-attn-h">
 				<Icon name="alert" size={16} />
 				<h2>{props.items.length === 1 ? "1 item needs attention" : `${props.items.length} items need attention`}</h2>
+				<div class="ov-attn-actions">
+					<Button size="sm" variant="plain" disabled={props.busy !== null} onClick={props.onClearAll}>
+						{props.busy === "all" ? "Clearing…" : "Clear all"}
+					</Button>
+				</div>
 			</header>
-			<ul class="ov-attn-list">
-				{props.items.map((item) => {
+			<ul class="ov-attn-list" id="attention-items">
+				{visible.map((item) => {
 					const body = (
 						<>
 							<StatusDot tone={item.tone} />
@@ -128,6 +136,18 @@ export function AttentionBanner(props: {
 					);
 				})}
 			</ul>
+			{props.items.length > 2 && (
+				<button
+					type="button"
+					class="ov-attn-toggle"
+					aria-expanded={expanded}
+					aria-controls="attention-items"
+					onClick={() => setExpanded((value) => !value)}
+				>
+					<Icon name={expanded ? "chevronUp" : "chevronDown"} size={12} />
+					{expanded ? "Show less" : `Show ${props.items.length - 2} more`}
+				</button>
+			)}
 		</section>
 	);
 }

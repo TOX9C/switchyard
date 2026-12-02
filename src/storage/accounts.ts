@@ -93,6 +93,13 @@ export function deleteAccount(db: DatabaseSync, id: string): boolean {
 	return Number(result.changes) > 0;
 }
 
+export function clearAllAccountStates(db: DatabaseSync): void {
+	withTransaction(db, () => {
+		db.prepare("DELETE FROM account_model_state").run();
+		db.prepare("DELETE FROM account_state").run();
+	});
+}
+
 export function saveAccountState(db: DatabaseSync, id: string, state: AccountState, now: number = Date.now()): void {
 	const accountKey = accountId(id);
 	withTransaction(db, () => {

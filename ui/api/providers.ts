@@ -80,6 +80,10 @@ export function deleteAccount(id: string): Promise<DeletedResponse> {
 	return del<DeletedResponse>(`/api/accounts/${encodeURIComponent(id)}`);
 }
 
+export function clearAllAccountBenches(): Promise<ClearedResponse> {
+	return post<ClearedResponse>("/api/accounts/clear", {});
+}
+
 export function clearAccountBench(id: string): Promise<ClearedResponse> {
 	return post<ClearedResponse>(`/api/accounts/${encodeURIComponent(id)}/clear`, {});
 }
