@@ -43,7 +43,7 @@ The user delegated implementation choices and requested autonomous delivery.
 - Extend `PipelineInput`, `Prepared`, and `UpstreamCall` with an optional media operation. Add `Pipeline.handleMedia` for bounded binary/JSON upstream bodies; keep existing chat behavior unchanged.
 - Extend the API-key executor with optional per-operation routes/body encoding. NVIDIA supplies image and TTS adapters plus a gRPC ASR adapter.
 - Register `/mcp` beside `/v1`. Implement initialize, initialized notification, ping, tools/list, and tools/call. Tool defaults:
-  - `generate_image`: `nvidia/black-forest-labs/flux-3-image-klein`
+  - `generate_image`: `nvidia/black-forest-labs/flux.3-image-klein`
   - `speech_to_text`: `nvidia/nvidia/parakeet-ctc-0.6b-asr`
   - `text_to_speech`: `nvidia/nvidia/magpie-tts-multilingual`
   - `image_to_text`: `nvidia/google/gemma-3-12b-it` (must be enabled in Providers)

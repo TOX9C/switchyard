@@ -7,8 +7,17 @@ import { readBody, testCall, testContext } from "./helpers.ts";
 function wav(sampleRate: number): Buffer {
 	const bytes = Buffer.alloc(44);
 	bytes.write("RIFF", 0);
-	bytes.write("WAVE", 8);
+	bytes.writeUInt32LE(36, 4);
+	bytes.write("WAVEfmt ", 8);
+	bytes.writeUInt32LE(16, 16);
+	bytes.writeUInt16LE(1, 20);
+	bytes.writeUInt16LE(1, 22);
 	bytes.writeUInt32LE(sampleRate, 24);
+	bytes.writeUInt32LE(sampleRate * 2, 28);
+	bytes.writeUInt16LE(2, 32);
+	bytes.writeUInt16LE(16, 34);
+	bytes.write("data", 36);
+	bytes.writeUInt32LE(0, 40);
 	return bytes;
 }
 
@@ -41,6 +50,35 @@ test("Riva ASR sends auth/function metadata, infers WAV rate, and extracts the t
 	assert.ok(sent[0]!.audio.equals(wav(22050)));
 	assert.deepEqual(metadata[0]!.get("authorization"), ["Bearer sk-test-key"]);
 	assert.deepEqual(metadata[0]!.get("function-id"), ["d8dd4e9b-fbf5-4fb0-9dba-8cf436c8d965"]);
+});
+
+test("Riva ASR finds the fmt chunk after non-audio RIFF chunks", async () => {
+	const bytes = Buffer.alloc(56);
+	bytes.write("RIFF", 0);
+	bytes.writeUInt32LE(bytes.length - 8, 4);
+	bytes.write("WAVEJUNK", 8);
+	bytes.writeUInt32LE(4, 16);
+	bytes.writeUInt32LE(99999, 20);
+	bytes.write("fmt ", 24);
+	bytes.writeUInt32LE(16, 28);
+	bytes.writeUInt16LE(1, 32);
+	bytes.writeUInt16LE(1, 34);
+	bytes.writeUInt32LE(22050, 36);
+	bytes.writeUInt32LE(44100, 40);
+	bytes.writeUInt16LE(2, 44);
+	bytes.writeUInt16LE(16, 46);
+	bytes.write("data", 48);
+	bytes.writeUInt32LE(0, 52);
+	const sent: RivaRequest[] = [];
+	const client: RivaClient = {
+		recognize(request, _metadata, callback) {
+			sent.push(request);
+			queueMicrotask(() => callback(null, { results: [] }));
+			return { cancel() {} };
+		},
+	};
+	await recognizeSpeech(callWith(bytes), testContext(), client);
+	assert.equal(sent[0]!.config.sampleRateHertz, 22050);
 });
 
 test("Riva ASR maps service errors to upstream HTTP responses", async () => {

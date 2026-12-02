@@ -70,7 +70,7 @@ Register it with an MCP-capable agent using a server entry such as:
 
 | Tool | Default model | Input |
 | --- | --- | --- |
-| `generate_image` | `nvidia/black-forest-labs/flux-3-image-klein` | Prompt plus optional dimensions, steps, guidance and seed |
+| `generate_image` | `nvidia/black-forest-labs/flux.3-image-klein` | Prompt plus optional dimensions, steps, guidance and seed |
 | `speech_to_text` | `nvidia/nvidia/parakeet-ctc-0.6b-asr` | Base64 WAV/PCM/FLAC/OGG/Mulaw/Alaw audio |
 | `text_to_speech` | `nvidia/nvidia/magpie-tts-multilingual` | Text plus optional voice, language and sample rate |
 | `image_to_text` | `nvidia/google/gemma-3-12b-it` | One base64 image, MIME type and prompt |

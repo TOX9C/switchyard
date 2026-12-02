@@ -8,7 +8,7 @@ type ToolResult = { content: JsonRecord[]; isError?: boolean };
 
 const MAX_INPUT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MODELS = {
-	generate_image: "nvidia/black-forest-labs/flux-3-image-klein",
+	generate_image: "nvidia/black-forest-labs/flux.3-image-klein",
 	speech_to_text: "nvidia/nvidia/parakeet-ctc-0.6b-asr",
 	text_to_speech: "nvidia/nvidia/magpie-tts-multilingual",
 	image_to_text: "nvidia/google/gemma-3-12b-it",
@@ -148,6 +148,13 @@ async function runTool(
 	args: JsonRecord,
 	signal: AbortSignal,
 ): Promise<ToolResult> {
+	const definition = TOOLS.find((tool) => tool.name === name);
+	if (definition === undefined || !isRecord(definition.inputSchema) || !isRecord(definition.inputSchema.properties)) {
+		throw new Error(`unknown tool ${name}`);
+	}
+	for (const key of Object.keys(args)) {
+		if (!Object.hasOwn(definition.inputSchema.properties, key)) throw new Error(`unknown argument "${key}" for ${name}`);
+	}
 	if (name === "generate_image") {
 		const body: JsonRecord = { prompt: requiredText(args, "prompt") };
 		copyNumbers(args, body, {

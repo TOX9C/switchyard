@@ -101,8 +101,17 @@ function audioEncoding(format: unknown): number {
 
 function sampleRate(body: Record<string, unknown>, audio: Buffer): number {
 	if (typeof body.sample_rate === "number") return body.sample_rate;
-	if (audio.length >= 28 && audio.toString("ascii", 0, 4) === "RIFF" && audio.toString("ascii", 8, 12) === "WAVE") {
-		return audio.readUInt32LE(24);
+	if (audio.length >= 12 && audio.toString("ascii", 0, 4) === "RIFF" && audio.toString("ascii", 8, 12) === "WAVE") {
+		let offset = 12;
+		while (offset + 8 <= audio.length) {
+			const size = audio.readUInt32LE(offset + 4);
+			const dataStart = offset + 8;
+			if (size > audio.length - dataStart) break;
+			if (audio.toString("ascii", offset, offset + 4) === "fmt " && size >= 16) {
+				return audio.readUInt32LE(dataStart + 4);
+			}
+			offset = dataStart + size + (size % 2);
+		}
 	}
 	return 16000;
 }

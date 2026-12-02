@@ -55,7 +55,7 @@
 - Consumes: `UpstreamCall.operation` and `ExecuteContext` from Task 1.
 - Produces: NVIDIA execution for all three media operations and `recognizeSpeech(call, ctx): Promise<UpstreamResponse>`.
 
-- [ ] **Step 1: Write failing adapter tests.** Cover `/genai/black-forest-labs/flux-3-image-klein` with bearer auth and no JSON `model` field; Magpie's exact NVCF URL and multipart fields; ASR function-id/auth metadata, WAV sample-rate inference, transcript extraction, cancellation, and gRPC-to-HTTP error mapping.
+- [ ] **Step 1: Write failing adapter tests.** Cover `/genai/black-forest-labs/flux.3-image-klein` with bearer auth and no JSON `model` field; Magpie's exact NVCF URL and multipart fields; ASR function-id/auth metadata, WAV sample-rate inference, transcript extraction, cancellation, and gRPC-to-HTTP error mapping.
 - [ ] **Step 2: Verify RED.** Run `node --test test/providers/apiKey.test.ts test/providers/nvidia.test.ts test/providers/nvidia-asr.test.ts`; expect media routing/adapter failures.
 - [ ] **Step 3: Implement HTTP operation hooks.** Add optional route/body encoding hooks to the API-key executor and NVIDIA image/TTS adapters. Preserve all existing chat paths and headers.
 - [ ] **Step 4: Implement unary Riva ASR.** Install the two gRPC packages, vendor the minimal wire-compatible `nvidia.riva.asr.RivaSpeechRecognition/Recognize` contract with source attribution, use TLS plus authorization/function-id metadata, and map service errors into upstream responses.

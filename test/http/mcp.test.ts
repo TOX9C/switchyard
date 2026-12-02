@@ -89,7 +89,7 @@ test("generate_image returns MCP image content and uses the flux default", async
 	assert.deepEqual(response.result?.content, [{ type: "image", data: Buffer.from(png).toString("base64"), mimeType: "image/png" }]);
 	assert.equal(executor.calls[0]!.call.operation, "image-generation");
 	assert.deepEqual(executor.calls[0]!.call.body, {
-		model: "black-forest-labs/flux-3-image-klein", prompt: "a fox",
+		model: "black-forest-labs/flux.3-image-klein", prompt: "a fox",
 	});
 });
 
@@ -163,6 +163,7 @@ test("MCP rejects invalid models, prompts, and base64 before upstream execution"
 	for (const [name, args] of [
 		["generate_image", { model: "nvidia/moonshotai/kimi-k3.1-pro", prompt: "x" }],
 		["generate_image", { prompt: " " }],
+		["generate_image", { prompt: "x", count: 2 }],
 		["speech_to_text", { audio: "***" }],
 		["image_to_text", { image: "***", mime_type: "image/png", prompt: "x" }],
 	] as const) {

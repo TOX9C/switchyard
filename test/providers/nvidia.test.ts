@@ -8,12 +8,12 @@ test("NVIDIA image generation uses the hosted genai route and omits model from i
 	const { fetchFn, calls } = stubFetch(() => streamResponse("{}"));
 	const executor = createNvidiaExecutor({ fetchFn });
 	await executor.execute(testCall({
-		model: modelId("black-forest-labs/flux-3-image-klein"),
-		body: { model: "black-forest-labs/flux-3-image-klein", prompt: "a fox", width: 1024, height: 768 },
+		model: modelId("black-forest-labs/flux.3-image-klein"),
+		body: { model: "black-forest-labs/flux.3-image-klein", prompt: "a fox", width: 1024, height: 768 },
 		operation: "image-generation",
 	}), testContext());
 	assert.equal(calls.length, 1);
-	assert.equal(calls[0]!.url, "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux-3-image-klein");
+	assert.equal(calls[0]!.url, "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.3-image-klein");
 	assert.equal(calls[0]!.init.headers.authorization, "Bearer sk-test-key");
 	assert.equal(calls[0]!.init.headers["content-type"], "application/json");
 	assert.deepEqual(JSON.parse(calls[0]!.init.body ?? "{}"), {

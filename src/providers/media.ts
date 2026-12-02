@@ -6,7 +6,7 @@ export type MediaOperation = MediaCapability;
 // Hosted NVIDIA media is absent from integrate.api.nvidia.com/v1/models.
 // Keep this explicit: a model is callable only when its wire adapter is known.
 const NVIDIA_MEDIA_MODELS: Readonly<Record<string, readonly MediaCapability[]>> = {
-	"black-forest-labs/flux-3-image-klein": ["image-generation"],
+	"black-forest-labs/flux.3-image-klein": ["image-generation"],
 	"google/gemma-3-12b-it": ["image-to-text"],
 	"nvidia/magpie-tts-multilingual": ["text-to-speech"],
 	"nvidia/parakeet-ctc-0.6b-asr": ["speech-to-text"],
