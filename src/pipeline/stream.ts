@@ -34,6 +34,20 @@ export type StreamPumpResult = {
 	readError: unknown;
 };
 
+function upstreamSseError(data: string): Error | null {
+	if (!data.includes('"error"')) return null;
+	try {
+		const root: unknown = JSON.parse(data);
+		if (typeof root !== "object" || root === null || Array.isArray(root)) return null;
+		const error = (root as Record<string, unknown>)["error"];
+		if (typeof error !== "object" || error === null || Array.isArray(error)) return null;
+		const message = (error as Record<string, unknown>)["message"];
+		return typeof message === "string" && message !== "" ? new Error(message) : null;
+	} catch {
+		return null;
+	}
+}
+
 export async function pumpStream(options: {
 	upstream: ReadableStream<Uint8Array>;
 	translator: StreamTranslator;
@@ -134,6 +148,12 @@ export async function pumpStream(options: {
 				const raw = formatSse(value);
 				rawParts.push(raw);
 				rawLength += raw.length;
+			}
+			const upstreamError = upstreamSseError(value.data);
+			if (upstreamError !== null) {
+				readError = upstreamError;
+				stall.abort();
+				break;
 			}
 			for (const out of options.translator.push(value)) {
 				writeClient(out);
