@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,6 +13,9 @@ const LIMIT = 300_000;
 
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(assetsDir, { recursive: true });
+for (const file of ["favicon.svg", "favicon-32.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "site.webmanifest"]) {
+	copyFileSync(join(uiDir, file), join(outDir, file));
+}
 
 const result = await build({
 	entryPoints: [join(uiDir, "main.tsx")],
