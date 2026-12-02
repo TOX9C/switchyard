@@ -20,6 +20,7 @@ async function makeApp(t: TestContext): Promise<{ app: FastifyInstance }> {
 	writeFileSync(join(uiDir, "index.html"), "<!doctype html><title>ui</title>");
 	writeFileSync(join(uiDir, "assets", "app.abc123.js"), "console.log(1)");
 	writeFileSync(join(uiDir, "assets", "site.css"), "body{}");
+	writeFileSync(join(uiDir, "site.webmanifest"), '{"name":"Switchyard"}');
 	const db = openDb(join(dir, "switchyard.sqlite"));
 	t.after(() => db.close());
 	const dataDir = join(dir, "data");
@@ -46,6 +47,11 @@ test("static plugin serves index, assets and SPA fallback", async (t) => {
 	const js = await app.inject({ method: "GET", url: "/assets/app.abc123.js" });
 	assert.equal(js.statusCode, 200);
 	assert.match(js.headers["content-type"] as string, /javascript/);
+
+	const manifest = await app.inject({ method: "GET", url: "/site.webmanifest" });
+	assert.equal(manifest.statusCode, 200);
+	assert.match(manifest.headers["content-type"] as string, /manifest\+json/);
+	assert.equal(manifest.headers["cache-control"], "no-cache");
 
 	const spa = await app.inject({ method: "GET", url: "/some/deep/route" });
 	assert.equal(spa.statusCode, 200);

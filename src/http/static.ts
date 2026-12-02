@@ -72,7 +72,8 @@ export function staticPlugin(uiDir: string): FastifyPluginAsync {
 					try {
 						const info = await stat(file);
 						if (info.isFile()) {
-							return sendFile(reply, file, "public, max-age=31536000, immutable");
+							const cacheControl = decoded.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
+							return sendFile(reply, file, cacheControl);
 						}
 					} catch {
 						// Fall through to the SPA shell.
