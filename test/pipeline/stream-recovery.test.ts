@@ -253,6 +253,74 @@ test("reasoning-only replays are capped", async (t) => {
 	assert.equal(lastCall(h.db)?.failure, "stream_truncated");
 });
 
+const UPSTREAM_503 = `data: ${JSON.stringify({
+	error: { message: "Service temporarily unavailable", type: "service_unavailable", code: 503 },
+})}\n\n`;
+
+test("an upstream error event after answer text is continued, not forwarded as a successful stream", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account }) => {
+		if (account.id === "acct-a") return sseUpstream(`${openAIChunk("Building")}${UPSTREAM_503}${SSE_DONE}`);
+		return sseUpstream(`${openAIChunk(" finished")}${SSE_DONE}`);
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const sink = collectSink();
+
+	await h.pipeline.handleStream(input("openai-chat", chatBody("nvidia/test-model", { stream: true })), sink);
+
+	assert.equal(executor.calls.length, 2);
+	const data = sink.events.map((event) => event.data);
+	assert.ok(data.some((chunk) => chunk.includes("Building")));
+	assert.ok(data.some((chunk) => chunk.includes(" finished")));
+	assert.ok(!data.some((chunk) => chunk.includes("Service temporarily unavailable")));
+	assert.equal(data.at(-1), "[DONE]");
+	assert.equal(lastCall(h.db)?.state, "done");
+});
+
+test("an upstream error event before any output retries another account", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account }) => {
+		if (account.id === "acct-a") return sseUpstream(`${UPSTREAM_503}${SSE_DONE}`);
+		return sseUpstream(`${openAIChunk("from b")}${SSE_DONE}`);
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const sink = collectSink();
+
+	await h.pipeline.handleStream(input("openai-chat", chatBody("nvidia/test-model", { stream: true })), sink);
+
+	assert.equal(executor.calls.length, 2);
+	assert.ok(!sink.events.some((event) => event.data.includes("Service temporarily unavailable")));
+	assert.equal(sink.events.at(-1)?.data, "[DONE]");
+});
+
+test("an upstream error after a complete tool call preserves the tool call", async (t) => {
+	const toolChunk = `data: ${JSON.stringify({
+		id: "chatcmpl-t",
+		object: "chat.completion.chunk",
+		choices: [
+			{
+				index: 0,
+				delta: { tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: "bash", arguments: "{\"command\":\"ls\"}" } }] },
+				finish_reason: null,
+			},
+		],
+	})}\n\n`;
+	const executor = stubExecutor("nvidia", () => sseUpstream(`${toolChunk}${UPSTREAM_503}${SSE_DONE}`));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	const sink = collectSink();
+
+	await h.pipeline.handleStream(input("openai-chat", chatBody("nvidia/test-model", { stream: true })), sink);
+
+	const data = sink.events.map((event) => event.data);
+	assert.ok(data.some((chunk) => chunk.includes('"finish_reason":"tool_calls"')));
+	assert.ok(!data.some((chunk) => chunk.includes("Service temporarily unavailable")));
+	assert.equal(data.at(-1), "[DONE]");
+	assert.equal(lastCall(h.db)?.state, "done");
+});
+
 test("default idle timeout stays above NVIDIA's ~300s silence cut", async () => {
 	// NVIDIA sends a whole tool call in one chunk after minutes of silence
 	// (measured: 207 s then a 14 k-char write). A shorter guard kills it.
