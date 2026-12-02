@@ -4,7 +4,7 @@
 			<stop stop-color="#24262d" />
 			<stop offset="1" stop-color="#0a0b0e" />
 		</linearGradient>
-		<linearGradient id="active" x1="258" y1="272" x2="360" y2="400" gradientUnits="userSpaceOnUse">
+		<linearGradient id="active" x1="256" y1="316" x2="386" y2="96" gradientUnits="userSpaceOnUse">
 			<stop stop-color="#007aff" />
 			<stop offset="1" stop-color="#4ea1ff" />
 		</linearGradient>
@@ -17,6 +17,9 @@
 	<rect x="12" y="12" width="488" height="488" rx="110" fill="url(#tile)" />
 	<rect x="12" y="12" width="488" height="488" rx="110" fill="url(#glow)" />
 	<rect x="12.75" y="12.75" width="486.5" height="486.5" rx="109.25" fill="none" stroke="#fff" stroke-opacity=".1" stroke-width="1.5" />
-	<path d="M152 408V104h114c60 0 94 30 94 84s-34 84-94 84H152" fill="none" stroke="#f5f5f7" stroke-width="52" stroke-linecap="round" stroke-linejoin="round" />
-	<path d="m258 272 102 128" fill="none" stroke="url(#active)" stroke-width="56" stroke-linecap="round" />
+	<path d="M256 400v-84c0-32-16-50-42-68l-38-26c-20-14-30-34-30-58v-52" fill="none" stroke="#f5f5f7" stroke-width="40" stroke-linecap="round" stroke-linejoin="round" />
+	<path d="M256 316c0-32 16-50 42-68l38-26c20-14 30-34 30-58v-52" fill="none" stroke="url(#active)" stroke-width="40" stroke-linecap="round" stroke-linejoin="round" />
+	<circle cx="146" cy="108" r="24" fill="#f5f5f7" />
+	<circle cx="366" cy="108" r="24" fill="#4ea1ff" />
+	<circle cx="256" cy="400" r="20" fill="#f5f5f7" />
 </svg>

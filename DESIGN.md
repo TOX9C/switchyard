@@ -68,8 +68,8 @@ read, and then a flatter system-font pass that felt generic.
 - Every screen enters once: its blocks rise 8px and fade in, staggered 50ms.
 - Below 860px the sidebar becomes a sticky top bar and the grid is
   `minmax(0, 1fr)`, so wide content never widens the page.
-- The browser and mobile home-screen icon is a dark tile with a white `R`
-  and a blue leg; its master is `ui/favicon.svg`.
+- The browser and mobile home-screen icon is a dark tile with a white route
+  splitting into a blue active route; its master is `ui/favicon.svg`.
 
 ## Components
 
