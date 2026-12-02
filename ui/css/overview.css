@@ -76,6 +76,38 @@
 	color: var(--fg);
 }
 
+.ov-attn-actions {
+	display: flex;
+	align-items: center;
+	margin-left: auto;
+}
+
+.ov-attn-toggle {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	width: 100%;
+	min-height: 30px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: var(--r-row);
+	background: transparent;
+	color: var(--fg-2);
+	font: var(--text-body);
+	cursor: pointer;
+}
+
+.ov-attn-toggle:hover {
+	background: var(--fill-2);
+	color: var(--fg);
+}
+
+.ov-attn-toggle:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+
 .ov-attn-list,
 .ov-calls,
 .ov-quotas {

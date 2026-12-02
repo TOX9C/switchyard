@@ -3,8 +3,11 @@ import { test } from "node:test";
 import {
 	accountHealth,
 	attentionItems,
+	dismissAttentionNotices,
 	poolHealth,
+	pruneDismissedNotices,
 	splitFigure,
+	visibleAttentionItems,
 } from "../../ui/screens/overview-model.ts";
 import type { OverviewResponse, PoolProjection, QuotaAccountView } from "../../ui/api/types.ts";
 
@@ -152,6 +155,50 @@ test("attention lists broken and benched accounts, model benches, exhausted pool
 	assert.match(items[0]?.detail ?? "", /broken · auth · until in 1h/);
 	assert.match(items[3]?.detail ?? "", /xa · resets in 3h/);
 	assert.equal(items[4]?.href, "#/logs?call=call-9");
+});
+
+test("attention shows two rows when collapsed and every row when expanded", () => {
+	const items = attentionItems(
+		overview({
+			accounts: {
+				broken: [],
+				benched: [
+					{ accountId: "a", provider: "nvidia", label: "a", reason: null, until: NOW + HOUR },
+					{ accountId: "b", provider: "nvidia", label: "b", reason: null, until: NOW + HOUR },
+					{ accountId: "c", provider: "nvidia", label: "c", reason: null, until: NOW + HOUR },
+				],
+				modelBenches: [],
+			},
+		}),
+		NOW,
+	);
+	assert.deepEqual(visibleAttentionItems(items, false).map((i) => i.accountId), ["a", "b"]);
+	assert.deepEqual(visibleAttentionItems(items, true), items);
+});
+
+test("clear-all dismissal covers hidden notices and prunes keys after they disappear", () => {
+	const items = attentionItems(
+		overview({
+			accounts: {
+				broken: [],
+				benched: [{ accountId: "a", provider: "nvidia", label: "a", reason: null, until: NOW + HOUR }],
+				modelBenches: [],
+			},
+			failedCalls: {
+				lastHour: 2,
+				latest: [
+					{ id: "one", startedAt: NOW - 60_000, provider: "nvidia", model: "m", accountLabel: "a", status: 500, failure: "upstream", errorSummary: null },
+					{ id: "two", startedAt: NOW - 60_000, provider: "nvidia", model: "m", accountLabel: "a", status: 500, failure: "upstream", errorSummary: null },
+				],
+			},
+		}),
+		NOW,
+	);
+	const dismissed = dismissAttentionNotices(items, new Set());
+	assert.deepEqual(dismissed, new Set(["call:one", "call:two"]));
+	assert.deepEqual(items.filter((item) => !dismissed.has(item.key)).map((item) => item.key), ["acct:a"]);
+	assert.deepEqual(pruneDismissedNotices(items, dismissed), dismissed);
+	assert.deepEqual(pruneDismissedNotices(items.filter((item) => item.key !== "call:one"), dismissed), new Set(["call:two"]));
 });
 
 test("splitFigure separates the unit so it can be set smaller", () => {

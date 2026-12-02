@@ -7,7 +7,7 @@ import type { Account } from "../domain/account.ts";
 import { accountId, modelId } from "../domain/ids.ts";
 import { createAccountState } from "../domain/state.ts";
 import type { AccountState, ModelState } from "../domain/state.ts";
-import { deleteAccount, getAccount, listAccountsByProvider, loadAccountState, saveAccountState, upsertAccount } from "../storage/accounts.ts";
+import { clearAllAccountStates, deleteAccount, getAccount, listAccountsByProvider, loadAccountState, saveAccountState, upsertAccount } from "../storage/accounts.ts";
 import { getProvider, upsertProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 
@@ -309,6 +309,11 @@ export function accountRoutes(deps: AccountRoutesDeps) {
 			}
 			deleteAccount(deps.db, request.params.id);
 			return { deleted: true };
+		});
+
+		app.post("/api/accounts/clear", async () => {
+			clearAllAccountStates(deps.db);
+			return { cleared: true };
 		});
 
 		app.post<{ Params: { id: string } }>("/api/accounts/:id/clear", async (request, reply) => {

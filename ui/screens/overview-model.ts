@@ -160,6 +160,23 @@ export function attentionItems(o: OverviewResponse, now: number): AttentionItem[
 	return [...accounts, ...models, ...exhausted, ...failed];
 }
 
+export function dismissAttentionNotices(items: readonly AttentionItem[], dismissed: ReadonlySet<string>): ReadonlySet<string> {
+	const next = new Set(dismissed);
+	for (const item of items) {
+		if (item.accountId === undefined) next.add(item.key);
+	}
+	return next;
+}
+
+export function pruneDismissedNotices(items: readonly AttentionItem[], dismissed: ReadonlySet<string>): ReadonlySet<string> {
+	const current = new Set(items.map((item) => item.key));
+	return new Set([...dismissed].filter((key) => current.has(key)));
+}
+
+export function visibleAttentionItems(items: readonly AttentionItem[], expanded: boolean): readonly AttentionItem[] {
+	return expanded ? items : items.slice(0, 2);
+}
+
 // "14.3M" -> ["14.3", "M"], "$4.46" -> ["$4", ".46"]. Stat tiles set the
 // second part smaller. Anything else stays whole.
 export function splitFigure(text: string): [string, string] {

@@ -212,6 +212,36 @@ test("DELETE /api/accounts/:id removes the account", async (t) => {
 	assert.equal(again.statusCode, 404);
 });
 
+test("POST /api/accounts/clear wipes every account and model bench", async (t) => {
+	const { app, db, secrets } = await makeApp(t);
+	const first = addAccount(db, secrets, { id: "nvidia--clear-all-a", provider: "nvidia" });
+	const second = addAccount(db, secrets, { id: "nvidia--clear-all-b", provider: "nvidia" });
+	const until = NOW + 60_000;
+	const models = new Map(
+		Array.from({ length: 101 }, (_, i) => [modelId(`vendor/model/${i}`), createModelState({ retryAfter: until, reason: "quota" })]),
+	);
+	saveAccountState(db, first.id, createAccountState({ accountRetryAfter: until, accountReason: "payment_required", models }), NOW);
+	saveAccountState(
+		db,
+		second.id,
+		createAccountState({ models: new Map([[modelId("other"), createModelState({ retryAfter: until, reason: "not_found" })]]) }),
+		NOW,
+	);
+
+	db.prepare(
+		`INSERT INTO calls (id, state, started_at, client, client_protocol, stream, provider, model)
+		 VALUES ('call-survives-clear', 'failed', ?, 'test', 'openai-chat', 0, 'nvidia', 'vendor/model/0')`,
+	).run(NOW);
+	const res = await app.inject({ method: "POST", url: "/api/accounts/clear" });
+	assert.equal(res.statusCode, 200);
+	assert.deepEqual(res.json(), { cleared: true });
+	assert.equal(db.prepare("SELECT COUNT(*) AS count FROM calls WHERE id = 'call-survives-clear'").get()?.count, 1);
+	for (const view of await accounts(app, "nvidia")) {
+		assert.equal(view.bench, null);
+		assert.equal(view.models.length, 0);
+	}
+});
+
 test("POST /api/accounts/:id/clear wipes all benches", async (t) => {
 	const { app, db, secrets } = await makeApp(t);
 	const account = addAccount(db, secrets, { id: "nvidia--clear", provider: "nvidia" });
