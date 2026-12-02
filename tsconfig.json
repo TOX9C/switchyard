@@ -4,6 +4,7 @@
 		"noEmit": true,
 		"module": "nodenext",
 		"target": "es2023",
+		"lib": ["es2024", "dom", "dom.iterable"],
 		"erasableSyntaxOnly": true,
 		"allowImportingTsExtensions": true,
 		"verbatimModuleSyntax": true,

@@ -13,6 +13,7 @@ import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts
 import { getProvider, providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import type { PipelineDeps } from "./deps.ts";
+import type { MediaOperation } from "../providers/media.ts";
 
 export const KNOWN_PROTOCOLS: ReadonlySet<string> = new Set([
 	"openai-chat",
@@ -131,6 +132,7 @@ export type Prepared = {
 	sessionId: string | null;
 	stream: boolean;
 	body: unknown;
+	operation?: MediaOperation;
 	headers: Readonly<Record<string, string | readonly string[] | undefined>>;
 };
 
@@ -142,6 +144,7 @@ export type PrepareError = {
 export type PipelineInput = {
 	protocol: ClientProtocol;
 	body: unknown;
+	operation?: MediaOperation;
 	headers: Readonly<Record<string, string | readonly string[] | undefined>>;
 	signal: AbortSignal;
 };
@@ -157,6 +160,7 @@ export function prepareRequest(
 	input: {
 		protocol: ClientProtocol;
 		body: unknown;
+		operation?: MediaOperation;
 		headers: Readonly<Record<string, string | readonly string[] | undefined>>;
 	},
 ): PrepareResult {
@@ -199,6 +203,7 @@ export function prepareRequest(
 			sessionId,
 			stream: call.stream,
 			body: input.body,
+			operation: input.operation,
 			headers: input.headers,
 		},
 	};

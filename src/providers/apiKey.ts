@@ -2,11 +2,18 @@
 import { modelId, type ModelId } from "../domain/ids.ts";
 import type { UpstreamFetch, UpstreamFetchResponse } from "../net/proxy.ts";
 import type { Protocol } from "../protocols/types.ts";
+import type { MediaOperation } from "./media.ts";
 import type { ExecuteContext, Executor, UpstreamCall, UpstreamResponse } from "./types.ts";
 
 export type RouteSpec = {
 	baseUrl: string;
 	protocol: Protocol;
+	path?: string;
+};
+
+export type EncodedBody = {
+	body: string;
+	contentType: string;
 };
 
 // Endpoint path and auth header per upstream wire protocol, matching the old
@@ -56,21 +63,23 @@ export type ApiKeyExecutorOptions = {
 	defaultProtocol: Protocol;
 	// Per-model route override (OpenCode protocol/host table). When absent the
 	// default route is used for every model.
-	routeFor?(model: ModelId): RouteSpec;
+	routeFor?(model: ModelId, operation?: MediaOperation): RouteSpec | undefined;
+	// Media adapters can replace JSON encoding (for example NVCF multipart TTS).
+	encodeBody?(call: UpstreamCall): EncodedBody | undefined;
 	// Extra headers added to every upstream call (OpenCode fingerprint ids).
 	extraHeaders?(call: UpstreamCall): Record<string, string>;
 	fetchFn: UpstreamFetch;
 };
 
-async function credentialKey(ctx: ExecuteContext): Promise<string> {
+export async function credentialKey(ctx: ExecuteContext): Promise<string> {
 	const credential = await ctx.credential();
 	return credential.kind === "api-key" ? credential.key : credential.accessToken;
 }
 
 export function createApiKeyExecutor(options: ApiKeyExecutorOptions): Executor {
 	const routeFor = options.routeFor;
-	const route = (model: ModelId): RouteSpec =>
-		routeFor?.(model) ?? { baseUrl: options.providerBaseUrl, protocol: options.defaultProtocol };
+	const route = (model: ModelId, operation?: MediaOperation): RouteSpec =>
+		routeFor?.(model, operation) ?? { baseUrl: options.providerBaseUrl, protocol: options.defaultProtocol };
 
 	return {
 		provider: options.provider,
@@ -78,12 +87,16 @@ export function createApiKeyExecutor(options: ApiKeyExecutorOptions): Executor {
 			return route(model).protocol;
 		},
 		async execute(call: UpstreamCall, ctx: ExecuteContext): Promise<UpstreamResponse> {
-			const spec = route(call.model);
+			const spec = route(call.model, call.operation);
 			const baseUrl = spec.baseUrl.replace(/\/+$/, "");
 			if (baseUrl === "") throw new Error(`${options.provider}: missing provider baseURL`);
 			const key = await credentialKey(ctx);
+			const encoded = options.encodeBody?.(call) ?? {
+				body: requestBody(call, spec.protocol),
+				contentType: "application/json",
+			};
 			const headers: Record<string, string> = {
-				"content-type": "application/json",
+				"content-type": encoded.contentType,
 				...(options.extraHeaders?.(call) ?? {}),
 				...authHeaders(spec.protocol, key),
 			};
@@ -91,10 +104,10 @@ export function createApiKeyExecutor(options: ApiKeyExecutorOptions): Executor {
 				headers.accept = "text/event-stream";
 				headers["cache-control"] = "no-cache";
 			}
-			const res = await options.fetchFn(`${baseUrl}${endpointPath(spec.protocol, call.model, call.stream)}`, {
+			const res = await options.fetchFn(`${baseUrl}${spec.path ?? endpointPath(spec.protocol, call.model, call.stream)}`, {
 				method: "POST",
 				headers,
-				body: requestBody(call, spec.protocol),
+				body: encoded.body,
 				signal: ctx.signal,
 			});
 			return { status: res.status, headers: res.headers, body: res.body };

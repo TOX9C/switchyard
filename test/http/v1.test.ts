@@ -89,19 +89,26 @@ test("POST /v1/messages returns anthropic-shaped errors on failure", async (t) =
 
 test("GET /v1/models lists provider/model ids", async (t) => {
 	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()), {
-		models: ["zeta-model", "alpha-model"],
+		models: ["zeta-model", "alpha-model", "google/gemma-3-12b-it"],
 	});
 	const { app, db, secrets } = await makeApp(t, [executor]);
 	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
 
 	const res = await app.inject({ method: "GET", url: "/v1/models" });
 	assert.equal(res.statusCode, 200);
-	const body = res.json() as { object: string; data: { id: string; object: string }[] };
+	const body = res.json() as { object: string; data: { id: string; object: string; created: number; owned_by: string; capabilities?: string[] }[] };
 	assert.equal(body.object, "list");
 	assert.deepEqual(
 		body.data.map((m) => m.id),
-		["nvidia/alpha-model", "nvidia/zeta-model"],
+		["nvidia/alpha-model", "nvidia/google/gemma-3-12b-it", "nvidia/zeta-model"],
 	);
+	assert.deepEqual(body.data[1], {
+		id: "nvidia/google/gemma-3-12b-it",
+		object: "model",
+		created: body.data[1]!.created,
+		owned_by: "nvidia",
+		capabilities: ["image-to-text"],
+	});
 });
 
 test("api usage route is mounted", async (t) => {

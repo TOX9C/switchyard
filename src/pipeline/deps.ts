@@ -60,6 +60,8 @@ export type PipelineDeps = {
 	// Test override; unset reads routing.streamIdleTimeoutMs / the 10 min default.
 	streamIdleTimeoutMs?: number;
 	keepAliveMs?: number;
+	// Test override; unset bounds media responses to 64 MiB.
+	mediaBodyLimit?: number;
 };
 
 export function sessionTtlMs(db: DatabaseSync): number {

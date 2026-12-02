@@ -1,6 +1,7 @@
 import type { Account } from "../domain/account.ts";
 import type { ModelId, ProviderId } from "../domain/ids.ts";
 import type { Protocol } from "../protocols/types.ts";
+import type { MediaOperation } from "./media.ts";
 
 export type Credential =
 	| { kind: "api-key"; key: string }
@@ -18,6 +19,7 @@ export type UpstreamCall = {
 	body: unknown;
 	stream: boolean;
 	sessionId: string | null;
+	operation?: MediaOperation;
 };
 
 export type UpstreamResponse = {
