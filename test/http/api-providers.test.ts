@@ -287,6 +287,22 @@ test("provider model sync discovers once and toggles one shared catalog", async 
 	]);
 });
 
+test("provider model responses include media capabilities", async (t) => {
+	const base = stubExecutor("nvidia", () => { throw new Error("not used"); });
+	const executor: Executor = {
+		...base,
+		async listModels() {
+			return [modelId("google/gemma-3-12b-it")];
+		},
+	};
+	const { app, db, secrets } = await makeApp(t, new Map([[executor.provider, executor]]));
+	addAccount(db, secrets, { id: "nvidia--capabilities", provider: "nvidia" });
+	assert.equal((await app.inject({ method: "POST", url: "/api/providers/nvidia/models/sync" })).statusCode, 200);
+	assert.deepEqual((await providers(app))[0]?.availableModels, [
+		{ model: "google/gemma-3-12b-it", enabled: true, capabilities: ["image-to-text"] },
+	]);
+});
+
 test("provider model controls validate input and known models", async (t) => {
 	const { app, db, secrets } = await makeApp(t);
 	addAccount(db, secrets, { id: "nvidia--model-validation", provider: "nvidia" });

@@ -170,6 +170,43 @@ function formatMs(ms: number): string {
 	return ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
 }
 
+// Reads a bounded non-stream binary body without UTF-8 conversion.
+export async function readAllBytes(
+	body: ReadableStream<Uint8Array>,
+	signal: AbortSignal,
+	limit = 64 * 1024 * 1024,
+): Promise<Uint8Array> {
+	const reader = body.getReader();
+	const onAbort = () => {
+		void reader.cancel().catch(() => {});
+	};
+	signal.addEventListener("abort", onAbort, { once: true });
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.byteLength;
+			if (total > limit) {
+				await reader.cancel().catch(() => {});
+				throw new Error(`upstream media body exceeds ${limit} bytes`);
+			}
+			chunks.push(value);
+		}
+		const out = new Uint8Array(total);
+		let offset = 0;
+		for (const chunk of chunks) {
+			out.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return out;
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+		reader.releaseLock();
+	}
+}
+
 // Reads a non-stream upstream body to text. Aborts with the request signal.
 export async function readAllText(
 	body: ReadableStream<Uint8Array>,

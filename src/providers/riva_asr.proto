@@ -1,0 +1,35 @@
+// Minimal wire-compatible subset of NVIDIA Riva's MIT-licensed riva_asr.proto.
+// Source: https://github.com/nvidia-riva/common/blob/main/riva/proto/riva_asr.proto
+syntax = "proto3";
+package nvidia.riva.asr;
+
+service RivaSpeechRecognition {
+  rpc Recognize(RecognizeRequest) returns (RecognizeResponse) {}
+}
+
+message RecognizeRequest {
+  RecognitionConfig config = 1;
+  bytes audio = 2;
+}
+
+message RecognitionConfig {
+  // nvidia.riva.AudioEncoding is int32 on the wire: LINEAR_PCM=1, FLAC=2,
+  // MULAW=3, OGGOPUS=4, ALAW=20.
+  int32 encoding = 1;
+  int32 sample_rate_hertz = 2;
+  string language_code = 3;
+  int32 max_alternatives = 4;
+}
+
+message RecognizeResponse {
+  repeated SpeechRecognitionResult results = 1;
+}
+
+message SpeechRecognitionResult {
+  repeated SpeechRecognitionAlternative alternatives = 1;
+}
+
+message SpeechRecognitionAlternative {
+  string transcript = 1;
+  float confidence = 2;
+}

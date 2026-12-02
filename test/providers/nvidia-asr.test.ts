@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { modelId } from "../../src/domain/ids.ts";
+import { recognizeSpeech, type RivaClient, type RivaRequest } from "../../src/providers/nvidia-asr.ts";
+import { readBody, testCall, testContext } from "./helpers.ts";
+
+function wav(sampleRate: number): Buffer {
+	const bytes = Buffer.alloc(44);
+	bytes.write("RIFF", 0);
+	bytes.write("WAVE", 8);
+	bytes.writeUInt32LE(sampleRate, 24);
+	return bytes;
+}
+
+function callWith(audio: Buffer) {
+	return testCall({
+		model: modelId("nvidia/parakeet-ctc-0.6b-asr"),
+		body: { audio: audio.toString("base64"), format: "wav", language: "en-US" },
+		operation: "speech-to-text",
+	});
+}
+
+test("Riva ASR sends auth/function metadata, infers WAV rate, and extracts the transcript", async () => {
+	const sent: RivaRequest[] = [];
+	const metadata: Parameters<RivaClient["recognize"]>[1][] = [];
+	const client: RivaClient = {
+		recognize(request, meta, callback) {
+			sent.push(request);
+			metadata.push(meta);
+			queueMicrotask(() => callback(null, { results: [{ alternatives: [{ transcript: "hello world" }] }] }));
+			return { cancel() {} };
+		},
+	};
+	const response = await recognizeSpeech(callWith(wav(22050)), testContext(), client);
+	assert.equal(response.status, 200);
+	assert.deepEqual(JSON.parse(await readBody(response)), { text: "hello world" });
+	assert.equal(sent[0]!.config.encoding, 1);
+	assert.equal(sent[0]!.config.sampleRateHertz, 22050);
+	assert.equal(sent[0]!.config.languageCode, "en-US");
+	assert.equal(sent[0]!.config.maxAlternatives, 1);
+	assert.ok(sent[0]!.audio.equals(wav(22050)));
+	assert.deepEqual(metadata[0]!.get("authorization"), ["Bearer sk-test-key"]);
+	assert.deepEqual(metadata[0]!.get("function-id"), ["d8dd4e9b-fbf5-4fb0-9dba-8cf436c8d965"]);
+});
+
+test("Riva ASR maps service errors to upstream HTTP responses", async () => {
+	const client: RivaClient = {
+		recognize(_request, _metadata, callback) {
+			queueMicrotask(() => callback(Object.assign(new Error("bad key"), { code: 16 }), { results: [] }));
+			return { cancel() {} };
+		},
+	};
+	const response = await recognizeSpeech(callWith(wav(16000)), testContext(), client);
+	assert.equal(response.status, 401);
+	assert.match(await readBody(response), /bad key/);
+});
+
+test("Riva ASR cancellation cancels the unary call and aborts", async () => {
+	let cancelled = false;
+	const started = Promise.withResolvers<void>();
+	const controller = new AbortController();
+	const client: RivaClient = {
+		recognize(_request, _metadata, _callback) {
+			started.resolve();
+			return { cancel() { cancelled = true; } };
+		},
+	};
+	const result = recognizeSpeech(callWith(wav(16000)), { ...testContext(), signal: controller.signal }, client);
+	await started.promise;
+	controller.abort();
+	await assert.rejects(result, { name: "AbortError" });
+	assert.equal(cancelled, true);
+});

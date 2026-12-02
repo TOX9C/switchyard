@@ -19,7 +19,7 @@ import {
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
-import { KEEP_ALIVE_MS, pumpStream, readAllText, type StreamSink } from "./stream.ts";
+import { KEEP_ALIVE_MS, pumpStream, readAllBytes, readAllText, type StreamSink } from "./stream.ts";
 import {
 	createSelectorCache,
 	firstByteTimeoutMs,
@@ -29,6 +29,7 @@ import {
 	type PipelineDeps,
 } from "./deps.ts";
 import { createUsageTracker } from "../routing/usage.ts";
+import { mediaCapabilities } from "../providers/media.ts";
 
 export type { PipelineInput } from "./prepare.ts";
 
@@ -48,10 +49,17 @@ export type ModelListEntry = {
 	object: "model";
 	created: number;
 	owned_by: string;
+	capabilities?: readonly string[];
 };
+
+export type MediaOutcome =
+	| { kind: "media"; status: number; contentType: string; body: Uint8Array }
+	| JsonOutcome
+	| { kind: "cancelled" };
 
 export type Pipeline = {
 	handleJson(input: PipelineInput): Promise<JsonOutcome | { kind: "cancelled" }>;
+	handleMedia(input: PipelineInput): Promise<MediaOutcome>;
 	handleStream(input: PipelineInput, sink: StreamSink): Promise<StreamResult>;
 	listModels(): Promise<ModelListEntry[]>;
 };
@@ -145,6 +153,51 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				firstByteTimeoutMs: deps.firstByteTimeoutMs ?? firstByteTimeoutMs(db),
 			});
 			return toJsonOutcome(input.protocol, result, successBody);
+		},
+
+		async handleMedia(input) {
+			const preparedResult = prepareOrError(deps, input);
+			if (!preparedResult.ok) {
+				const err = clientError(input.protocol, preparedResult.status, preparedResult.message, null);
+				return { kind: "json", status: err.status, body: err.body, retryAfterSeconds: null };
+			}
+			const prepared = preparedResult.prepared;
+			let media: Extract<MediaOutcome, { kind: "media" }> | null = null;
+			const exec: AttemptExec = async ({ upstream, signal, onFirstByte }) => {
+				onFirstByte();
+				if (upstream.body === null) return { kind: "network", message: "upstream returned no body" };
+				let bytes: Uint8Array;
+				try {
+					bytes = await readAllBytes(upstream.body, signal, deps.mediaBodyLimit ?? JSON_BODY_LIMIT);
+				} catch (error) {
+					return { kind: "network", message: message(error) };
+				}
+				const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
+				media = { kind: "media", status: upstream.status, contentType, body: bytes };
+				const artifact = { contentType, byteLength: bytes.byteLength };
+				return {
+					kind: "success",
+					status: upstream.status,
+					usage: null,
+					clientResponse: artifact,
+					upstreamResponse: artifact,
+				};
+			};
+			const result = await runAttempts({
+				deps,
+				prepared,
+				input,
+				exec,
+				selector: selectors.for(prepared.parsed.provider),
+				usage,
+				now,
+				firstByteTimeoutMs: deps.firstByteTimeoutMs ?? firstByteTimeoutMs(db),
+			});
+			if (result.kind === "success") {
+				if (media === null) throw new Error("media attempt succeeded without a response");
+				return media;
+			}
+			return toJsonOutcome(input.protocol, result, null);
 		},
 
 		async handleStream(input, sink) {
@@ -300,12 +353,16 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					};
 					const ids = await executor.listModels(ctx);
 					const created = Math.floor(now() / 1000);
-					const entries = ids.map((id) => ({
-						id: `${provider}/${id}`,
-						object: "model" as const,
-						created,
-						owned_by: String(provider),
-					}));
+					const entries = ids.map((id) => {
+						const capabilities = mediaCapabilities(provider, id);
+						return {
+							id: `${provider}/${id}`,
+							object: "model" as const,
+							created,
+							owned_by: String(provider),
+							...(capabilities.length === 0 ? {} : { capabilities }),
+						};
+					});
 					modelsCache.set(provider, { at: now(), entries });
 					out.push(...entries);
 				} catch {

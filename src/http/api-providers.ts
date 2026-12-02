@@ -14,6 +14,7 @@ import { getSetting, putSetting } from "../storage/settings.ts";
 import { KNOWN_PROTOCOLS, isRecord } from "../pipeline/prepare.ts";
 import { STRATEGIES, STRATEGY_NAMES } from "../routing/strategies.ts";
 import { CATALOG_PROVIDER_IDS } from "../providers/catalog-entries.ts";
+import { mediaCapabilities } from "../providers/media.ts";
 
 export type ProviderRoutesDeps = {
 	db: DatabaseSync;
@@ -118,7 +119,10 @@ function providerView(db: DatabaseSync, record: ProviderRecord, aliases: Map<str
 		defaultProtocol: config.defaultProtocol,
 		strategy: routingStrategy(db, record.id) || defaultStrategyFor(record.id),
 		maxConcurrent: maxConcurrent(db, record.id),
-		availableModels: listProviderModels(db, record.id),
+		availableModels: listProviderModels(db, record.id).map((entry) => {
+			const capabilities = mediaCapabilities(record.id, entry.model);
+			return capabilities.length === 0 ? entry : { ...entry, capabilities };
+		}),
 		accounts: accountCounts(db, record.id, now),
 	};
 }

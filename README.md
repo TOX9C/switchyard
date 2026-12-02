@@ -59,6 +59,27 @@ rollback runbook.
 Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
 
+## Agent media tools (MCP)
+
+Switchyard exposes a stateless MCP endpoint at `http://127.0.0.1:20128/mcp`.
+Register it with an MCP-capable agent using a server entry such as:
+
+```json
+{ "mcpServers": { "switchyard": { "url": "http://127.0.0.1:20128/mcp" } } }
+```
+
+| Tool | Default model | Input |
+| --- | --- | --- |
+| `generate_image` | `nvidia/black-forest-labs/flux-3-image-klein` | Prompt plus optional dimensions, steps, guidance and seed |
+| `speech_to_text` | `nvidia/nvidia/parakeet-ctc-0.6b-asr` | Base64 WAV/PCM/FLAC/OGG/Mulaw/Alaw audio |
+| `text_to_speech` | `nvidia/nvidia/magpie-tts-multilingual` | Text plus optional voice, language and sample rate |
+| `image_to_text` | `nvidia/google/gemma-3-12b-it` | One base64 image, MIME type and prompt |
+
+Run **Sync models** for NVIDIA to add the media models to the Providers catalog.
+Enable `google/gemma-3-12b-it` before using the vision tool. Tools honor model
+routing switches and accept only cataloged models with the matching capability.
+Base64 audio/image input is limited to 16 MiB and is omitted from call artifacts.
+
 ## Layout
 
 | Path | What lives there |

@@ -18,6 +18,7 @@ import type { SignInFlow } from "../oauth/flow.ts";
 import { overviewRoutes } from "./api-overview.ts";
 import { staticPlugin } from "./static.ts";
 import { v1Routes } from "./v1.ts";
+import { mcpRoutes } from "./mcp.ts";
 import { buildServer } from "./server.ts";
 
 export type AppDeps = PipelineDeps & {
@@ -37,6 +38,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	const app = buildServer({ allowedHosts: deps.allowedHosts ?? [] });
 	const pipeline = deps.pipeline ?? createPipeline(deps);
 	await app.register(v1Routes(pipeline));
+	await app.register(mcpRoutes(pipeline));
 	await app.register(usageRoutes(deps.db));
 	await app.register(
 		pricingRoutes({

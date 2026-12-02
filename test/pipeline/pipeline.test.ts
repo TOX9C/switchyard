@@ -527,6 +527,73 @@ test("a client disconnect cancels a request waiting for a key slot", async (t) =
 	assert.equal(executor.calls.length, 1);
 });
 
+test("handleMedia returns binary audio unchanged and propagates its operation", async (t) => {
+	const bytes = new Uint8Array([0, 255, 128, 65]);
+	const executor = stubExecutor("nvidia", () => ({
+		status: 200,
+		headers: new Headers({ "content-type": "audio/L16" }),
+		body: new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(bytes);
+				controller.close();
+			},
+		}),
+	}));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const result = await h.pipeline.handleMedia({
+		...input("openai-chat", { model: "nvidia/nvidia/magpie-tts-multilingual", text: "hello" }),
+		operation: "text-to-speech",
+	});
+	assert.equal(result.kind, "media");
+	if (result.kind !== "media") return;
+	assert.equal(result.status, 200);
+	assert.equal(result.contentType, "audio/L16");
+	assert.deepEqual(result.body, bytes);
+	assert.equal(executor.calls[0]!.call.operation, "text-to-speech");
+});
+
+test("handleMedia preserves upstream errors", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream({ error: { message: "bad voice" } }, { status: 400 }));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const result = await h.pipeline.handleMedia({
+		...input("openai-chat", { model: "nvidia/nvidia/magpie-tts-multilingual", text: "hello" }),
+		operation: "text-to-speech",
+	});
+	assert.equal(result.kind, "json");
+	if (result.kind !== "json") return;
+	assert.equal(result.status, 400);
+	assert.match(JSON.stringify(result.body), /bad voice/);
+});
+
+test("handleMedia rejects an upstream body over its byte limit", async (t) => {
+	const executor = stubExecutor("nvidia", () => ({
+		status: 200,
+		headers: new Headers({ "content-type": "application/octet-stream" }),
+		body: new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+				controller.close();
+			},
+		}),
+	}));
+	const h = makeHarness(t, [executor]);
+	h.deps.mediaBodyLimit = 3;
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const result = await h.pipeline.handleMedia({
+		...input("openai-chat", { model: "nvidia/nvidia/magpie-tts-multilingual", text: "hello" }),
+		operation: "text-to-speech",
+	});
+	assert.equal(result.kind, "json");
+	if (result.kind !== "json") return;
+	assert.equal(result.status, 502);
+	assert.match(JSON.stringify(result.body), /exceeds 3 bytes/);
+});
+
 test("per-model pre-seeded bench leaves other models available", async (t) => {
 	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
 	const h = makeHarness(t, [executor]);

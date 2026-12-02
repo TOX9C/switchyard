@@ -58,6 +58,15 @@ export type LoopResult =
 	| { kind: "cancelled" };
 const ERROR_BODY_LIMIT = 256 * 1024;
 
+function withoutMediaBytes(value: unknown, key = ""): unknown {
+	if (typeof value === "string") {
+		return key === "audio" || value.startsWith("data:") ? `[omitted ${value.length} base64 chars]` : value;
+	}
+	if (Array.isArray(value)) return value.map((entry) => withoutMediaBytes(entry));
+	if (typeof value !== "object" || value === null) return value;
+	return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, withoutMediaBytes(entry, name)]));
+}
+
 export async function runAttempts(options: {
 	deps: PipelineDeps;
 	prepared: Prepared;
@@ -91,6 +100,8 @@ export async function runAttempts(options: {
 		};
 	}
 
+	const artifactBody = prepared.operation === undefined ? body : withoutMediaBytes(body);
+	const upstreamArtifact = prepared.operation === undefined ? upstreamBody : withoutMediaBytes(upstreamBody);
 	deps.recorder.begin(call);
 	const initialCandidates = loadCandidates(db, provider, model);
 	const maxAttempts = Math.min(enabledAccountCount(initialCandidates), MAX_ATTEMPTS);
@@ -159,7 +170,7 @@ export async function runAttempts(options: {
 				sticky,
 				firstByteAt,
 			},
-			{ clientRequest: body, attempts: artifactAttempts, clientResponse },
+			{ clientRequest: artifactBody, attempts: artifactAttempts, clientResponse },
 			{ raw: null, account, firstByteAt },
 		);
 		return {
@@ -261,6 +272,7 @@ export async function runAttempts(options: {
 			body: upstreamBody,
 			stream,
 			sessionId,
+			operation: prepared.operation,
 		};
 		// Per-attempt abort scope: client signal + first-byte timeout, with
 		// SSE keep-alives while execute() waits on upstream headers.
@@ -353,7 +365,7 @@ export async function runAttempts(options: {
 				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
 		const benched = terminalHttpError ? null : applyOutcome(outcome, account);
 		artifactAttempts.push({
-			upstreamRequest: upstreamBody,
+			upstreamRequest: upstreamArtifact,
 			upstreamResponse: outcomeArtifact(outcome),
 		});
 		deps.recorder.addAttempt(call.id, {
@@ -381,7 +393,7 @@ export async function runAttempts(options: {
 					failure: null,
 					errorSummary: null,
 				},
-				{ clientRequest: body, attempts: artifactAttempts, clientResponse: outcome.clientResponse },
+				{ clientRequest: artifactBody, attempts: artifactAttempts, clientResponse: outcome.clientResponse },
 				{ raw: outcome.usage, account, firstByteAt },
 			);
 			return { kind: "success", status: outcome.status };
