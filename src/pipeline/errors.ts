@@ -66,6 +66,9 @@ function openAIErrorTypeAndCode(status: number): { type: string; code: string } 
 			return { type: "invalid_request_error", code: "model_not_found" };
 		case 408:
 			return { type: "server_error", code: "request_timeout" };
+		// OMP's error classifier knows service_unavailable as a retryable 503.
+		case 503:
+			return { type: "server_error", code: "service_unavailable" };
 		default:
 			if (status >= 500) return { type: "server_error", code: "internal_server_error" };
 			return { type: "invalid_request_error", code: "" };
@@ -236,5 +239,8 @@ export function streamErrorEvent(
 			data: JSON.stringify({ type: "error", error, sequence_number: sequenceNumber }),
 		};
 	}
-	return { event: null, data: JSON.stringify(openAIErrorBody(status, message)) };
+	// The numeric status lets clients (OMP) tell a transient upstream failure
+	// from a permanent one; inside a 200 stream it is the only status they see.
+	const body = openAIErrorBody(status, message) as { error: Record<string, unknown> };
+	return { event: null, data: JSON.stringify({ error: { ...body.error, status } }) };
 }
