@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import type { Executor } from "../../src/providers/types.ts";
 import { modelId } from "../../src/domain/ids.ts";
-import { isModelQueueFull, queueRetryDelayMs } from "../../src/pipeline/queue-full.ts";
+import { isModelQueueFull, retryDelayMs } from "../../src/pipeline/retry-wait.ts";
 import { loadAccountState } from "../../src/storage/accounts.ts";
 import {
 	addAccount,
@@ -21,12 +22,23 @@ import {
 const MAX_WAIT = 'router policy class "default" queue max_wait_ms limit reached (current=15000, limit=15000)';
 const QUEUE_REQUESTS = 'router policy class "default" queue requests limit reached (current=144, limit=144)';
 
-function queueFull(text = MAX_WAIT) {
-	return jsonUpstream({ error: { message: text } }, { status: 503 });
+function queueFull() {
+	return jsonUpstream({ error: { message: MAX_WAIT } }, { status: 503 });
+}
+
+function overloaded() {
+	return jsonUpstream({ error: { message: "Service temporarily overloaded" } }, { status: 529 });
 }
 
 function httpOutcome(status: number, bodyText: string) {
 	return { kind: "http" as const, status, retryAfterMs: null, bodyText, upstreamResponse: null };
+}
+
+function harness(t: TestContext, executor: Executor, budgetMs = 60_000) {
+	const h = makeHarness(t, [executor]);
+	h.deps.retryBudgetMs = budgetMs;
+	h.deps.retryDelayMs = () => 0;
+	return h;
 }
 
 test("isModelQueueFull matches both NVIDIA router queue rejections", () => {
@@ -37,18 +49,17 @@ test("isModelQueueFull matches both NVIDIA router queue rejections", () => {
 	assert.equal(isModelQueueFull({ kind: "network", message: MAX_WAIT }), false);
 });
 
-test("queueRetryDelayMs grows, caps, and jitters within half to full", () => {
-	assert.equal(queueRetryDelayMs(0, () => 1), 2_000);
-	assert.equal(queueRetryDelayMs(0, () => 0), 1_000);
-	assert.equal(queueRetryDelayMs(1, () => 1), 4_000);
-	assert.equal(queueRetryDelayMs(10, () => 1), 15_000);
+test("retryDelayMs grows, caps, and jitters within half to full", () => {
+	assert.equal(retryDelayMs(0, () => 1), 2_000);
+	assert.equal(retryDelayMs(0, () => 0), 1_000);
+	assert.equal(retryDelayMs(1, () => 1), 4_000);
+	assert.equal(retryDelayMs(10, () => 1), 15_000);
 });
 
 test("a full model queue is retried on the same key without benching it", async (t) => {
 	let n = 0;
 	const executor = stubExecutor("nvidia", () => (++n <= 3 ? queueFull() : jsonUpstream(chatCompletion("finally"))));
-	const h = makeHarness(t, [executor]);
-	h.deps.queueRetryDelayMs = () => 0;
+	const h = harness(t, executor);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 
 	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
@@ -59,11 +70,10 @@ test("a full model queue is retried on the same key without benching it", async 
 	assert.equal(loadAccountState(h.db, "acct-a").models.get(modelId("test-model")), undefined);
 });
 
-test("queue-full retries are not capped by the 8-attempt limit", async (t) => {
+test("retries within the budget are not capped by the 8-attempt limit", async (t) => {
 	let n = 0;
 	const executor = stubExecutor("nvidia", () => (++n <= 12 ? queueFull() : jsonUpstream(chatCompletion())));
-	const h = makeHarness(t, [executor]);
-	h.deps.queueRetryDelayMs = () => 0;
+	const h = harness(t, executor);
 	for (const id of ["a", "b", "c"]) addAccount(h.db, h.secrets, { id, provider: "nvidia" });
 
 	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
@@ -73,11 +83,55 @@ test("queue-full retries are not capped by the 8-attempt limit", async (t) => {
 	assert.equal(executor.calls.length, 13);
 });
 
-test("an exhausted queue budget returns NVIDIA's 503", async (t) => {
+test("overload errors rotate keys, then wait out the benches and try again", async (t) => {
+	let n = 0;
+	// retry-after: 1 benches each key for 1 s, so the wait is short but real.
+	const executor = stubExecutor("nvidia", () =>
+		++n <= 2
+			? jsonUpstream({ error: { message: "Service temporarily overloaded" } }, { status: 529, headers: { "retry-after": "1" } })
+			: jsonUpstream(chatCompletion("later")),
+	);
+	const h = harness(t, executor);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 200);
+	const ids = executor.calls.map((c) => c.account.id);
+	assert.equal(ids.length, 3);
+	assert.notEqual(ids[0], ids[1], "the second try switches keys");
+});
+
+test("a bench that outlasts the budget fails without waiting", async (t) => {
+	const executor = stubExecutor("nvidia", () => overloaded());
+	const h = harness(t, executor, 30_000);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const started = Date.now();
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 529);
+	assert.ok(Date.now() - started < 5_000);
+});
+
+test("a request error is still returned at once", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream({ error: { message: "bad body" } }, { status: 400 }));
+	const h = harness(t, executor);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 400);
+	assert.equal(executor.calls.length, 1);
+});
+
+test("with no budget left, a full queue fails after one round of keys", async (t) => {
 	const executor = stubExecutor("nvidia", () => queueFull());
-	const h = makeHarness(t, [executor]);
-	h.deps.queueRetryDelayMs = () => 0;
-	h.deps.queueRetryBudgetMs = 0;
+	const h = harness(t, executor, 0);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
 
@@ -86,13 +140,13 @@ test("an exhausted queue budget returns NVIDIA's 503", async (t) => {
 	if (res.kind !== "json") return;
 	assert.equal(res.status, 503);
 	assert.match(JSON.stringify(res.body), /max_wait_ms limit reached/);
-	assert.equal(executor.calls.length, 1);
+	assert.equal(executor.calls.length, 2);
 });
 
-test("a client disconnect during the queue backoff cancels the call", async (t) => {
+test("a client disconnect during a retry pause cancels the call", async (t) => {
 	const executor = stubExecutor("nvidia", () => queueFull());
-	const h = makeHarness(t, [executor]);
-	h.deps.queueRetryDelayMs = () => 60_000;
+	const h = harness(t, executor);
+	h.deps.retryDelayMs = () => 30_000;
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	const controller = new AbortController();
 
@@ -103,11 +157,11 @@ test("a client disconnect during the queue backoff cancels the call", async (t) 
 	assert.equal(executor.calls.length, 1);
 });
 
-test("a streaming request gets keep-alives during the queue backoff", async (t) => {
+test("a streaming request gets keep-alives during a retry pause", async (t) => {
 	let n = 0;
 	const executor = stubExecutor("nvidia", () => (++n === 1 ? queueFull() : sseUpstream(`${openAIChunk("hi")}${SSE_DONE}`)));
-	const h = makeHarness(t, [executor]);
-	h.deps.queueRetryDelayMs = () => 60;
+	const h = harness(t, executor);
+	h.deps.retryDelayMs = () => 60;
 	h.deps.keepAliveMs = 10;
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	const sink = collectSink();
