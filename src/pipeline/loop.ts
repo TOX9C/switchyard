@@ -27,6 +27,7 @@ import {
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
+import { isModelQueueFull, QUEUE_RETRY_BUDGET_MS, queueRetryDelayMs, waitForQueue } from "./queue-full.ts";
 import { readAllText } from "./stream.ts";
 import {
 	benchDelta,
@@ -193,6 +194,12 @@ export async function runAttempts(options: {
 		if (next !== prev && !isDeepStrictEqual(prev, next)) saveAccountState(db, account.id, next, at);
 		return benchDelta(prev, next, model, at);
 	};
+
+	// A full model queue at NVIDIA is retried after a pause, against a time
+	// budget instead of MAX_ATTEMPTS (see queue-full.ts).
+	const queueBudgetEnd = now() + (deps.queueRetryBudgetMs ?? QUEUE_RETRY_BUDGET_MS);
+	const queueDelay = deps.queueRetryDelayMs ?? ((retry: number) => queueRetryDelayMs(retry));
+	let queueRetries = 0;
 
 	let useInitialCandidates = true;
 	for (let i = 0; i < maxAttempts; i++) {
@@ -363,7 +370,9 @@ export async function runAttempts(options: {
 			outcome.kind === "http" &&
 			(REQUEST_SCOPED.has(outcome.status) ||
 				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
-		const benched = terminalHttpError ? null : applyOutcome(outcome, account);
+		// The queue is the model's, not the key's: do not bench the key.
+		const queueFull = isModelQueueFull(outcome);
+		const benched = terminalHttpError || queueFull ? null : applyOutcome(outcome, account);
 		artifactAttempts.push({
 			upstreamRequest: upstreamArtifact,
 			upstreamResponse: outcomeArtifact(outcome),
@@ -429,6 +438,23 @@ export async function runAttempts(options: {
 			upstreamBody = withTruncationNote(upstreamBody, outcome.retryWith);
 		}
 		lastFailure = { ...clientErr, account };
+
+		if (queueFull) {
+			const delay = queueDelay(queueRetries);
+			if (now() + delay >= queueBudgetEnd) {
+				return failNow(clientErr.failure, clientErr.status, clientErr.message, clientErr.retryAfterSeconds, account, null);
+			}
+			queueRetries += 1;
+			await waitForQueue(delay, input.signal, stream ? options.keepAlive : undefined, options.keepAliveMs);
+			if (input.signal.aborted) {
+				finishCall(deps, prepared, "cancelled", { accountId: account.id, accountLabel: account.label, sticky, firstByteAt }, null, { raw: null, account, firstByteAt });
+				return { kind: "cancelled" };
+			}
+			// Every key may be picked again, and the pause does not use up one
+			// of the MAX_ATTEMPTS: the time budget bounds this path.
+			attempted.delete(account.id);
+			i -= 1;
+		}
 	}
 
 	if (lastFailure !== null) {
