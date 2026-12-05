@@ -60,9 +60,9 @@ export type PipelineDeps = {
 	// Test override; unset reads routing.streamIdleTimeoutMs / the 10 min default.
 	streamIdleTimeoutMs?: number;
 	keepAliveMs?: number;
-	// Test overrides for the full-model-queue retry (see queue-full.ts).
-	queueRetryBudgetMs?: number;
-	queueRetryDelayMs?: (retry: number) => number;
+	// Test overrides for the retry budget and pauses (see retry-wait.ts).
+	retryBudgetMs?: number;
+	retryDelayMs?: (retry: number) => number;
 	// Test override; unset bounds media responses to 64 MiB.
 	mediaBodyLimit?: number;
 };
