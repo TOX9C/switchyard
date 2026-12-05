@@ -176,7 +176,9 @@ export function makeHarness(
 	const map = Array.isArray(executors)
 		? new Map(executors.map((executor) => [executor.provider, executor]))
 		: new Map(executors);
-	const deps: PipelineDeps = { db, secrets, executors: map, recorder, bindings };
+	// No retry budget by default: a test sees one round of attempts, as before
+	// retries learned to wait; retry tests opt in.
+	const deps: PipelineDeps = { db, secrets, executors: map, recorder, bindings, retryBudgetMs: 0 };
 	return { db, dataDir, secrets, recorder, bindings, deps, pipeline: createPipeline(deps) };
 }
 

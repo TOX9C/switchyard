@@ -27,7 +27,7 @@ import {
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
-import { isModelQueueFull, QUEUE_RETRY_BUDGET_MS, queueRetryDelayMs, waitForQueue } from "./queue-full.ts";
+import { isModelQueueFull, RETRY_BUDGET_MS, retryDelayMs, waitForRetry } from "./retry-wait.ts";
 import { readAllText } from "./stream.ts";
 import {
 	benchDelta,
@@ -195,14 +195,35 @@ export async function runAttempts(options: {
 		return benchDelta(prev, next, model, at);
 	};
 
-	// A full model queue at NVIDIA is retried after a pause, against a time
-	// budget instead of MAX_ATTEMPTS (see queue-full.ts).
-	const queueBudgetEnd = now() + (deps.queueRetryBudgetMs ?? QUEUE_RETRY_BUDGET_MS);
-	const queueDelay = deps.queueRetryDelayMs ?? ((retry: number) => queueRetryDelayMs(retry));
-	let queueRetries = 0;
+	// Temporary failures keep the request going until the retry budget runs
+	// out (see retry-wait.ts): the first round still tries up to maxAttempts
+	// keys, then the request rotates keys and waits out benches until the
+	// deadline instead of failing.
+	const deadline = now() + (deps.retryBudgetMs ?? RETRY_BUDGET_MS);
+	const delayFor = deps.retryDelayMs ?? ((retry: number) => retryDelayMs(retry));
+	let pauses = 0;
+	let attempts = 0;
+	const cancelled = (account: Account | null): LoopResult => {
+		finishCall(
+			deps,
+			prepared,
+			"cancelled",
+			{ accountId: account?.id ?? null, accountLabel: account?.label ?? null, sticky, firstByteAt },
+			null,
+			{ raw: null, account, firstByteAt },
+		);
+		return { kind: "cancelled" };
+	};
+	// Pauses ms when the budget covers it; "over" when it does not.
+	const pause = async (ms: number): Promise<"resumed" | "over" | "cancelled"> => {
+		if (now() + ms >= deadline) return "over";
+		pauses += 1;
+		await waitForRetry(ms, input.signal, stream ? options.keepAlive : undefined, options.keepAliveMs);
+		return input.signal.aborted ? "cancelled" : "resumed";
+	};
 
 	let useInitialCandidates = true;
-	for (let i = 0; i < maxAttempts; i++) {
+	for (;;) {
 		const all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
 		useInitialCandidates = false;
 		const untried = all.filter((c) => !attempted.has(c.account.id));
@@ -237,8 +258,22 @@ export async function runAttempts(options: {
 				finishCall(deps, prepared, "cancelled", { sticky, firstByteAt }, null, { raw: null, account: null, firstByteAt });
 				return { kind: "cancelled" };
 			}
-			i -= 1;
 			continue;
+		}
+
+		if (accountToTry === null && all.length > 0) {
+			// Every key was tried this round, or every key is benched: wait
+			// (for the earliest bench to lift, or a backoff step) and go again.
+			const everyoneTried = untried.length === 0;
+			const benchWait = blockedRetryAfterMs !== null && blockedRetryAfterMs > 0 ? blockedRetryAfterMs : null;
+			if (everyoneTried || benchWait !== null) {
+				const waited = await pause(everyoneTried ? delayFor(pauses) : (benchWait ?? 0));
+				if (waited === "cancelled") return cancelled(lastAccount);
+				if (waited === "resumed") {
+					if (everyoneTried) attempted.clear();
+					continue;
+				}
+			}
 		}
 
 		if (accountToTry === null) {
@@ -268,7 +303,7 @@ export async function runAttempts(options: {
 
 		sticky ??= tag;
 		const account = findAccount(candidates, accountToTry);
-		if (account === null) continue;
+		if (account === null) break;
 		attempted.add(account.id);
 		lastAccount = account;
 		options.usage?.notePick(account.id, at);
@@ -438,23 +473,18 @@ export async function runAttempts(options: {
 			upstreamBody = withTruncationNote(upstreamBody, outcome.retryWith);
 		}
 		lastFailure = { ...clientErr, account };
+		attempts += 1;
 
 		if (queueFull) {
-			const delay = queueDelay(queueRetries);
-			if (now() + delay >= queueBudgetEnd) {
-				return failNow(clientErr.failure, clientErr.status, clientErr.message, clientErr.retryAfterSeconds, account, null);
+			// The key is not at fault, so it may be picked again after a pause.
+			const waited = await pause(delayFor(pauses));
+			if (waited === "cancelled") return cancelled(account);
+			if (waited === "resumed") {
+				attempted.delete(account.id);
+				continue;
 			}
-			queueRetries += 1;
-			await waitForQueue(delay, input.signal, stream ? options.keepAlive : undefined, options.keepAliveMs);
-			if (input.signal.aborted) {
-				finishCall(deps, prepared, "cancelled", { accountId: account.id, accountLabel: account.label, sticky, firstByteAt }, null, { raw: null, account, firstByteAt });
-				return { kind: "cancelled" };
-			}
-			// Every key may be picked again, and the pause does not use up one
-			// of the MAX_ATTEMPTS: the time budget bounds this path.
-			attempted.delete(account.id);
-			i -= 1;
 		}
+		if (attempts >= maxAttempts && now() >= deadline) break;
 	}
 
 	if (lastFailure !== null) {
