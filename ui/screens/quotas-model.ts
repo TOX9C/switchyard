@@ -215,6 +215,23 @@ export function axisTicks(w: DateWindow): Axis {
 	return { ticks, centered: false };
 }
 
+// "Today 8 AM", "Tomorrow 8 AM", "Thu 10, 8 AM".
+function dayHour(ms: number, now: number): string {
+	const days = Math.round((startOfDay(ms) - startOfDay(now)) / DAY);
+	const relative = { [-1]: "Yesterday", 0: "Today", 1: "Tomorrow" }[days];
+	return relative === undefined ? `${dayLabel(ms)}, ${hourLabel(ms)}` : `${relative} ${hourLabel(ms)}`;
+}
+
+// What one card's chart covers: "Today 8 AM → Tomorrow 8 AM · 24h" or
+// "Dec 5 – Dec 18 · 14 days".
+export function rangeLabel(w: DateWindow, now: number): string {
+	const hours = Math.round((w.end - w.start) / HOUR);
+	if (hours <= 2 * 24) {
+		return `${dayHour(w.start, now)} → ${dayHour(w.end, now)} · ${hours}h`;
+	}
+	return `${SHORT_DATE.format(w.start)} – ${SHORT_DATE.format(w.end - 1)} · ${windowDays(w).length} days`;
+}
+
 const SHORT_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const DAY_LABEL = new Intl.DateTimeFormat("en-US", { weekday: "short", day: "numeric" });
 const HOUR_LABEL = new Intl.DateTimeFormat("en-US", { hour: "numeric" });

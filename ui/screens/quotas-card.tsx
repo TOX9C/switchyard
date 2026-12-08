@@ -5,7 +5,7 @@ import type { PoolProjection } from "../api/types.ts";
 import { Card, ProviderLogo, providerLabel } from "../components.tsx";
 import { formatRelative, UNKNOWN } from "../format.ts";
 import { QuotaChart, type ChartData, type XY } from "./quotas-chart.tsx";
-import { chartWindow, dayTime, formatCountdown, poolTitle, providerAccent, shortDate, type ChartMode, type DateWindow, type ViewPrefs } from "./quotas-model.ts";
+import { chartWindow, dayTime, rangeLabel, formatCountdown, poolTitle, providerAccent, shortDate, type ChartMode, type DateWindow, type ViewPrefs } from "./quotas-model.ts";
 import {
 	forecastDrain,
 	forecastPool,
@@ -158,6 +158,7 @@ export function PoolCard(props: {
 					<h3 title={pool.pool}>{title}</h3>
 					<span class="q-card-sub">{pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</span>
 					{stale && <span class="q-card-stale">Stale snapshot · last sampled {formatRelative(pool.latestAt, now)}</span>}
+					<span class="q-card-range" title="Time span this chart covers">{rangeLabel(w, now)}</span>
 				</header>
 				<div class="q-card-top">
 					<p class="q-big">
