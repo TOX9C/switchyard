@@ -1,6 +1,6 @@
 import { createDecipheriv } from "node:crypto";
 import {
-	closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmdirSync, statSync,
+	closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -204,6 +204,13 @@ function readOldKey(toDir: string): string {
 export function runImport(options: ImportOptions): ImportCounts | null {
 	const dbPath = resolve(options.toDir, "switchyard.db");
 	const pendingPath = `${dbPath}.import-pending`;
+	const inputsPath = join(pendingPath, "inputs.json");
+	const tempInputsPath = join(pendingPath, "inputs.tmp");
+	const clearPending = () => {
+		rmSync(inputsPath, { force: true });
+		rmSync(tempInputsPath, { force: true });
+		rmdirSync(pendingPath);
+	};
 	const pending = lstatSync(pendingPath, { throwIfNoEntry: false });
 	if (pending !== undefined && !pending.isDirectory()) {
 		throw new Error(`unexpected legacy import marker at ${pendingPath}; see docs/cutover.md`);
@@ -211,11 +218,12 @@ export function runImport(options: ImportOptions): ImportCounts | null {
 	const hasSource = statSync(options.fromDb, { throwIfNoEntry: false }) !== undefined;
 	if (pending === undefined && options.startup && !hasSource) return null;
 
-	if (lstatSync(dbPath, { throwIfNoEntry: false }) !== undefined) {
+	const targetExists = lstatSync(dbPath, { throwIfNoEntry: false }) !== undefined;
+	if (targetExists) {
 		// A marked target may need SQLite to recover a hot journal before reading.
 		using db = new DatabaseSync(dbPath, { readOnly: pending === undefined });
 		if (isComplete(db)) {
-			if (pending !== undefined) rmdirSync(pendingPath);
+			if (pending !== undefined) clearPending();
 			return null;
 		}
 		if (hasApplicationData(db)) {
@@ -229,6 +237,17 @@ export function runImport(options: ImportOptions): ImportCounts | null {
 		}
 	}
 	if (!hasSource) throw new Error(`legacy database ${options.fromDb} is missing; see docs/cutover.md`);
+	const inputs = JSON.stringify({
+		fromDb: resolve(options.fromDb),
+		fromLogs: resolve(options.fromLogs ?? join(dirname(options.fromDb), "logs.sqlite")),
+	});
+	const hasInputs = existsSync(inputsPath);
+	if (hasInputs && readFileSync(inputsPath, "utf8") !== inputs) {
+		throw new Error(`pending legacy import at ${dbPath} belongs to a different source; retry the original import`);
+	}
+	if (targetExists && !hasInputs) {
+		throw new Error(`pending legacy import at ${dbPath} has no recorded source; see docs/cutover.md`);
+	}
 
 	const env = options.env ?? process.env;
 	const oldBox = loadOldBox(options.startup ? readOldKey(options.toDir) : env.OLD_SECRET_KEY);
@@ -236,6 +255,16 @@ export function runImport(options: ImportOptions): ImportCounts | null {
 	if (pending === undefined) {
 		mkdirSync(dirname(dbPath), { recursive: true });
 		mkdirSync(pendingPath, { mode: 0o700 });
+	}
+	if (!hasInputs) {
+		writeFileSync(tempInputsPath, inputs, { mode: 0o600, flush: true });
+		renameSync(tempInputsPath, inputsPath);
+	}
+	const marker = openSync(pendingPath, "r");
+	try {
+		fsyncSync(marker);
+	} finally {
+		closeSync(marker);
 	}
 	// Persist ownership before SQLite can create a target that looks unmarked.
 	const dir = openSync(dirname(dbPath), "r");
@@ -246,7 +275,7 @@ export function runImport(options: ImportOptions): ImportCounts | null {
 	}
 
 	const counts = importData(options, dbPath, oldBox, newBox);
-	rmdirSync(pendingPath);
+	clearPending();
 	return counts;
 }
 

@@ -322,6 +322,22 @@ test("startup retries a rolled-back import without changing the legacy files", (
 	db.close();
 });
 
+test("startup cannot resume an interrupted explicit import from a different source", (t) => {
+	const { dir, fromDb, dbPath } = startupFixture(t);
+	const explicitSource = join(dir, "alternate.sqlite");
+	buildOldDb(explicitSource);
+	using old = new DatabaseSync(explicitSource);
+	old.exec("UPDATE credentials SET secret = 'invalid' WHERE key = 'nvidia/main/key-b'");
+	assert.throws(() => runImport({ fromDb: explicitSource, toDir: dir, env: env() }), /unrecognized old sealed secret/);
+	const wrongSource = startup(dir);
+	assert.equal(wrongSource.status, 1, wrongSource.stderr);
+	assert.match(wrongSource.stderr, /pending.*different source/);
+	assert.deepEqual(dumpTables(dbPath).providers, []);
+	assert.ok(existsSync(fromDb));
+	old.prepare("UPDATE credentials SET secret = ? WHERE key = 'nvidia/main/key-b'").run(oldSeal("nvapi-secret-b"));
+	assert.equal(runImport({ fromDb: explicitSource, toDir: dir, env: env() })?.accounts.inserted, 3);
+});
+
 test("startup handles interruption before database creation and after SQLite commit", (t) => {
 	const { dir, dbPath, keyPath, pendingPath } = startupFixture(t);
 	// No target yet: the previous process stopped after claiming ownership.

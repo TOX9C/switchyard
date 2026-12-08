@@ -12,8 +12,23 @@ KEY_FILE="$DATA_DIR/switchyard-secret.key"
 
 if [ -z "${SWITCHYARD_SECRET_KEY:-}" ]; then
 	if [ ! -f "$KEY_FILE" ]; then
-		umask 077
-		head -c 32 /dev/urandom | base64 >"$KEY_FILE"
+		node --input-type=module - "$KEY_FILE" <<'NODE'
+import { randomBytes } from 'node:crypto';
+import { closeSync, fsyncSync, linkSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+const path = process.argv[2];
+const temp = `${path}.${randomBytes(8).toString('hex')}.tmp`;
+writeFileSync(temp, `${randomBytes(32).toString('base64')}\n`, { flag: 'wx', mode: 0o600, flush: true });
+try {
+	try { linkSync(temp, path); }
+	catch (error) { if (error.code !== 'EEXIST') throw error; }
+} finally {
+	unlinkSync(temp);
+}
+const dir = openSync(dirname(path), 'r');
+try { fsyncSync(dir); } finally { closeSync(dir); }
+NODE
 		echo "[entrypoint] generated new secret key at $KEY_FILE"
 	fi
 	SWITCHYARD_SECRET_KEY="$(tr -d '\n' <"$KEY_FILE")"

@@ -116,9 +116,11 @@ dashboard.
 The importer creates `switchyard.db.import-pending` in the data directory
 before opening a new target. Run only one instance against the volume during
 cutover, and keep both keys and all legacy inputs in place. If the process stops
-before SQLite commits, restart with the same volume and keys. An empty target
-with a pending marker is safe to retry. If SQLite committed before the process
-stopped, startup clears the leftover marker without replaying the import.
+before SQLite commits, restart with the same volume and keys (or rerun the same
+explicit import command). The marker records the input paths; startup will not
+substitute its default files for an interrupted explicit import.
+If SQLite committed before the process stopped, startup clears the leftover
+marker without replaying the import.
 Do not start an older image against a pending target: it can mistake the
 target file for a completed import.
 Log artifact files are best-effort and outside the SQLite transaction; a retry
