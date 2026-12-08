@@ -44,10 +44,11 @@ type RivaConstructor = new (
 	options?: Record<string, unknown>,
 ) => RivaClient;
 
-let sharedClient: RivaClient | undefined;
+let clients: Map<string | null, RivaClient> | undefined;
+let Riva: RivaConstructor | undefined;
 
-function rivaClient(): RivaClient {
-	if (sharedClient !== undefined) return sharedClient;
+function clientConstructor(): RivaConstructor {
+	if (Riva !== undefined) return Riva;
 	const definition = loadSync(fileURLToPath(new URL("./riva_asr.proto", import.meta.url)), {
 		defaults: true,
 		oneofs: true,
@@ -55,12 +56,27 @@ function rivaClient(): RivaClient {
 	const root = loadPackageDefinition(definition) as unknown as {
 		nvidia: { riva: { asr: { RivaSpeechRecognition: RivaConstructor } } };
 	};
-	const Client = root.nvidia.riva.asr.RivaSpeechRecognition;
-	sharedClient = new Client(RIVA_TARGET, credentials.createSsl(), {
+	Riva = root.nvidia.riva.asr.RivaSpeechRecognition;
+	return Riva;
+}
+
+function rivaClient(proxyUrl: string | null): RivaClient {
+	clients ??= new Map();
+	let client = clients.get(proxyUrl);
+	if (client !== undefined) return client;
+	const Client = clientConstructor();
+	client = new Client(proxyUrl === null ? RIVA_TARGET : new URL(proxyUrl).host, credentials.createSsl(), {
 		"grpc.max_send_message_length": MEDIA_BODY_LIMIT,
 		"grpc.max_receive_message_length": MEDIA_BODY_LIMIT,
+		"grpc.enable_http_proxy": 0,
+		// grpc-js uses the channel target as the proxy address, but verifies TLS against the CONNECT target.
+		...(proxyUrl === null ? {} : {
+			"grpc.http_connect_target": `dns:${RIVA_TARGET}`,
+			"grpc.default_authority": RIVA_TARGET,
+		}),
 	});
-	return sharedClient;
+	clients.set(proxyUrl, client);
+	return client;
 }
 
 function jsonResponse(status: number, value: unknown): UpstreamResponse {
@@ -123,11 +139,13 @@ function abortReason(signal: AbortSignal): unknown {
 export async function recognizeSpeech(
 	call: UpstreamCall,
 	ctx: ExecuteContext,
-	client: RivaClient = rivaClient(),
+	client?: RivaClient,
+	proxyUrl: string | null = null,
 ): Promise<UpstreamResponse> {
 	if (typeof call.body !== "object" || call.body === null) return jsonResponse(400, { error: { message: "ASR body must be an object" } });
 	const body = call.body as Record<string, unknown>;
 	if (typeof body.audio !== "string") return jsonResponse(400, { error: { message: "audio is required" } });
+	client ??= rivaClient(proxyUrl);
 	const audio = Buffer.from(body.audio, "base64");
 	const request: RivaRequest = {
 		config: {

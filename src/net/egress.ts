@@ -68,6 +68,7 @@ export type EgressRouterDeps = {
 
 export type EgressRouter = {
 	fetchFor(provider: string): UpstreamFetch;
+	proxyFor(provider: string): string | null;
 };
 
 export function createEgressRouter(deps: EgressRouterDeps): EgressRouter {
@@ -80,14 +81,18 @@ export function createEgressRouter(deps: EgressRouterDeps): EgressRouter {
 		}
 		return fetchFn;
 	};
+	const proxyFor = (provider: string): string | null => {
+		if ((deps.routes().get(provider) ?? DIRECT).kind === "direct") return null;
+		const nodes = deps.nodes();
+		if (nodes.kind === "unavailable") throw new EgressUnavailableError(nodes.reason);
+		return nodes.proxyUrl;
+	};
 	return {
+		proxyFor,
 		fetchFor(provider) {
 			return async (url, init) => {
-				const route = deps.routes().get(provider) ?? DIRECT;
-				if (route.kind === "direct") return directFetch(url, init);
-				const nodes = deps.nodes();
-				if (nodes.kind === "unavailable") throw new EgressUnavailableError(nodes.reason);
-				return viaProxy(nodes.proxyUrl)(url, init);
+				const proxyUrl = proxyFor(provider);
+				return (proxyUrl === null ? directFetch : viaProxy(proxyUrl))(url, init);
 			};
 		},
 	};

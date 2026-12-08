@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readNodes, testNodes } from "../../src/net/mihomo-status.ts";
+import { MihomoControllerError, readNodes, testNodes } from "../../src/net/mihomo-status.ts";
 
 const PROBE = "https://integrate.api.nvidia.com/v1/models";
 
@@ -20,7 +20,7 @@ function controller(responses: Record<string, unknown>) {
 const provider = {
 	updatedAt: "2026-12-08T11:04:24+03:00",
 	proxies: [
-		{ name: "🇺🇸 a", type: "Vless", alive: true, extra: { [PROBE]: { history: [{ delay: 900 }, { delay: 310 }] } }, history: [{ delay: 5 }] },
+		{ name: "🇺🇸 a", type: "Vless", alive: true, extra: { [PROBE]: { alive: true, history: [{ delay: 900 }, { delay: 310 }] } }, history: [{ delay: 5 }] },
 		{ name: "🇺🇸 b", type: "Trojan", alive: false, extra: {}, history: [{ delay: 0 }] },
 		{ junk: true },
 	],
@@ -49,13 +49,21 @@ test("a placeholder pick with every node down reads as no current node", async (
 	assert.equal((await readNodes(get)).current, null);
 });
 
+test("aggregate health does not admit a node without an NVIDIA probe", async () => {
+	const { get } = controller({
+		"/proxies/switchyard": { now: "node", all: ["node"] },
+		"/providers/proxies/subscription": { proxies: [{ name: "node", alive: true, history: [{ delay: 2 }] }] },
+	});
+	assert.equal((await readNodes(get)).current, null);
+});
+
 test("testing nodes probes the group and survives an all-timeout answer", async () => {
 	const { get, paths } = controller({
-		"/group/switchyard/delay": new Error("HTTP 504 all proxies timeout"),
+		"/group/switchyard/delay": new MihomoControllerError(504),
 		"/proxies/switchyard": { now: "🇺🇸 a", all: ["🇺🇸 a"] },
 		"/providers/proxies/subscription": provider,
 	});
 	const view = await testNodes(get);
 	assert.equal(view.current, "🇺🇸 a");
-	assert.equal(paths[0], `/group/switchyard/delay?url=${encodeURIComponent(PROBE)}&timeout=5000`);
+	assert.equal(paths[0], `/group/switchyard/delay?url=${encodeURIComponent(PROBE)}&timeout=5000&expected=200%2F401%2F405`);
 });

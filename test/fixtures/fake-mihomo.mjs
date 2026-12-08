@@ -10,6 +10,8 @@ const dir = arg("-d");
 const config = readFileSync(arg("-f"), "utf8");
 const port = Number(/external-controller: "127\.0\.0\.1:(\d+)"/.exec(config)?.[1]);
 const secret = JSON.parse(/secret: (".*")/.exec(config)?.[1] ?? '""');
+const mixedPort = Number(/^port: (\d+)/m.exec(config)?.[1]);
+const probe = "https://integrate.api.nvidia.com/v1/models";
 
 const server = createServer((req, res) => {
 	if (req.headers.authorization !== `Bearer ${secret}`) {
@@ -17,6 +19,11 @@ const server = createServer((req, res) => {
 		return;
 	}
 	res.setHeader("content-type", "application/json");
+	if (req.url === "/configs") return res.end(JSON.stringify({ port: mixedPort }));
+	if (req.url === "/proxies/switchyard") return res.end(JSON.stringify({ all: ["test-node"], now: "test-node", emptyFallback: "REJECT" }));
+	if (req.url === "/providers/proxies/subscription") return res.end(JSON.stringify({ proxies: [
+		{ name: "test-node", alive: true, extra: { [probe]: { alive: true, history: [{ delay: 25 }] } } },
+	] }));
 	res.end(JSON.stringify({ version: "fake", path: req.url }));
 });
 server.listen(port, "127.0.0.1");

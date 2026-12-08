@@ -16,6 +16,7 @@ import {
 	type Draft,
 	type FieldSpec,
 } from "./settings-model.ts";
+import { NetworkGroup } from "./settings-network.tsx";
 import { PricingGroup } from "./settings-pricing.tsx";
 import { Banner, Group, IntField, Row, SaveBar } from "./settings-rows.tsx";
 
@@ -179,12 +180,8 @@ export function SettingsScreen(): JSX.Element {
 								))}
 							</Group>
 						)}
-						<Group title="Retention">
-							{RETENTION_FIELDS.map(row)}
-							<Row label="Upstream proxy" help="Set with SWITCHYARD_UPSTREAM_PROXY in the environment; restart to change.">
-								<span class="srow-value">Environment</span>
-							</Row>
-						</Group>
+						<NetworkGroup />
+						<Group title="Retention">{RETENTION_FIELDS.map(row)}</Group>
 					</>
 				)}
 

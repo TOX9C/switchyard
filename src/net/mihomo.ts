@@ -5,8 +5,11 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Agent, fetch as localFetch } from "undici";
 import type { NodesEndpoint } from "./egress.ts";
-import { buildMihomoConfig } from "./mihomo-config.ts";
+import { buildMihomoConfig, NODES_GROUP } from "./mihomo-config.ts";
+import { MihomoControllerError, readNodes, testNodes, type NodesView } from "./mihomo-status.ts";
 
 export type MihomoState =
 	| { status: "off"; reason: string }
@@ -33,6 +36,7 @@ export type MihomoSupervisor = {
 	nodes(): NodesEndpoint;
 	apply(settings: MihomoSettings | null): Promise<void>;
 	stop(): Promise<void>;
+	readNodes(probe?: boolean): Promise<NodesView>;
 	// GET on mihomo's loopback controller; throws unless running.
 	controller(path: string, timeoutMs?: number): Promise<unknown>;
 };
@@ -42,7 +46,8 @@ export const DEFAULT_CONTROLLER_PORT = 9091;
 const NO_SUBSCRIPTION = "no subscription configured";
 // A run this long resets the restart backoff.
 const STABLE_RUN_MS = 30_000;
-const TAIL_LINES = 5;
+const NODE_REFRESH_MS = 3_000;
+const LOOPBACK = new Agent();
 
 export function resolveMihomoBin(env: NodeJS.ProcessEnv = process.env): string {
 	const configured = env.SWITCHYARD_MIHOMO_BIN?.trim();
@@ -55,18 +60,13 @@ function writePrivate(path: string, content: string): void {
 	chmodSync(path, 0o600);
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-function exited(child: ChildProcess): Promise<void> {
-	if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-	return new Promise((resolve) => child.once("exit", () => resolve()));
-}
-
 async function kill(child: ChildProcess): Promise<void> {
-	const done = exited(child);
+	if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+	const done = Promise.withResolvers<void>();
+	child.once("exit", () => done.resolve());
 	child.kill("SIGTERM");
 	const forced = setTimeout(() => child.kill("SIGKILL"), 3_000);
-	await done;
+	await done.promise;
 	clearTimeout(forced);
 }
 
@@ -88,16 +88,22 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 	let generation = 0;
 	let restartTimer: NodeJS.Timeout | null = null;
 	let failures = 0;
-	let tail: string[] = [];
+	let pending = Promise.resolve();
+	let nodeReady = false;
+	let readinessVersion = 0;
 
 	const controller = async (path: string, timeoutMs = 5_000): Promise<unknown> => {
-		const res = await fetch(`http://127.0.0.1:${controllerPort}${path}`, {
+		const res = await localFetch(`http://127.0.0.1:${controllerPort}${path}`, {
+			dispatcher: LOOPBACK,
 			headers: { authorization: `Bearer ${secret}` },
+			redirect: "error",
 			signal: AbortSignal.timeout(timeoutMs),
 		});
-		const text = await res.text();
-		if (!res.ok) throw new Error(`mihomo controller ${path}: HTTP ${res.status} ${text.slice(0, 200)}`);
-		return text === "" ? null : (JSON.parse(text) as unknown);
+		if (!res.ok) {
+			await res.body?.cancel();
+			throw new MihomoControllerError(res.status);
+		}
+		return res.json();
 	};
 
 	const fail = (error: string): void => {
@@ -115,17 +121,44 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 		restartTimer.unref?.();
 	};
 
+	const watchNodes = async (proc: ChildProcess): Promise<void> => {
+		while (child === proc) {
+			const version = readinessVersion;
+			let ready = false;
+			try { ready = (await readNodes(controller)).current !== null; } catch { /* fail closed */ }
+			if (child !== proc) return;
+			// Preserve a newer on-demand status read if the UI finished one while polling.
+			if (version === readinessVersion) nodeReady = ready;
+			await sleep(NODE_REFRESH_MS, undefined, { ref: false });
+		}
+	};
+
 	const waitReady = async (gen: number, proc: ChildProcess): Promise<void> => {
 		const deadline = now() + readyTimeoutMs;
-		while (gen === generation && proc.exitCode === null && proc.signalCode === null) {
+		while (gen === generation && child === proc) {
 			try {
-				await controller("/version", 1_000);
-				if (gen !== generation || proc.pid === undefined) return;
+				const [config, group] = await Promise.all([controller("/configs", 1_000), controller(`/proxies/${NODES_GROUP}`, 1_000)]);
+				if (gen !== generation || child !== proc || proc.pid === undefined) return;
+				if (group !== null && typeof group === "object" && (!("emptyFallback" in group) || group.emptyFallback !== "REJECT")) {
+					await enqueue(async () => {
+						if (child !== proc) return;
+						fail("mihomo needs a core that supports REJECT fallback (v1.19.32 or newer).");
+						await halt();
+					});
+					return;
+				}
+				if (group === null || typeof group !== "object" || config === null || typeof config !== "object"
+					|| !("port" in config) || config.port !== mixedPort) {
+					throw new Error("mihomo HTTP proxy is not ready");
+				}
 				state = { status: "running", pid: proc.pid };
+				void watchNodes(proc);
 				return;
-			} catch {
+			} catch (error) {
+				if (gen !== generation || child !== proc) return;
 				if (now() >= deadline) {
-					fail(`mihomo controller did not answer within ${readyTimeoutMs} ms`);
+					fail(error instanceof MihomoControllerError ? `mihomo controller did not become ready (HTTP ${error.status}).`
+						: `mihomo did not start the controller and HTTP proxy on port ${mixedPort} within ${readyTimeoutMs} ms.`);
 					proc.kill("SIGKILL");
 					return;
 				}
@@ -136,16 +169,17 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 
 	const start = (gen: number): void => {
 		state = { status: "starting" };
-		tail = [];
+		nodeReady = false;
 		const startedAt = now();
-		const proc = spawn(bin, ["-d", dir, "-f", configPath], { stdio: ["ignore", "pipe", "pipe"] });
+		// Child output may contain the tokenized subscription URL. Never log or serve it.
+		const proc = spawn(bin, ["-d", dir, "-f", configPath], {
+			stdio: "ignore",
+			env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, TZ: process.env.TZ },
+		});
 		child = proc;
-		const remember = (chunk: Buffer): void => {
-			const lines = chunk.toString("utf8").split("\n").map((l) => l.trim()).filter((l) => l !== "");
-			tail = [...tail, ...lines].slice(-TAIL_LINES);
-		};
-		proc.stdout?.on("data", remember);
-		proc.stderr?.on("data", remember);
+		const killOnExit = () => proc.kill("SIGKILL");
+		process.once("exit", killOnExit);
+		proc.once("close", () => process.removeListener("exit", killOnExit));
 		// Only the current child's death changes state: halt() and a spawn
 		// error both clear `child` first.
 		proc.once("error", (error: NodeJS.ErrnoException) => {
@@ -158,9 +192,8 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 			if (child !== proc) return;
 			child = null;
 			if (now() - startedAt >= STABLE_RUN_MS) failures = 0;
-			const last = tail.at(-1);
 			if (state.status !== "failed") {
-				fail(`mihomo exited (${signal ?? `code ${code}`})${last === undefined ? "" : `: ${last}`}`);
+				fail(`mihomo exited (${signal ?? `code ${code}`})`);
 			}
 			scheduleRestart(gen);
 		});
@@ -174,6 +207,7 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 			restartTimer = null;
 		}
 		const running = child;
+		nodeReady = false;
 		child = null;
 		if (running !== null) await kill(running);
 	};
@@ -188,14 +222,42 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 		writePrivate(marker, digest);
 	};
 
-	process.once("exit", () => child?.kill("SIGKILL"));
+	const enqueue = (run: () => Promise<void>): Promise<void> => {
+		const result = pending.then(run);
+		pending = result.catch(() => {});
+		return result;
+	};
+	const applyConfig = async (settings: MihomoSettings | null): Promise<void> => {
+		state = { status: "starting" };
+		await halt();
+		failures = 0;
+		try {
+			if (settings === null) {
+				for (const path of [configPath, join(dir, "subscription.yaml"), join(dir, "subscription.url-sha256")]) {
+					rmSync(path, { force: true });
+				}
+				state = { status: "off", reason: NO_SUBSCRIPTION };
+				return;
+			}
+			mkdirSync(dir, { recursive: true, mode: 0o700 });
+			chmodSync(dir, 0o700);
+			resetCacheOnNewUrl(settings.subscriptionUrl);
+			writePrivate(configPath, buildMihomoConfig({ mixedPort, controllerPort, secret, ...settings }));
+		} catch {
+			fail("Cannot update the private mihomo config directory.");
+			return;
+		}
+		start(generation);
+	};
 
 	return {
 		state: () => state,
 		nodes() {
 			switch (state.status) {
 				case "running":
-					return { kind: "ready", proxyUrl: `http://127.0.0.1:${mixedPort}` };
+					return nodeReady
+						? { kind: "ready", proxyUrl: `http://127.0.0.1:${mixedPort}` }
+						: { kind: "unavailable", reason: "no healthy subscription node for NVIDIA; check Settings → Network" };
 				case "off":
 					return { kind: "unavailable", reason: `mihomo not running (${state.reason})` };
 				case "starting":
@@ -204,26 +266,20 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 					return { kind: "unavailable", reason: `mihomo failed: ${state.error}` };
 			}
 		},
-		async apply(settings) {
-			await halt();
-			failures = 0;
-			if (settings === null) {
-				state = { status: "off", reason: NO_SUBSCRIPTION };
-				return;
-			}
-			try {
-				mkdirSync(dir, { recursive: true, mode: 0o700 });
-				resetCacheOnNewUrl(settings.subscriptionUrl);
-				writePrivate(configPath, buildMihomoConfig({ mixedPort, controllerPort, secret, ...settings }));
-			} catch (error) {
-				fail(`cannot write mihomo config: ${error instanceof Error ? error.message : String(error)}`);
-				return;
-			}
-			start(generation);
-		},
-		async stop() {
-			await halt();
+		apply: (settings) => enqueue(() => applyConfig(settings)),
+		stop: () => enqueue(async () => {
 			state = { status: "off", reason: "Switchyard is shutting down" };
+			await halt();
+		}),
+		async readNodes(probe = false) {
+			const proc = child;
+			if (state.status !== "running" || proc === null) throw new Error("mihomo is not running");
+			const view = await (probe ? testNodes : readNodes)(controller);
+			if (child === proc) {
+				readinessVersion += 1;
+				nodeReady = view.current !== null;
+			}
+			return view;
 		},
 		controller(path, timeoutMs) {
 			if (state.status !== "running") return Promise.reject(new Error("mihomo is not running"));

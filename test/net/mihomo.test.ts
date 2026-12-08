@@ -75,7 +75,7 @@ test("off until a subscription is applied, and nodes say why", async (t) => {
 test("apply starts mihomo with a private config and reports running once the controller answers", async (t) => {
 	const { sup, dataDir } = await supervisor(t);
 	await sup.apply(SETTINGS);
-	const running = await until(sup, (s) => s.status === "running");
+	const running = await until(sup, (s) => s.status === "running" && sup.nodes().kind === "ready");
 	assert.equal(running.status, "running");
 	assert.equal(sup.nodes().kind, "ready");
 	assert.deepEqual(await sup.controller("/version"), { version: "fake", path: "/version" });
@@ -93,7 +93,7 @@ test("a crash is reported, then mihomo is restarted", async (t) => {
 	// The marker is read at startup, so restart once by re-applying.
 	await sup.apply(SETTINGS);
 	const failed = await until(sup, (s) => s.status === "failed");
-	assert.match(failed.status === "failed" ? failed.error : "", /mihomo exited \(code 3\): fatal: fake crash/);
+	assert.match(failed.status === "failed" ? failed.error : "", /mihomo exited \(code 3\)$/);
 	const second = await until(sup, (s) => s.status === "running");
 	assert.ok(first.status === "running" && second.status === "running" && first.pid !== second.pid);
 });
@@ -111,11 +111,15 @@ test("stop kills the child and turns egress off", async (t) => {
 });
 
 test("clearing the subscription stops mihomo", async (t) => {
-	const { sup } = await supervisor(t);
+	const { sup, dataDir } = await supervisor(t);
 	await sup.apply(SETTINGS);
 	await until(sup, (s) => s.status === "running");
+	const privateDir = join(dataDir, "mihomo");
+	writeFileSync(join(privateDir, "subscription.yaml"), "proxies: []\n");
 	await sup.apply(null);
 	assert.deepEqual(sup.state(), { status: "off", reason: "no subscription configured" });
+	assert.equal(existsSync(join(privateDir, "config.yaml")), false);
+	assert.equal(existsSync(join(privateDir, "subscription.yaml")), false);
 });
 
 test("a missing binary fails with a clear error and no restart loop", async (t) => {
@@ -138,4 +142,13 @@ test("a new subscription URL drops the cached subscription file", async (t) => {
 	assert.ok(existsSync(cache), "same URL keeps the cache");
 	await sup.apply({ ...SETTINGS, subscriptionUrl: "https://other.example.com/s" });
 	assert.ok(!existsSync(cache), "new URL drops the cache");
+});
+
+test("overlapping applies leave only the latest config running", async (t) => {
+	const { sup, dataDir } = await supervisor(t);
+	await sup.apply(SETTINGS);
+	await until(sup, (s) => s.status === "running");
+	await Promise.all([sup.apply({ ...SETTINGS, filter: "JP" }), sup.apply(null)]);
+	assert.equal(sup.state().status, "off");
+	assert.equal(existsSync(join(dataDir, "mihomo", "config.yaml")), false);
 });

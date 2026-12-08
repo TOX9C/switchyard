@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createMihomoSupervisor } from "../../src/net/mihomo.ts";
+import type { MihomoSupervisor } from "../../src/net/mihomo.ts";
 import { readNodes } from "../../src/net/mihomo-status.ts";
+import { ProxyAgent, fetch as proxyFetch } from "undici";
 
 const BIN = [process.env.SWITCHYARD_TEST_MIHOMO_BIN, "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"].find(
 	(p): p is string => p !== undefined && p !== "" && existsSync(p),
@@ -20,6 +22,15 @@ const SUBSCRIPTION = `proxies:
   - {name: "🇯🇵 dead-c", type: socks5, server: 127.0.0.1, port: 3}
   - {name: "🇺🇸 web", type: http, server: 127.0.0.1, port: 4}
 `;
+
+const READY_LIMIT_MS = 5_000;
+
+async function waitForController(sup: MihomoSupervisor): Promise<void> {
+	const deadline = Date.now() + READY_LIMIT_MS;
+	// This runs a real child process; poll its readiness, not a guessed startup delay.
+	while (sup.state().status === "starting" && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(sup.state().status, "running", JSON.stringify(sup.state()));
+}
 
 async function freePort(): Promise<number> {
 	const server = createServer();
@@ -49,11 +60,35 @@ test("real mihomo loads the subscription through the filters and its controller 
 		filter: "🇺🇸",
 		excludeFilter: "48e0fb8c",
 	});
-	const deadline = Date.now() + 15_000;
-	while (sup.state().status !== "running" && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-	assert.equal(sup.state().status, "running", JSON.stringify(sup.state()));
+	await waitForController(sup);
 
-	const view = await readNodes((path, ms) => sup.controller(path, ms));
+	let view = await readNodes(sup.controller);
+	const deadline = Date.now() + READY_LIMIT_MS;
+	while (view.nodes.length === 0 && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		view = await readNodes(sup.controller);
+	}
 	assert.deepEqual(view.nodes.map((n) => n.name), ["🇺🇸 dead-a"]);
 	assert.equal(view.current, null);
+});
+
+test("real mihomo cannot send traffic direct when the node group is empty", { skip: BIN === undefined ? "no mihomo binary" : false }, async (t) => {
+	const dataDir = mkdtempSync(join(tmpdir(), "switchyard-mihomo-closed-"));
+	const upstream = createHttpServer((_req, res) => res.end("direct"));
+	await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+	const mixedPort = await freePort();
+	const sup = createMihomoSupervisor({ dataDir, bin: BIN, mixedPort, controllerPort: await freePort(), log: () => {} });
+	const proxy = new ProxyAgent(`http://127.0.0.1:${mixedPort}`);
+	t.after(async () => {
+		await proxy.destroy();
+		await sup.stop();
+		upstream.close();
+		rmSync(dataDir, { recursive: true, force: true });
+	});
+	await sup.apply({ subscriptionUrl: `http://127.0.0.1:${await freePort()}/offline`, filter: "does-not-match", excludeFilter: "" });
+	await waitForController(sup);
+	assert.equal(sup.nodes().kind, "unavailable");
+	const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+	assert.equal(await (await fetch(url)).text(), "direct");
+	await assert.rejects(proxyFetch(url, { dispatcher: proxy, signal: AbortSignal.timeout(1_000) }), (error: unknown) => error instanceof TypeError);
 });

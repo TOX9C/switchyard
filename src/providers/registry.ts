@@ -9,6 +9,7 @@ import type { Executor } from "./types.ts";
 export type CreateExecutorsDeps = {
 	// Per-provider fetch from the egress router (src/net/egress.ts).
 	fetchFor?: (provider: ProviderId) => UpstreamFetch;
+	proxyFor?: (provider: ProviderId) => string | null;
 	// One fetch for every executor; tests inject a stub here.
 	fetch?: UpstreamFetch;
 };
@@ -40,6 +41,7 @@ export function createExecutors(
 		NVIDIA_PROVIDER_ID,
 		createNvidiaExecutor({
 			fetchFn: fetchFor(NVIDIA_PROVIDER_ID),
+			proxyUrl: () => deps.proxyFor?.(NVIDIA_PROVIDER_ID) ?? null,
 			...(nvidia?.baseUrl === null || nvidia?.baseUrl === undefined ? {} : { baseUrl: nvidia.baseUrl }),
 			...(nvidia?.defaultProtocol == null ? {} : { defaultProtocol: nvidia.defaultProtocol }),
 		}),

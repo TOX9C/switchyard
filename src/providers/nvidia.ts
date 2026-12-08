@@ -45,6 +45,7 @@ export function createNvidiaExecutor(options: {
 	baseUrl?: string;
 	defaultProtocol?: Protocol;
 	recognizeFn?: typeof recognizeSpeech;
+	proxyUrl?: () => string | null;
 }): Executor {
 	const base = createApiKeyExecutor({
 		provider: NVIDIA_PROVIDER_ID,
@@ -62,7 +63,7 @@ export function createNvidiaExecutor(options: {
 		encodeBody: encodeNvidiaBody,
 		fetchFn: options.fetchFn,
 	});
-	const recognize = options.recognizeFn ?? recognizeSpeech;
+	const recognize = options.recognizeFn ?? ((call, ctx) => recognizeSpeech(call, ctx, undefined, options.proxyUrl?.() ?? null));
 	return {
 		...base,
 		execute(call, ctx) {

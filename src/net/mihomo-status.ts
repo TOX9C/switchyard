@@ -1,9 +1,18 @@
 // Reads the nodes view from mihomo's controller: the url-test group's pick
 // and each subscription node's last probe delay. Controller JSON is external
 // data, so every field is checked before use.
-import { NODES_GROUP, PROBE_URL, SUBSCRIPTION_PROVIDER } from "./mihomo-config.ts";
+import { NODES_GROUP, PROBE_STATUS, PROBE_URL, SUBSCRIPTION_PROVIDER } from "./mihomo-config.ts";
 
 export type ControllerGet = (path: string, timeoutMs?: number) => Promise<unknown>;
+
+export class MihomoControllerError extends Error {
+	readonly status: number;
+
+	constructor(status: number) {
+		super(`mihomo controller HTTP ${status}`);
+		this.status = status;
+	}
+}
 
 export type NodeView = { name: string; type: string; alive: boolean; delayMs: number | null };
 
@@ -32,12 +41,11 @@ function lastDelay(history: unknown): number | null {
 function nodeView(raw: unknown): NodeView | null {
 	if (!isObject(raw) || typeof raw.name !== "string") return null;
 	const probe = isObject(raw.extra) ? raw.extra[PROBE_URL] : undefined;
-	const history = isObject(probe) ? probe.history : raw.history;
 	return {
 		name: raw.name,
 		type: typeof raw.type === "string" ? raw.type : "",
-		alive: raw.alive === true,
-		delayMs: lastDelay(history),
+		alive: isObject(probe) ? probe.alive === true : raw.alive === true,
+		delayMs: isObject(probe) ? lastDelay(probe.history) : null,
 	};
 }
 
@@ -49,10 +57,10 @@ export async function readNodes(get: ControllerGet): Promise<NodesView> {
 	const members = isObject(group) && Array.isArray(group.all) ? group.all : [];
 	const now = isObject(group) && typeof group.now === "string" ? group.now : null;
 	const proxies = isObject(provider) && Array.isArray(provider.proxies) ? provider.proxies : [];
+	const nodes = proxies.map(nodeView).filter((n): n is NodeView => n !== null);
 	return {
-		// With every node down mihomo reports a placeholder such as COMPATIBLE.
-		current: now !== null && members.includes(now) ? now : null,
-		nodes: proxies.map(nodeView).filter((n): n is NodeView => n !== null),
+		current: now !== null && members.includes(now) && nodes.some((node) => node.name === now && node.alive && node.delayMs !== null) ? now : null,
+		nodes,
 		updatedAt: isObject(provider) && typeof provider.updatedAt === "string" ? provider.updatedAt : null,
 	};
 }
@@ -61,7 +69,11 @@ export async function readNodes(get: ControllerGet): Promise<NodesView> {
 // mihomo answers with an error when every node times out, which is a result,
 // not a failure, so only the read that follows can fail.
 export async function testNodes(get: ControllerGet): Promise<NodesView> {
-	const query = new URLSearchParams({ url: PROBE_URL, timeout: String(TEST_TIMEOUT_MS) });
-	await get(`/group/${encodeURIComponent(NODES_GROUP)}/delay?${query}`, TEST_TIMEOUT_MS + 2_000).catch(() => null);
+	const query = new URLSearchParams({ url: PROBE_URL, timeout: String(TEST_TIMEOUT_MS), expected: PROBE_STATUS });
+	try {
+		await get(`/group/${encodeURIComponent(NODES_GROUP)}/delay?${query}`, TEST_TIMEOUT_MS + 2_000);
+	} catch (error) {
+		if (!(error instanceof MihomoControllerError) || error.status !== 504) throw error;
+	}
 	return readNodes(get);
 }

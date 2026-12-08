@@ -19,6 +19,9 @@ import { createBindingCache } from "./routing/bindings.ts";
 import { createQuotaSampler } from "./quota/sampler.ts";
 import { sessionTtlMs } from "./pipeline/deps.ts";
 import { buildApp } from "./http/app.ts";
+import { createEgressSettings } from "./http/api-egress.ts";
+import { createEgressRouter } from "./net/egress.ts";
+import { createMihomoSupervisor } from "./net/mihomo.ts";
 
 const KNOWN_PROTOCOLS: ReadonlySet<string> = new Set([
 	"openai-chat",
@@ -54,6 +57,9 @@ export async function main(): Promise<void> {
 	const db = openDb(join(config.dataDir, "switchyard.db"));
 	// Fails fast when SWITCHYARD_SECRET_KEY is missing or malformed.
 	const secrets = loadSecretBox();
+	const supervisor = createMihomoSupervisor({ dataDir: config.dataDir });
+	const settings = createEgressSettings({ db, secrets, supervisor });
+	const egress = createEgressRouter({ routes: settings.routes, nodes: supervisor.nodes });
 	const executors = createExecutors(effectiveProviderConfigs(db), [
 		createAntigravityExecutor(),
 		createClaudeCodeExecutor(),
@@ -62,10 +68,10 @@ export async function main(): Promise<void> {
 		createKimiExecutor(),
 		createDevinExecutor(),
 		createXaiExecutor(),
-	]);
+	], { fetchFor: egress.fetchFor, proxyFor: egress.proxyFor });
 	const recorder = createCallRecorder({ db, dataDir: config.dataDir });
 	const bindings = createBindingCache({ ttlMs: () => sessionTtlMs(db) });
-	const sampler = createQuotaSampler({ db, secrets });
+	const sampler = createQuotaSampler({ db, secrets, fetchFor: egress.fetchFor });
 	const app = await buildApp({
 		db,
 		secrets,
@@ -74,9 +80,11 @@ export async function main(): Promise<void> {
 		bindings,
 		dataDir: config.dataDir,
 		allowedHosts: config.allowedHosts,
+		network: { settings, supervisor },
 	});
-	const stopSampler = sampler.start();
 	await app.listen({ host: config.host, port: config.port });
+	await settings.apply();
+	const stopSampler = sampler.start();
 	void sampler.tick();
 
 	let shuttingDown = false;
@@ -86,6 +94,7 @@ export async function main(): Promise<void> {
 		console.log(`[main] ${signal} received, shutting down`);
 		stopSampler();
 		await app.close();
+		await supervisor.stop();
 		await recorder.flush();
 		db.close();
 		process.exit(0);

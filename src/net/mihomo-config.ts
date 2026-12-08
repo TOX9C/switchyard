@@ -6,6 +6,8 @@ export const NODES_GROUP = "switchyard";
 export const SUBSCRIPTION_PROVIDER = "subscription";
 // The url-test probe: the endpoint the nodes exist to reach.
 export const PROBE_URL = "https://integrate.api.nvidia.com/v1/models";
+// Mihomo probes with HEAD; NVIDIA's GET-only model endpoint can return 405.
+export const PROBE_STATUS = "200/401/405";
 
 export type MihomoConfigInput = {
 	mixedPort: number;
@@ -22,7 +24,7 @@ const q = (value: string): string => JSON.stringify(value);
 
 export function buildMihomoConfig(input: MihomoConfigInput): string {
 	const lines = [
-		`mixed-port: ${input.mixedPort}`,
+		`port: ${input.mixedPort}`,
 		`bind-address: ${q("127.0.0.1")}`,
 		"allow-lan: false",
 		"mode: rule",
@@ -35,21 +37,27 @@ export function buildMihomoConfig(input: MihomoConfigInput): string {
 		`  ${SUBSCRIPTION_PROVIDER}:`,
 		"    type: http",
 		`    url: ${q(input.subscriptionUrl)}`,
+		`    proxy: ${q("DIRECT")}`,
+		"    size-limit: 4194304",
 		`    path: ${q("./subscription.yaml")}`,
 		"    interval: 3600",
 		...(input.filter === "" ? [] : [`    filter: ${q(input.filter)}`]),
 		...(input.excludeFilter === "" ? [] : [`    exclude-filter: ${q(input.excludeFilter)}`]),
-		`    exclude-type: ${q("http")}`,
+		`    exclude-type: ${q("http|direct")}`,
 		"    health-check:",
 		"      enable: true",
 		`      url: ${q(PROBE_URL)}`,
-		"      interval: 300",
+		"      interval: 60",
+		"      lazy: false",
+		`      expected-status: ${q(PROBE_STATUS)}`,
 		"proxy-groups:",
 		`  - name: ${q(NODES_GROUP)}`,
 		"    type: url-test",
+		`    empty-fallback: ${q("REJECT")}`,
 		`    use: [${q(SUBSCRIPTION_PROVIDER)}]`,
 		`    url: ${q(PROBE_URL)}`,
 		"    interval: 60",
+		`    expected-status: ${q(PROBE_STATUS)}`,
 		"    tolerance: 100",
 		"    lazy: false",
 		"rules:",
