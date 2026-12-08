@@ -9,6 +9,7 @@ export type ProviderRecord = {
 	enabled: boolean;
 	baseUrl: string | null;
 	defaultProtocol: string | null;
+	// Changes on route edits and row replacement, not ignored overrides.
 	configRevision: string;
 	createdAt: number;
 	updatedAt: number;

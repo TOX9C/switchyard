@@ -4,14 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { buildApp } from "../../src/http/app.ts";
+import { modelId } from "../../src/domain/ids.ts";
+import { createAccountState, createModelState } from "../../src/domain/state.ts";
 import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { createExecutors } from "../../src/providers/registry.ts";
+import type { Executor } from "../../src/providers/types.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
 import { openDb } from "../../src/storage/db.ts";
+import { loadAccountState, saveAccountState } from "../../src/storage/accounts.ts";
 import { loadSecretBox } from "../../src/storage/secrets.ts";
 import { updateProviderConfig } from "../../src/storage/providers.ts";
 import { putSetting } from "../../src/storage/settings.ts";
-import { addAccount, chatBody, chatCompletion, TEST_SECRET_ENV } from "../pipeline/helpers.ts";
+import { addAccount, chatBody, chatCompletion, jsonUpstream, stubExecutor, TEST_SECRET_ENV } from "../pipeline/helpers.ts";
 import type { UpstreamFetch } from "../../src/net/egress.ts";
 
 const oldUrl = "http://127.0.0.1:43123/old";
@@ -24,7 +28,8 @@ async function setup(t: TestContext, options: {
 	seed?: Parameters<typeof addAccount>[2];
 	legacy?: boolean;
 	discover?: Discovery;
-	beforeChat?: (url: string) => void | Promise<void>;
+	explicit?: Executor;
+	beforeChat?: (url: string) => Response | void | Promise<Response | void>;
 	onCall?: () => void;
 } = {}) {
 	const db = openDb(":memory:");
@@ -39,7 +44,7 @@ async function setup(t: TestContext, options: {
 	}
 	const fetch: UpstreamFetch = async (url, init) => {
 		const isModelList = init.method === "GET" && url.endsWith("/models");
-		if (url === `${newUrl}/messages` && init.headers["x-api-key"] === "sk-seed") {
+		if ((url === `${oldUrl}/messages` || url === `${newUrl}/messages`) && init.headers["x-api-key"] === "sk-seed") {
 			assert.equal(JSON.parse(init.body!).model, "m");
 			return Response.json({
 				id: "msg_synthetic", type: "message", role: "assistant", model: "m",
@@ -56,8 +61,9 @@ async function setup(t: TestContext, options: {
 				&& (base === newUrl ? init.headers["x-api-key"] === key : init.headers.authorization === `Bearer ${key}`)) {
 				return Response.json({ data: [{ id: options.discover === undefined ? model : await options.discover(url) }] });
 			}
-			if (url === `${base}/chat/completions` && base !== newUrl && init.headers.authorization === `Bearer ${key}`) {
-				await options.beforeChat?.(url);
+			if (url === `${base}/chat/completions` && init.headers.authorization === `Bearer ${key}`) {
+				const reply = base === oldUrl ? await options.beforeChat?.(url) : undefined;
+				if (reply !== undefined) return reply;
 				assert.equal(JSON.parse(init.body!).model, "m");
 				return Response.json(chatCompletion(model));
 			}
@@ -69,10 +75,10 @@ async function setup(t: TestContext, options: {
 	if (options.onCall !== undefined) recorder.subscribe(options.onCall);
 	const app = await buildApp({
 		db, secrets, dataDir, recorder,
-		executors: createExecutors(db, [], { fetch }),
+		executors: createExecutors(db, options.explicit === undefined ? [] : [options.explicit], { fetch }),
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
 		now: () => 1000,
-		retryBudgetMs: options.beforeChat === undefined ? 0 : 3000,
+		retryBudgetMs: options.onCall === undefined ? 0 : 3000,
 	});
 	t.after(async () => {
 		await app.close();
@@ -223,4 +229,107 @@ test("a queued request does not start an upstream attempt on an edited provider 
 	assert.equal((await first).statusCode, 200);
 	assert.equal((await queued).statusCode, 503);
 	assert.equal((await chat("synthetic")).json().choices[0].message.content, "new endpoint and protocol");
+});
+
+for (const change of ["endpoint", "protocol", "legacy"] as const) {
+	test(`changing the ${change} clears old account and model cooldowns without enabling disabled models`, async (t) => {
+		let status = 404;
+		const { app, db, chat, sync } = await setup(t, {
+			seed: { id: "seed", provider: "synthetic" },
+			legacy: change === "legacy",
+			beforeChat: () => Response.json({ error: "old route" }, { status }),
+		});
+		assert.equal((await sync("synthetic")).statusCode, 200);
+		assert.equal((await app.inject({ method: "PATCH", url: "/api/providers/synthetic/models", payload: {
+			model: "old-model", enabled: false,
+		} })).statusCode, 200);
+		await chat("synthetic");
+		assert.equal(loadAccountState(db, "seed").models.get(modelId("m"))?.reason, "not_found");
+		// Use a different model to put the same account on an account-wide bench.
+		status = 401;
+		await app.inject({ method: "POST", url: "/v1/chat/completions", payload: chatBody("synthetic/other") });
+		assert.equal(loadAccountState(db, "seed").accountReason, "unauthorized");
+		if (change === "legacy") {
+			putSetting(db, "provider_config.synthetic", { baseUrl: newUrl, protocol: "anthropic" });
+		} else {
+			const payload = change === "endpoint" ? { base_url: newUrl } : { default_protocol: "anthropic" };
+			assert.equal((await app.inject({ method: "PATCH", url: "/api/providers/synthetic", payload })).statusCode, 200);
+		}
+		assert.deepEqual(loadAccountState(db, "seed"), createAccountState());
+		const response = await chat("synthetic");
+		assert.equal(response.statusCode, 200, response.body);
+		assert.equal((await app.inject({ method: "POST", url: "/v1/chat/completions", payload: chatBody("synthetic/old-model") })).statusCode, 404);
+	});
+}
+
+test("moving an imported route into the row unchanged keeps its saved models and cooldowns", async (t) => {
+	const { app, db, sync } = await setup(t, { seed: { id: "seed", provider: "synthetic" }, legacy: true });
+	assert.equal((await sync("synthetic")).statusCode, 200);
+	const state = createAccountState({ models: [[modelId("m"), createModelState({ retryAfter: 60_000, reason: "not_found" })]] });
+	saveAccountState(db, "seed", state);
+	const patched = await app.inject({ method: "PATCH", url: "/api/providers/synthetic", payload: { base_url: oldUrl } });
+	assert.equal(patched.statusCode, 200, patched.body);
+	assert.deepEqual(patched.json().provider.availableModels, [{ model: "old-model", enabled: true }]);
+	assert.deepEqual(loadAccountState(db, "seed"), state);
+});
+
+test("a late failure from an old route does not bench the new route", { timeout: 3000 }, async (t) => {
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const { db, chat, patch } = await setup(t, {
+		seed: { id: "seed", provider: "synthetic" },
+		async beforeChat() {
+			started.resolve();
+			await release.promise;
+			return Response.json({ error: "old route" }, { status: 404 });
+		},
+	});
+	const first = chat("synthetic");
+	try {
+		await Promise.race([started.promise, first.then(() => assert.fail("old request did not reach the upstream"))]);
+		assert.equal((await patch()).statusCode, 200);
+	} finally {
+		release.resolve();
+	}
+	await first;
+	assert.deepEqual(loadAccountState(db, "seed"), createAccountState());
+	assert.equal((await chat("synthetic")).json().choices[0].message.content, "new endpoint and protocol");
+});
+
+test("editing ignored Codex overrides preserves active and queued work and saved discovery", { timeout: 3000 }, async (t) => {
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const admitted = Promise.withResolvers<void>();
+	let calls = 0;
+	const explicit = stubExecutor("codex", async () => {
+		started.resolve();
+		await release.promise;
+		return jsonUpstream(chatCompletion("fixed adapter"));
+	}, { models: ["fixed-model"] });
+	const { app, db, chat, list, sync } = await setup(t, {
+		seed: { id: "seed", provider: "codex" }, explicit,
+		onCall() { if (++calls === 2) admitted.resolve(); },
+	});
+	assert.equal((await sync("codex")).statusCode, 200);
+	assert.deepEqual(await list(), ["codex/fixed-model"]);
+	saveAccountState(db, "seed", createAccountState({ models: [[modelId("m"), createModelState({ retryAfter: 999, reason: "not_found" })]] }));
+	const patch = (payload: object) => app.inject({ method: "PATCH", url: "/api/providers/codex", payload });
+	assert.equal((await patch({ maxConcurrent: 1 })).statusCode, 200);
+	const first = chat("codex");
+	await Promise.race([started.promise, first.then(() => assert.fail("first request did not reach Codex"))]);
+	const queued = app.inject({ method: "POST", url: "/v1/chat/completions", payload: chatBody("codex/other") });
+	try {
+		await Promise.race([admitted.promise, queued.then(() => assert.fail("second request did not queue"))]);
+		const patched = await patch({ base_url: newUrl, default_protocol: "anthropic" });
+		assert.equal(patched.statusCode, 200, patched.body);
+		assert.equal(loadAccountState(db, "seed").models.get(modelId("m"))?.reason, "not_found");
+	} finally {
+		release.resolve();
+	}
+	for (const response of await Promise.all([first, queued])) {
+		assert.equal(response.statusCode, 200, response.body);
+		assert.equal(response.json().choices[0].message.content, "fixed adapter");
+	}
+	assert.deepEqual(loadAccountState(db, "seed"), createAccountState());
+	assert.deepEqual((await app.inject("/api/providers")).json().providers[0].availableModels, [{ model: "fixed-model", enabled: true }]);
 });

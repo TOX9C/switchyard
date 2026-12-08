@@ -216,8 +216,11 @@ export async function runAttempts(options: {
 		const prev = loadAccountState(db, account.id);
 		const prevModel = prev.models.get(model);
 		const next = classify(callOutcome, at, prevModel, prev);
-		if (next !== prev && !isDeepStrictEqual(prev, next)) saveAccountState(db, account.id, next, at);
-		return benchDelta(prev, next, model, at);
+		if (next === prev || isDeepStrictEqual(prev, next)) return null;
+		// Check the route inside the write transaction as well as on retry
+		// admission: an importer on another DB connection can edit it here.
+		return saveAccountState(db, account.id, next, at, { provider, revision: prepared.providerRevision })
+			? benchDelta(prev, next, model, at) : null;
 	};
 
 	// The retry budget gates admission and waits, never an active attempt.
@@ -458,9 +461,7 @@ export async function runAttempts(options: {
 				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
 		// The queue is the model's, not the key's: do not bench the key.
 		const queueFull = isModelQueueFull(outcome);
-		const benched = terminalHttpError || queueFull || egressDown
-			|| (getProvider(db, provider)?.configRevision ?? null) !== prepared.providerRevision
-			? null : applyOutcome(outcome, account);
+		const benched = terminalHttpError || queueFull || egressDown ? null : applyOutcome(outcome, account);
 		artifactAttempts.push({
 			upstreamRequest: upstreamArtifact,
 			upstreamResponse: outcomeArtifact(outcome),
