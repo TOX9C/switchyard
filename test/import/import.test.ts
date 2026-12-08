@@ -339,9 +339,10 @@ test("startup cannot resume an interrupted explicit import from a different sour
 });
 
 test("startup handles interruption before database creation and after SQLite commit", (t) => {
-	const { dir, dbPath, keyPath, pendingPath } = startupFixture(t);
-	// No target yet: the previous process stopped after claiming ownership.
+	const { dir, fromDb, dbPath, keyPath, pendingPath } = startupFixture(t);
+	// Ownership was published with its input paths, but no target exists yet.
 	mkdirSync(pendingPath);
+	writeFileSync(join(pendingPath, "inputs.json"), JSON.stringify({ fromDb, fromLogs: join(dir, "logs.sqlite") }));
 	const first = startup(dir);
 	assert.equal(first.status, 0, first.stderr);
 	assert.match(first.stdout, /import-switchyard summary/);
