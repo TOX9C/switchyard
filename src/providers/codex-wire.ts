@@ -67,6 +67,11 @@ export function shapeCodexRequestBody(body: unknown, sessionId: string | null): 
 	const doc: Rec = isRecord(body) ? { ...body } : {};
 	normalizeOutputBudget(doc);
 	doc.stream = true;
+	// Upstream answers 400 "Store must be set to false" and "Input must be a list".
+	doc.store = false;
+	if (typeof doc.input === "string") {
+		doc.input = [{ type: "message", role: "user", content: [{ type: "input_text", text: doc.input }] }];
+	}
 	// Fields the backend rejects or ignores on /responses.
 	delete doc.previous_response_id;
 	delete doc.generate;

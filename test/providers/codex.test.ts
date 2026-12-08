@@ -233,3 +233,15 @@ test("shapeCodexRequestBody keeps stream_options.reasoning_summary_delivery", ()
 	);
 	assert.deepEqual(shaped.stream_options, { reasoning_summary_delivery: "auto" });
 });
+
+test("shapeCodexRequestBody always sends store=false", () => {
+	assert.equal(shapeCodexRequestBody({ model: "m", input: [] }, null).store, false);
+	assert.equal(shapeCodexRequestBody({ model: "m", input: [], store: true }, null).store, false);
+});
+
+test("shapeCodexRequestBody wraps string input as a user message list", () => {
+	const shaped = shapeCodexRequestBody({ model: "m", input: "hello" }, null);
+	assert.deepEqual(shaped.input, [
+		{ type: "message", role: "user", content: [{ type: "input_text", text: "hello" }] },
+	]);
+});
