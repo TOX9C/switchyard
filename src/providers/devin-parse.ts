@@ -149,6 +149,8 @@ export function parseDevinTrailerError(payload: Uint8Array): { statusCode: numbe
 	try {
 		const trailer: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(payload));
 		if (!isRecord(trailer)) throw new Error();
+		if (trailer.metadata !== undefined && (!isRecord(trailer.metadata) ||
+			!Object.values(trailer.metadata).every((values) => Array.isArray(values) && values.every((value) => typeof value === "string")))) throw new Error();
 		if (trailer.error === undefined) return { statusCode: 0, error: null };
 		const error = trailer.error;
 		if (!isRecord(error) || (error.code !== undefined && typeof error.code !== "string") ||

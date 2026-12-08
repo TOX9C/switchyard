@@ -8,6 +8,7 @@ function statusFor(identifier: string): number | undefined {
 		case "bad_request":
 		case "bad_request_error":
 		case "invalid_value":
+		case "invalid_prompt":
 			return 400;
 		case "authentication_error":
 		case "invalid_api_key":

@@ -8,6 +8,8 @@ import { XAI_TRUSTED_HOSTS } from "../oauth/xai.ts";
 import { modelId, providerId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
 import { defaultOAuthFetch } from "../oauth/http.ts";
+import { responsesFailure } from "../protocols/openai-responses/failure.ts";
+import { parseSse } from "../protocols/sse.ts";
 import type {
 	Credential,
 	ExecuteContext,
@@ -112,61 +114,29 @@ function prepareResponsesBody(body: Rec, sessionId: string | null): Rec {
 	return out;
 }
 
-function textStream(text: string): ReadableStream<Uint8Array> {
-	const bytes = new TextEncoder().encode(text);
-	return new ReadableStream<Uint8Array>({
-		start(controller) {
-			controller.enqueue(bytes);
-			controller.close();
-		},
-	});
-}
-
-async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {
-	const reader = stream.getReader();
-	const chunks: Uint8Array[] = [];
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		if (value !== undefined) chunks.push(value);
-	}
-	const total = chunks.reduce((n, c) => n + c.length, 0);
-	const merged = new Uint8Array(total);
-	let offset = 0;
-	for (const chunk of chunks) {
-		merged.set(chunk, offset);
-		offset += chunk.length;
-	}
-	return new TextDecoder().decode(merged);
-}
-
-// The chat proxy only streams; for non-stream calls upstream always sends
-// stream:true and picks the terminal response.completed object out of the SSE.
-async function aggregateResponsesSse(sse: string): Promise<string> {
-	let terminal: string | null = null;
-	let error: string | null = null;
-	for (const block of sse.split(/\r?\n\r?\n/)) {
-		for (const line of block.split(/\r?\n/)) {
-			if (!line.startsWith("data:")) continue;
-			const data = line.slice(5).trim();
-			if (data === "" || data === "[DONE]") continue;
-			try {
-				const event = JSON.parse(data) as Record<string, unknown>;
-				const type = event["type"];
-				if (type === "response.completed" || type === "response.incomplete") {
-					const response = event["response"];
-					if (isRecord(response)) terminal = JSON.stringify(response);
-				} else if (type === "response.failed" || type === "error") {
-					error = JSON.stringify(event);
-				}
-			} catch {
-				// ignore malformed SSE data lines
+async function aggregateResponsesSse(body: ReadableStream<Uint8Array>, signal: AbortSignal): Promise<Response> {
+	const read = new AbortController();
+	try {
+		for await (const event of parseSse(body, AbortSignal.any([signal, read.signal]))) {
+			let parsed: unknown;
+			try { parsed = JSON.parse(event.data); } catch { continue; }
+			const failure = responsesFailure(parsed, event.event);
+			if (failure !== null) {
+				read.abort();
+				return Response.json({ error: { message: failure.message } }, { status: failure.status });
+			}
+			if (!isRecord(parsed)) continue;
+			const type = parsed.type ?? event.event;
+			if ((type === "response.completed" || type === "response.incomplete") && isRecord(parsed.response)) {
+				read.abort();
+				return Response.json(parsed.response);
 			}
 		}
+		signal.throwIfAborted();
+		return Response.json({ error: { message: "upstream stream ended before a terminal response" } }, { status: 502 });
+	} finally {
+		read.abort();
 	}
-	if (terminal !== null) return terminal;
-	if (error !== null) return error;
-	return sse;
 }
 
 export type XaiExecutorDeps = {
@@ -202,12 +172,7 @@ export function createXaiExecutor(deps: XaiExecutorDeps = {}): Executor {
 		if (call.stream) {
 			return { status: res.status, headers: res.headers, body: res.body };
 		}
-		const aggregated = await aggregateResponsesSse(await readAll(res.body));
-		return {
-			status: res.status,
-			headers: new Headers({ "content-type": "application/json" }),
-			body: textStream(aggregated),
-		};
+		return aggregateResponsesSse(res.body, ctx.signal);
 	};
 
 	const listModels = async (ctx: ExecuteContext): Promise<ReturnType<typeof modelId>[]> => {

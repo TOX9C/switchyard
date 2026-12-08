@@ -239,7 +239,7 @@ test("Devin refuses to complete without an intact Connect EOS trailer", { timeou
 
 test("Devin rejects invalid Connect EOS JSON without completing the turn", async () => {
 	const data = wrapConnectEnvelope(framePayload({ text: "partial", stop: 2 }));
-	for (const trailer of ['{"error":', "[]", '{"error":false}', ""]) {
+	for (const trailer of ['{"error":', "[]", '{"error":false}', '{"metadata":false}', '{"metadata":{"foo":[false]}}', ""]) {
 		const eos = wrapConnectEnvelope(new TextEncoder().encode(trailer), CONNECT_FLAG_END_STREAM);
 		const { fetchImpl } = recordingFetch(() => streamResponse(concat([data, eos])));
 		const executor = createDevinExecutor({ fetch: fetchImpl });
