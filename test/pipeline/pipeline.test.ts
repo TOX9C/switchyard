@@ -319,7 +319,7 @@ test("a disabled provider model skips every account without affecting other mode
 	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
 	assert.equal(res.kind, "json");
 	if (res.kind !== "json") return;
-	assert.equal(res.status, 503);
+	assert.equal(res.status, 404);
 	assert.equal(executor.calls.length, 0);
 
 	const other = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/other-model")));

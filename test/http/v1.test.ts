@@ -14,7 +14,7 @@ import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { openDb } from "../../src/storage/db.ts";
 import { upsertAccount } from "../../src/storage/accounts.ts";
-import { upsertProvider } from "../../src/storage/providers.ts";
+import { setProviderModelEnabled, syncProviderModels, upsertProvider } from "../../src/storage/providers.ts";
 import { createAccount } from "../../src/domain/account.ts";
 import { listProviderConfigs } from "../../src/providers/config.ts";
 import {
@@ -25,7 +25,8 @@ import {
 	chatCompletion,
 } from "../pipeline/helpers.ts";
 import type { Executor } from "../../src/providers/types.ts";
-import type { ProviderId } from "../../src/domain/ids.ts";
+import { modelId, type ProviderId } from "../../src/domain/ids.ts";
+import { putSetting } from "../../src/storage/settings.ts";
 
 function tempDir(t: TestContext): { dir: string; db: DatabaseSync; dataDir: string; secrets: SecretBox } {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-http-"));
@@ -109,6 +110,33 @@ test("GET /v1/models lists provider/model ids", async (t) => {
 		owned_by: "nvidia",
 		capabilities: ["image-to-text"],
 	});
+});
+
+test("model switches update a warm /v1 catalog and stale aliased requests get a permanent error", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()), { models: ["one", "two"] });
+	const { app, db, secrets } = await makeApp(t, [executor]);
+	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+	putSetting(db, "provider_alias.nim", "nvidia");
+	syncProviderModels(db, "nvidia", [modelId("one")]);
+	const modelNames = async () => (await app.inject({ method: "GET", url: "/v1/models" }))
+		.json<{ data: { id: string }[] }>().data.map(({ id }) => id);
+	assert.deepEqual(await modelNames(), ["nvidia/one", "nvidia/two"]);
+	setProviderModelEnabled(db, "nvidia", modelId("one"), false);
+	assert.deepEqual(await modelNames(), ["nvidia/two"]);
+	for (const stream of [false, true]) {
+		const res = await app.inject({
+			method: "POST", url: "/v1/chat/completions",
+			payload: { model: "nim/one", stream, messages: [{ role: "user", content: "hi" }] },
+		});
+		assert.equal(res.statusCode, 404);
+		assert.equal(res.json().error.code, "model_not_found");
+	}
+	assert.equal(executor.calls.length, 0);
+	assert.deepEqual(db.prepare("SELECT DISTINCT status, failure, account_id FROM calls").all().map((row) => ({ ...row })), [
+		{ status: 404, failure: "unknown_model", account_id: null },
+	]);
+	setProviderModelEnabled(db, "nvidia", modelId("one"), true);
+	assert.deepEqual(await modelNames(), ["nvidia/one", "nvidia/two"]);
 });
 
 test("api usage route is mounted", async (t) => {

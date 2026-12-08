@@ -58,6 +58,8 @@ rollback runbook.
 
 Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
+`GET /v1/models` lists enabled models. A request for an explicitly disabled
+model returns `404`, even if the client still has it in its local catalog.
 
 ## Agent media tools (MCP)
 

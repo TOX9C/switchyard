@@ -8,6 +8,7 @@ import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
 import type { AccountId } from "../domain/ids.ts";
 import { InvalidGrantError, credentialFor } from "../credentials/store.ts";
 import { loadAccountState, saveAccountState } from "../storage/accounts.ts";
+import { providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
 import type { Selector } from "../routing/selector.ts";
@@ -85,6 +86,15 @@ export async function runAttempts(options: {
 	const { call, parsed, executor, upstreamProtocol, translator, sessionId, stream, body } = prepared;
 	const provider = parsed.provider;
 	const model = parsed.model;
+	if (!providerModelEnabled(db, provider, model)) {
+		const message = `model ${parsed.displayModel} is disabled`;
+		deps.recorder.begin(call);
+		finishCall(deps, prepared, "failed", { status: 404, failure: "unknown_model", errorSummary: message }, null, { raw: null, account: null, firstByteAt: null });
+		return {
+			kind: "error", status: 404, message, retryAfterSeconds: null,
+			failure: "unknown_model", wroteClientEvent: false,
+		};
+	}
 
 	let upstreamBody: unknown;
 	try {

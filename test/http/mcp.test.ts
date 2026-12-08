@@ -198,6 +198,6 @@ test("MCP tools respect disabled provider models", async (t) => {
 	setProviderModelEnabled(db, "nvidia", modelId("nvidia/magpie-tts-multilingual"), false);
 	const response = await callTool(app, "text_to_speech", { text: "hello" });
 	assert.equal(response.result?.isError, true);
-	assert.match(JSON.stringify(response.result?.content), /no enabled accounts/);
+	assert.match(JSON.stringify(response.result?.content), /model .* is disabled/);
 	assert.equal(executor.calls.length, 0);
 });
