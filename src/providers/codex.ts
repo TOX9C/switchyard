@@ -1,9 +1,6 @@
 // Ported from cliproxy/internal/runtime/executor/codex_executor_execute.go,
-// codex_executor_stream.go and codex_executor_request.go @ 47f18e4 (HTTP path
-// only). Codex speaks the OpenAI Responses API against the ChatGPT backend;
-// the upstream only serves SSE, so non-stream calls are aggregated from the
-// terminal response.completed event. Dropped upstream features: websockets,
-// hosted image generation, SIWC credentials, request compression, cloaking.
+// codex_executor_stream.go and codex_executor_request.go @ 47f18e4. HTTP
+// non-streaming calls aggregate SSE; opt-in native turns reuse a socket.
 import { requireTrustedHttpsUrl } from "../net/trusted-url.ts";
 import { modelId, providerId, type ModelId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
@@ -108,6 +105,20 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 	const fetchImpl = deps.fetch ?? defaultOAuthFetch;
 
 	const execute = async (call: UpstreamCall, ctx: ExecuteContext): Promise<UpstreamResponse> => {
+		if (call.codexSocket !== undefined) {
+			const shaped = shapeCodexRequestBody(call.body, call.sessionId, true);
+			return call.codexSocket.turn(ctx.account.id, shaped, ctx.signal, async () => {
+				const credential = await ctx.credential();
+				const headers = codexHeaders(credential, tokenOf(credential), shaped, call.sessionId);
+				delete headers.connection;
+				delete headers.accept;
+				headers["openai-beta"] = "responses_websockets=2026-02-06";
+				const current = ctx.currentAccount === undefined ? ctx.account : ctx.currentAccount();
+				const secret = ctx.loadedSecret === undefined ? ctx.account.secret : ctx.loadedSecret();
+				if (!current?.enabled || secret === undefined || current.secret !== secret) throw new Error("Codex WebSocket account is unavailable");
+				return { url: `${baseUrl(credential).replace(/^https:/, "wss:")}/responses`, headers, accountSecret: secret };
+			});
+		}
 		const credential = await ctx.credential();
 		const shaped = shapeCodexRequestBody(call.body, call.sessionId);
 		const upstreamBody = JSON.stringify(shaped);

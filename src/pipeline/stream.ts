@@ -32,17 +32,26 @@ export type StreamPumpResult = {
 	// Set when the upstream stream failed mid-read; partial data is still
 	// returned so the caller can classify and record it.
 	readError: unknown;
+	upstreamErrorStatus: number | null;
 };
 
-function upstreamSseError(data: string): Error | null {
-	if (!data.includes('"error"')) return null;
+function upstreamSseError(data: string, nativeSocket: boolean): { message: string; status?: number } | null {
+	if (!data.includes('"error"') && !(nativeSocket && data.includes('"response.failed"'))) return null;
 	try {
-		const root: unknown = JSON.parse(data);
-		if (typeof root !== "object" || root === null || Array.isArray(root)) return null;
-		const error = (root as Record<string, unknown>)["error"];
+		const root = JSON.parse(data) as Record<string, unknown> | null;
+		if (root === null || typeof root !== "object" || Array.isArray(root)) return null;
+		if (nativeSocket) {
+			if (root.type !== "error" && root.type !== "response.failed") return null;
+			const detail = root.error;
+			const code = detail !== null && typeof detail === "object" ? (detail as Record<string, unknown>).code : root.code;
+			// A cache miss or malformed turn is not evidence that the model/account is unavailable.
+			const status = code === "previous_response_not_found" ? 400 : root.status ?? root.status_code ?? 502;
+			return { message: "Codex upstream rejected the WebSocket turn", ...(typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? { status } : {}) };
+		}
+		const error = root.error;
 		if (typeof error !== "object" || error === null || Array.isArray(error)) return null;
-		const message = (error as Record<string, unknown>)["message"];
-		return typeof message === "string" && message !== "" ? new Error(message) : null;
+		const message = (error as Record<string, unknown>).message;
+		return typeof message === "string" && message !== "" ? { message } : null;
 	} catch {
 		return null;
 	}
@@ -62,6 +71,7 @@ export async function pumpStream(options: {
 	// After the first upstream event, a gap longer than this cancels the
 	// upstream and reports a stall as readError. Unset never cuts.
 	idleTimeoutMs?: number;
+	forwardUpstreamError?: boolean;
 }): Promise<StreamPumpResult> {
 	const keepAliveMs = options.keepAliveMs ?? KEEP_ALIVE_MS;
 	const now = options.now ?? (() => Date.now());
@@ -83,6 +93,7 @@ export async function pumpStream(options: {
 	let lastUpstreamAt: number | null = null;
 	let pending: Promise<IteratorResult<SseEvent>> | null = iterator.next();
 	let readError: unknown = null;
+	let upstreamErrorStatus: number | null = null;
 	let firstByteSent = false;
 
 	const writeClient = (event: SseEvent): void => {
@@ -149,9 +160,11 @@ export async function pumpStream(options: {
 				rawParts.push(raw);
 				rawLength += raw.length;
 			}
-			const upstreamError = upstreamSseError(value.data);
+			const upstreamError = upstreamSseError(value.data, options.forwardUpstreamError === true);
 			if (upstreamError !== null) {
-				readError = upstreamError;
+				if (options.forwardUpstreamError === true) writeClient(value);
+				readError = new Error(upstreamError.message);
+				upstreamErrorStatus = upstreamError.status ?? null;
 				stall.abort();
 				break;
 			}
@@ -183,6 +196,7 @@ export async function pumpStream(options: {
 		rawText: rawParts.join(""),
 		clientGone,
 		readError,
+		upstreamErrorStatus,
 	};
 }
 

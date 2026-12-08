@@ -79,6 +79,33 @@ Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `expired` timestamp or the access token's `exp` claim for refresh scheduling,
 never `last_refresh`.
 
+### Codex Responses WebSockets (opt-in)
+
+Set `SWITCHYARD_CODEX_WEBSOCKETS=1` on the server. For Docker, run
+`SWITCHYARD_CODEX_WEBSOCKETS=1 docker compose -f deploy/compose.prod.yml up -d`.
+The default is off.
+Codex connects directly upstream; the NVIDIA node-egress setting does not
+affect it.
+For a separate Codex CLI 0.174+ profile, add a provider to
+`~/.codex/config.toml`:
+
+```toml
+[model_providers.switchyard_ws]
+name = "Switchyard Codex WebSocket"
+base_url = "http://127.0.0.1:20128/v1"
+wire_api = "responses"
+supports_websockets = true
+```
+
+Set `model_provider = "switchyard_ws"` and `model = "codex/gpt-6.2-sol"` in
+`~/.codex/switchyard_ws.config.toml` (top-level settings, not `[profiles]`).
+
+Run `codex --profile switchyard_ws`. A socket stays on one Codex model and
+account and accepts one active turn. If it loses its upstream connection,
+the client must replay full input; Switchyard never sends a continuation to
+a different account. Use the existing HTTP profile for non-Codex models.
+The current transport does not support multiplexed `stream_id` lanes.
+
 ### Settings → Network
 
 Network can route NVIDIA upstream traffic through a shared pool from up to

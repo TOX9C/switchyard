@@ -251,8 +251,12 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					onClientEvent,
 					onFirstByte,
 					idleTimeoutMs: idleMs,
+					forwardUpstreamError: input.codexSocket !== undefined,
 				});
 				if (pumped.clientGone || signal.aborted) return { kind: "cancelled" };
+				if (pumped.upstreamErrorStatus !== null) {
+					return { kind: "http", status: pumped.upstreamErrorStatus, retryAfterMs: null, bodyText: "Codex upstream rejected the WebSocket turn", upstreamResponse: null };
+				}
 				const truncated = (summary: string, reason: string): AttemptOutcome => {
 					const base = {
 						kind: "stream_truncated" as const,
@@ -312,6 +316,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			// Post-commit failures (keep-alive sent or client bytes written)
 			// must end as an SSE error event, not an HTTP status.
 			if (countingSink.committed || result.wroteClientEvent) {
+				if (input.codexSocket !== undefined) return { kind: "error", status: result.status, message: result.message, retryAfterSeconds: result.retryAfterSeconds };
 				const codex = isCodexResponsesClient(
 					headerValue(prepared.headers, "user-agent"),
 					headerValue(prepared.headers, "originator"),
