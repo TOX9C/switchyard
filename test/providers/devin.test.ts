@@ -210,6 +210,33 @@ test("stream calls emit chat.completion.chunk SSE", async () => {
 	assert.ok(sse.trimEnd().endsWith("data: [DONE]"));
 });
 
+test("Devin refuses to complete without an intact Connect EOS trailer", { timeout: 2000 }, async () => {
+	const data = wrapConnectEnvelope(framePayload({ text: "partial", stop: 2 }));
+	const eos = wrapConnectEnvelope(new TextEncoder().encode("{}"), CONNECT_FLAG_END_STREAM);
+	for (const trailerBytes of [0, 3, eos.length - 1]) {
+		const fetchImpl: OAuthFetch = async () => {
+			const chunks = [data, eos.subarray(0, trailerBytes)];
+			return new Response(new ReadableStream<Uint8Array>({
+				pull(controller) {
+					const next = chunks.shift();
+					if (next === undefined) controller.close();
+					else controller.enqueue(next);
+				},
+			}));
+		};
+		const executor = createDevinExecutor({ fetch: fetchImpl });
+		const unary = await executor.execute(call(), ctx());
+		assert.equal(unary.status, 502);
+		const failed = JSON.parse(await readAll(unary));
+		assert.match(failed.error.message, /truncated|end.stream/i);
+		assert.equal(failed.choices, undefined);
+		const sse = await readAll(await executor.execute(call({ stream: true }), ctx()));
+		assert.match(sse, /"content":"partial"/);
+		assert.match(sse, /"error":/);
+		assert.doesNotMatch(sse, /\[DONE\]|"finish_reason":"stop"/);
+	}
+});
+
 test("tool call frames become tool_calls in the completion", async () => {
 	// Field 6 = tool call delta submessage {1:id,2:name,3:arguments}.
 	const tc = concat([bytesField(1, "call_1"), bytesField(2, "my_tool"), bytesField(3, "{\"a\":1}")]);

@@ -186,29 +186,22 @@ export type ConnectFrame = { flag: number; payload: Uint8Array };
 export class FrameReader {
 	private buffered: Uint8Array[] = [];
 	private bufferedLen = 0;
-	private done = false;
 	readonly reader: ReadableStreamDefaultReader<Uint8Array>;
 	constructor(reader: ReadableStreamDefaultReader<Uint8Array>) {
 		this.reader = reader;
 	}
 
-	private async fill(): Promise<boolean> {
-		if (this.done) return this.bufferedLen > 0;
-		const { done, value } = await this.reader.read();
-		if (done) {
-			this.done = true;
-			return this.bufferedLen > 0;
-		}
-		if (value !== undefined && value.length > 0) {
-			this.buffered.push(value);
-			this.bufferedLen += value.length;
-		}
-		return true;
-	}
-
 	async read(n: number): Promise<Uint8Array | null> {
 		while (this.bufferedLen < n) {
-			if (!(await this.fill())) return null;
+			const { done, value } = await this.reader.read();
+			if (done) {
+				if (this.bufferedLen > 0) throw new Error("connect frame truncated");
+				return null;
+			}
+			if (value !== undefined && value.length > 0) {
+				this.buffered.push(value);
+				this.bufferedLen += value.length;
+			}
 		}
 		const out = new Uint8Array(n);
 		let offset = 0;

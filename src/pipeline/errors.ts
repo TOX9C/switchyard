@@ -17,6 +17,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// Responses reports terminal failures inside a successful HTTP exchange.
+export function responsesFailure(body: unknown, event?: string | null): { status: number; message: string } | null {
+	if (!isRecord(body)) return null;
+	const type = event === "response.failed" || event === "error" ? event : body.type;
+	if (type !== "response.failed" && type !== "error" && body.status !== "failed") return null;
+	const nested = isRecord(body.response) ? body.response.error : undefined;
+	const error = isRecord(nested) ? nested : isRecord(body.error) ? body.error : body;
+	const rawStatus = error.status_code ?? error.status ?? body.status_code ?? body.status;
+	const status = (error.code ?? body.code) === "previous_response_not_found"
+		? 400
+		: typeof rawStatus === "number" && Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 502;
+	const message = typeof error.message === "string" && error.message !== "" ? error.message : "upstream Responses request failed";
+	return { status, message };
+}
+
 // Extract a human-readable message from an upstream error payload.
 export function upstreamErrorMessage(bodyText: string, status: number): string {
 	const trimmed = bodyText.trim();

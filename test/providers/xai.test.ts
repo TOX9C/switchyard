@@ -90,7 +90,7 @@ test("execute posts /responses with chat-proxy identity headers", async () => {
 	};
 	const executor = createXaiExecutor({ fetch: fetchImpl });
 	const res = await executor.execute(
-		call({ body: { model: "grok-4", input: "hi", previous_response_id: "prev", stream_options: {}, stop: "x" }, sessionId: "sess-1" }),
+		call({ body: { model: "grok-4", input: "hi", stream_options: {}, stop: "x" }, sessionId: "sess-1" }),
 		ctx(),
 	);
 	assert.equal(res.status, 200);
@@ -105,10 +105,21 @@ test("execute posts /responses with chat-proxy identity headers", async () => {
 	assert.equal(h["x-grok-conv-id"], "sess-1");
 	// Upstream forces stream:true and strips unsupported fields.
 	assert.equal(seen[0].body["stream"], true);
-	assert.equal(seen[0].body["previous_response_id"], undefined);
 	assert.equal(seen[0].body["stream_options"], undefined);
 	assert.equal(seen[0].body["stop"], undefined);
 	assert.equal(seen[0].body["prompt_cache_key"], "sess-1");
+});
+
+test("xAI HTTP rejects a previous response ID without dispatching upstream", async () => {
+	let dispatched = false;
+	const executor = createXaiExecutor({ fetch: async () => {
+		dispatched = true;
+		return sseResponse("data: [DONE]\n\n");
+	} });
+	const response = await executor.execute(call({ body: { input: "hi", previous_response_id: "resp_1" } }), ctx());
+	assert.equal(response.status, 400);
+	assert.match(await readAll(response), /previous_response_id/);
+	assert.equal(dispatched, false);
 });
 
 test("api-key credentials use api.x.ai without chat-proxy headers", async () => {

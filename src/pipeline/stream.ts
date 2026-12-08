@@ -3,6 +3,7 @@
 // stream is quiet, and accumulates capped copies for the call artifact.
 import { formatSse, parseSse, type SseEvent } from "../protocols/sse.ts";
 import type { RawUsage, StreamTranslator } from "../protocols/types.ts";
+import { responsesFailure } from "./errors.ts";
 
 export const KEEP_ALIVE_MS = 15_000;
 export const ARTIFACT_TEXT_LIMIT = 400_000;
@@ -35,18 +36,15 @@ export type StreamPumpResult = {
 	upstreamErrorStatus: number | null;
 };
 
-function upstreamSseError(data: string, nativeSocket: boolean): { message: string; status?: number } | null {
-	if (!data.includes('"error"') && !(nativeSocket && data.includes('"response.failed"'))) return null;
+function upstreamSseError(event: SseEvent, upstreamResponses: boolean): { message: string; status?: number } | null {
+	const { data } = event;
+	if (!data.includes('"error"') && !(upstreamResponses && (event.event === "response.failed" || event.event === "error" || data.includes('"response.failed"')))) return null;
 	try {
 		const root = JSON.parse(data) as Record<string, unknown> | null;
 		if (root === null || typeof root !== "object" || Array.isArray(root)) return null;
-		if (nativeSocket) {
-			if (root.type !== "error" && root.type !== "response.failed") return null;
-			const detail = root.error;
-			const code = detail !== null && typeof detail === "object" ? (detail as Record<string, unknown>).code : root.code;
-			// A cache miss or malformed turn is not evidence that the model/account is unavailable.
-			const status = code === "previous_response_not_found" ? 400 : root.status ?? root.status_code ?? 502;
-			return { message: "Codex upstream rejected the WebSocket turn", ...(typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? { status } : {}) };
+		if (upstreamResponses) {
+			const failure = responsesFailure(root, event.event);
+			if (failure !== null) return failure;
 		}
 		const error = root.error;
 		if (typeof error !== "object" || error === null || Array.isArray(error)) return null;
@@ -71,6 +69,7 @@ export async function pumpStream(options: {
 	// After the first upstream event, a gap longer than this cancels the
 	// upstream and reports a stall as readError. Unset never cuts.
 	idleTimeoutMs?: number;
+	upstreamResponses?: boolean;
 	forwardUpstreamError?: boolean;
 }): Promise<StreamPumpResult> {
 	const keepAliveMs = options.keepAliveMs ?? KEEP_ALIVE_MS;
@@ -160,9 +159,9 @@ export async function pumpStream(options: {
 				rawParts.push(raw);
 				rawLength += raw.length;
 			}
-			const upstreamError = upstreamSseError(value.data, options.forwardUpstreamError === true);
+			const upstreamError = upstreamSseError(value, options.upstreamResponses === true);
 			if (upstreamError !== null) {
-				if (options.forwardUpstreamError === true) writeClient(value);
+				if (upstreamError.status !== undefined && options.forwardUpstreamError === true) writeClient(value);
 				readError = new Error(upstreamError.message);
 				upstreamErrorStatus = upstreamError.status ?? null;
 				stall.abort();

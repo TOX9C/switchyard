@@ -74,6 +74,12 @@ Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `GET /v1/models` lists enabled models. A request for an explicitly disabled
 model returns `404`, even if the client still has it in its local catalog.
 
+Cross-protocol Responses adapters reject `previous_response_id` and
+`tool_choice.type=allowed_tools` instead of dropping those restrictions.
+Send full input for Codex or xAI over HTTP; Codex response IDs can continue a
+turn on the same WebSocket. Gemini adapters reject `parallel_tool_calls: false`
+when they would otherwise enable tools.
+
 Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `tokens` and legacy exports with flat token fields. Switchyard uses a valid
 `expired` timestamp or the access token's `exp` claim for refresh scheduling,

@@ -71,7 +71,7 @@ export function shapeCodexRequestBody(body: unknown, sessionId: string | null, w
 	if (typeof doc.input === "string") {
 		doc.input = [{ type: "message", role: "user", content: [{ type: "input_text", text: doc.input }] }];
 	}
-	// Only the native socket can resolve connection-local continuation state.
+	// The HTTP executor rejects non-null continuation IDs before shaping.
 	if (!websocket) {
 		delete doc.previous_response_id;
 		delete doc.generate;

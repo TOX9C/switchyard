@@ -259,13 +259,13 @@ export function chatStreamToResponses(ctx: TranslateContext): StreamTranslator {
 		return out;
 	};
 
-	const incomplete = finishReason === "length" || finishReason === "max_tokens" || finishReason === "content_filter";
 	const terminalEvents = (): SseEvent[] => {
 		if (completed) return [];
 		completed = true;
 		const out: SseEvent[] = [];
 		for (const item of items.values()) out.push(...flushToolArgs(item));
 		out.push(...closeItems());
+		const incomplete = finishReason === "length" || finishReason === "max_tokens" || finishReason === "content_filter";
 		const status = incomplete ? "incomplete" : "completed";
 		const response = responseObject(status);
 		if (incomplete) {

@@ -64,7 +64,6 @@ test("execute posts shaped body to the ChatGPT codex backend with codex headers"
 		call({
 			body: {
 				model: "gpt-5.5",
-				previous_response_id: "prev_1",
 				stream_options: { include_usage: true },
 				max_output_tokens: 4,
 				parallel_tool_calls: true,
@@ -90,12 +89,20 @@ test("execute posts shaped body to the ChatGPT codex backend with codex headers"
 	assert.equal(body.stream, true);
 	assert.equal(body.instructions, "");
 	assert.equal(body.max_output_tokens, 16);
-	assert.equal("previous_response_id" in body, false);
 	assert.equal("stream_options" in body, false);
 	assert.equal("parallel_tool_calls" in body, false);
 	assert.equal(body.prompt_cache_key, "sess-1");
 	const input = body.input as Record<string, unknown>[];
 	assert.equal(input[0]!.id, "msg_abc");
+});
+
+test("Codex HTTP rejects a previous response ID without dispatching upstream", async () => {
+	const { fetchImpl, seen } = recordingFetch(() => new Response("", { status: 200 }));
+	const executor = createCodexExecutor({ fetch: fetchImpl });
+	const response = await executor.execute(call({ body: { input: "hi", previous_response_id: "resp_1" } }), ctx());
+	assert.equal(response.status, 400);
+	assert.match(await readAll(response.body!), /previous_response_id/);
+	assert.equal(seen.length, 0);
 });
 
 async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {

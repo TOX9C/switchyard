@@ -121,29 +121,23 @@ function emptyResult(): DevinChatResult {
 	return { content: "", thinking: "", toolCalls: [], usage: null, stopReason: 0, error: null };
 }
 
-// Consume the Connect frame stream until EOS or EOF.
+// A Connect response is complete only after its end-stream trailer.
 async function consumeFrames(
 	body: ReadableStream<Uint8Array>,
 	onFrame: (result: ReturnType<typeof parseDevinFrame>) => void,
-): Promise<{ trailerError: { statusCode: number; message: string } | null; sawEOS: boolean }> {
+): Promise<{ statusCode: number; message: string } | null> {
 	const fr = new FrameReader(body.getReader());
-	let trailerError: { statusCode: number; message: string } | null = null;
-	let sawEOS = false;
 	try {
 		for (;;) {
 			const frame = await readConnectFrameBuffered(fr);
-			if (frame === null) break;
+			if (frame === null) throw new Error("Connect response ended before the end-stream trailer");
 			if ((frame.flag & CONNECT_FLAG_END_STREAM) !== 0) {
 				let payload = frame.payload;
 				if ((frame.flag & CONNECT_FLAG_COMPRESSED) !== 0) {
 					payload = gunzipSync(payload);
 				}
 				const trailer = parseDevinTrailerError(payload);
-				if (trailer.error !== null) {
-					trailerError = { statusCode: trailer.statusCode, message: trailer.error.message };
-				}
-				sawEOS = true;
-				break;
+				return trailer.error === null ? null : { statusCode: trailer.statusCode, message: trailer.error.message };
 			}
 			let payload = frame.payload;
 			if ((frame.flag & CONNECT_FLAG_COMPRESSED) !== 0) {
@@ -154,7 +148,6 @@ async function consumeFrames(
 	} finally {
 		fr.reader.releaseLock();
 	}
-	return { trailerError, sawEOS };
 }
 
 // ---------- openai-chat output shaping ----------
@@ -215,11 +208,15 @@ function devinStreamBody(
 			try {
 				chunk({ role: "assistant", content: "" });
 				const acc = emptyResult();
-				const { trailerError } = await consumeFrames(upstream, (frame) => {
+				const trailerError = await consumeFrames(upstream, (frame) => {
 					if (frame.contentText !== "") chunk({ content: frame.contentText });
 					if (frame.thinkingText !== "") chunk({ reasoning_content: frame.thinkingText });
 					feedFrame(acc, frame);
 				});
+				if (trailerError !== null) {
+					enqueue(sseChunk({ error: { message: trailerError.message, type: "server_error", code: String(trailerError.statusCode) } }));
+					return;
+				}
 				// Tool call deltas were accumulated for grouping; emit them now as
 				// OpenAI tool_calls deltas keyed by call index.
 				const toolIndex = new Map<string, number>();
@@ -241,15 +238,10 @@ function devinStreamBody(
 					completion_tokens: acc.usage.completionTokens,
 					total_tokens: acc.usage.promptTokens + acc.usage.completionTokens,
 				};
-				if (trailerError !== null) {
-					enqueue(sseChunk({ error: { message: trailerError.message, type: "server_error", code: String(trailerError.statusCode) } }));
-				} else {
-					chunk({}, finishReason, usage);
-				}
+				chunk({}, finishReason, usage);
 				enqueue("data: [DONE]\n\n");
 			} catch (error) {
 				enqueue(sseChunk({ error: { message: error instanceof Error ? error.message : String(error), type: "server_error" } }));
-				enqueue("data: [DONE]\n\n");
 			} finally {
 				controller.close();
 			}
@@ -312,18 +304,10 @@ export function createDevinExecutor(deps: DevinExecutorDeps = {}): Executor {
 			return { status: res.status, headers: res.headers, body: devinStreamBody(res.body, call.model) };
 		}
 		const acc = emptyResult();
-		const { trailerError } = await consumeFrames(res.body, (frame) => feedFrame(acc, frame));
-		if (trailerError !== null) {
-			return {
-				status: trailerError.statusCode === 0 ? 502 : trailerError.statusCode,
-				headers: new Headers({ "content-type": "application/json" }),
-				body: new ReadableStream<Uint8Array>({
-					start(controller) {
-						controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: { message: trailerError.message, type: "server_error" } })));
-						controller.close();
-					},
-				}),
-			};
+		const failure = await consumeFrames(res.body, (frame) => feedFrame(acc, frame))
+			.catch((error: unknown) => ({ statusCode: 502, message: error instanceof Error ? error.message : String(error) }));
+		if (failure !== null) {
+			return Response.json({ error: { message: failure.message, type: "server_error" } }, { status: failure.statusCode || 502 });
 		}
 		const json = chatCompletionJson(acc, call.model);
 		return {

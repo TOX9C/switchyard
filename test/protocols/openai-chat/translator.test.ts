@@ -240,11 +240,30 @@ test("anthropic stream truncation without message_stop", () => {
 	assert.equal(end.events.length, 0);
 });
 
+test("Claude thinking usage appears in JSON and streaming Chat completions only when reported", () => {
+	const t = translator("anthropic");
+	for (const thinking of [undefined, 0, 3]) {
+		const usage = { input_tokens: 5, output_tokens: 7, ...(thinking === undefined ? {} : { output_tokens_details: { thinking_tokens: thinking } }) };
+		const expected = thinking === undefined ? undefined : { reasoning_tokens: thinking };
+		const message = { type: "message", id: "msg_1", model: "claude-test", content: [{ type: "text", text: "Hi" }], stop_reason: "end_turn", usage };
+		const json = t.response(message, ctxNonStream).body as { usage: Record<string, unknown> };
+		assert.deepEqual(json.usage.completion_tokens_details, expected);
+		assert.equal(json.usage.completion_tokens, 7);
+		const stream = t.stream(ctx);
+		stream.push({ event: "message_start", data: JSON.stringify({ type: "message_start", message }) });
+		stream.push({ event: "message_delta", data: JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 7 } }) });
+		const tail = stream.push({ event: "message_stop", data: '{"type":"message_stop"}' });
+		const trailing = JSON.parse(tail[0]!.data).usage;
+		assert.deepEqual(trailing.completion_tokens_details, expected);
+		assert.equal(trailing.completion_tokens, 7);
+	}
+});
+
 // ---------- gemini request ----------
 
 test("openai-chat -> gemini request translation", () => {
 	const t = translator("gemini");
-	const body = load("request-basic.json");
+	const body = { ...load("request-basic.json"), parallel_tool_calls: true };
 	const out = t.request(body, { model: "gemini-2.5-flash", stream: true }) as Record<string, unknown>;
 	assert.equal(out["model"], "gemini-2.5-flash");
 	const contents = out["contents"] as Record<string, unknown>[];
@@ -276,10 +295,20 @@ test("openai-chat -> gemini request translation", () => {
 	assert.equal(decl["name"], "get_weather");
 	assert.ok(decl["parametersJsonSchema"], "parameters renamed to parametersJsonSchema");
 	const fcc = ((out["toolConfig"] as Record<string, unknown>)["functionCallingConfig"] ?? {}) as Record<string, unknown>;
-	// parallel_tool_calls false -> NONE
-	assert.equal(fcc["mode"], "NONE");
+	assert.equal(fcc["mode"], "AUTO");
 	// safety settings attached
 	assert.ok(Array.isArray(out["safetySettings"]));
+});
+
+test("Gemini rejects serial Chat tool use rather than disabling tools", () => {
+	const t = translator("gemini");
+	const body = load("request-basic.json");
+	assert.throws(() => t.request(body, ctx), /parallel_tool_calls/);
+	assert.throws(() => t.request({ ...body, tool_choice: "required" }, ctx), /parallel_tool_calls/);
+	const disabled = t.request({ ...body, tool_choice: "none" }, ctx) as { toolConfig: { functionCallingConfig: { mode: string } } };
+	assert.equal(disabled.toolConfig.functionCallingConfig.mode, "NONE");
+	const noTools = t.request({ ...body, tools: [], tool_choice: undefined }, ctx) as { toolConfig?: unknown };
+	assert.equal(noTools.toolConfig, undefined);
 });
 
 // ---------- gemini response ----------

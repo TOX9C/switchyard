@@ -177,10 +177,13 @@ export function createXaiExecutor(deps: XaiExecutorDeps = {}): Executor {
 	const fetchImpl = deps.fetch ?? defaultOAuthFetch;
 
 	const execute = async (call: UpstreamCall, ctx: ExecuteContext): Promise<UpstreamResponse> => {
-		const credential = await ctx.credential();
 		if (!isRecord(call.body)) {
 			throw new Error("xai: request body must be a JSON object");
 		}
+		if (call.body.previous_response_id != null) {
+			return Response.json({ error: { message: "previous_response_id is not supported over xAI HTTP; send the full input instead" } }, { status: 400 });
+		}
+		const credential = await ctx.credential();
 		const token = credential.kind === "oauth" ? credential.accessToken : credential.key;
 		const base = xaiChatBaseURL(credential);
 		const prepared = prepareResponsesBody(call.body, call.sessionId);
