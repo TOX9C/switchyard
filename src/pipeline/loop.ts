@@ -8,6 +8,7 @@ import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
 import type { AccountId } from "../domain/ids.ts";
 import { InvalidGrantError, credentialFor } from "../credentials/store.ts";
 import { loadAccountState, saveAccountState } from "../storage/accounts.ts";
+import { providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
 import type { Selector } from "../routing/selector.ts";
@@ -85,6 +86,18 @@ export async function runAttempts(options: {
 	const { call, parsed, executor, upstreamProtocol, translator, sessionId, stream, body } = prepared;
 	const provider = parsed.provider;
 	const model = parsed.model;
+	const rejectDisabled = (firstByteAt: number | null): LoopResult => {
+		const message = `model ${provider}/${model} is disabled`;
+		finishCall(deps, prepared, "failed", { status: 404, failure: "unknown_model", errorSummary: message, firstByteAt }, null, { raw: null, account: null, firstByteAt });
+		return {
+			kind: "error", status: 404, message, retryAfterSeconds: null,
+			failure: "unknown_model", wroteClientEvent: firstByteAt !== null,
+		};
+	};
+	if (!providerModelEnabled(db, provider, model)) {
+		deps.recorder.begin(call);
+		return rejectDisabled(null);
+	}
 
 	let upstreamBody: unknown;
 	try {
@@ -225,6 +238,12 @@ export async function runAttempts(options: {
 	let useInitialCandidates = true;
 	for (;;) {
 		const all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
+		if (!useInitialCandidates && all.length === 0 && !providerModelEnabled(db, provider, model)) {
+			if (artifactAttempts.length > 0) {
+				return failNow("unknown_model", 404, `model ${provider}/${model} is disabled`, null, null, null);
+			}
+			return rejectDisabled(firstByteAt);
+		}
 		useInitialCandidates = false;
 		const untried = all.filter((c) => !attempted.has(c.account.id));
 		const candidates = withFreeSlot(untried);
