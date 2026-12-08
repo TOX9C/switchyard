@@ -544,6 +544,9 @@ export async function runAttempts(options: {
 		}
 	}
 	if (input.signal.aborted) return cancelled(lastAccount);
+	if ((getProvider(db, provider)?.configRevision ?? null) !== prepared.providerRevision) {
+		return failNow("no_account", 503, `provider ${provider} configuration changed; retry the request`, null, null, null);
+	}
 
 	if (lastFailure !== null) {
 		return failNow(

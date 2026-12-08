@@ -331,23 +331,8 @@ export function accountRoutes(deps: AccountRoutesDeps) {
 			if (model === undefined || model.trim() === "") {
 				return sendError(reply, 400, "model query parameter is required");
 			}
-			const state = loadAccountState(deps.db, account.id);
-			const target = modelId(model);
-			const cleared = state.models.has(target);
-			if (cleared) {
-				const models = new Map(state.models);
-				models.delete(target);
-				saveAccountState(
-					deps.db,
-					account.id,
-					createAccountState({
-						accountRetryAfter: state.accountRetryAfter,
-						accountReason: state.accountReason,
-						models,
-					}),
-					now(),
-				);
-			}
+			const cleared = deps.db.prepare("DELETE FROM account_model_state WHERE account_id = ? AND model = ?")
+				.run(account.id, modelId(model)).changes > 0;
 			return { cleared };
 		});
 	};

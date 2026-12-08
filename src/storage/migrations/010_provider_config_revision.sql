@@ -30,7 +30,21 @@ SELECT id, CASE WHEN endpoint IS NOT NULL
 	THEN json_array(rtrim(endpoint, '/'), protocol) END AS route
 FROM resolved;
 
--- Existing rows start on their current route without discarding useful state.
+-- Most existing rows can keep their cooldowns. Older builds gave a legacy
+-- protocol precedence when the provider row had no base URL; clear state
+-- only where adopting the row protocol changes this effective route.
+CREATE TEMP VIEW provider_config_upgrade_accounts AS
+SELECT a.id FROM accounts a
+JOIN providers p ON p.id = a.provider_id
+JOIN provider_config_routes r ON r.id = p.id AND r.route IS NOT NULL
+JOIN settings s ON s.key = 'provider_config.' || p.id
+WHERE p.base_url IS NULL AND p.default_protocol IS NOT NULL
+	AND CASE WHEN json_valid(s.value) THEN json_extract(s.value, '$.protocol') END
+		IN ('openai-chat', 'openai-responses', 'anthropic', 'gemini')
+	AND CASE WHEN json_valid(s.value) THEN json_extract(s.value, '$.protocol') END <> p.default_protocol;
+DELETE FROM account_state WHERE account_id IN (SELECT id FROM provider_config_upgrade_accounts);
+DELETE FROM account_model_state WHERE account_id IN (SELECT id FROM provider_config_upgrade_accounts);
+DROP VIEW provider_config_upgrade_accounts;
 UPDATE providers SET config_route = (SELECT route FROM provider_config_routes WHERE id = providers.id);
 
 CREATE TRIGGER provider_config_on_insert AFTER INSERT ON providers BEGIN

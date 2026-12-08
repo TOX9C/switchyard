@@ -31,6 +31,7 @@ async function setup(t: TestContext, options: {
 	explicit?: Executor;
 	beforeChat?: (url: string) => Response | void | Promise<Response | void>;
 	onCall?: () => void;
+	now?: () => number;
 } = {}) {
 	const db = openDb(":memory:");
 	const secrets = loadSecretBox(TEST_SECRET_ENV);
@@ -77,7 +78,7 @@ async function setup(t: TestContext, options: {
 		db, secrets, dataDir, recorder,
 		executors: createExecutors(db, options.explicit === undefined ? [] : [options.explicit], { fetch }),
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
-		now: () => 1000,
+		now: options.now ?? (() => 1000),
 		retryBudgetMs: options.onCall === undefined ? 0 : 3000,
 	});
 	t.after(async () => {
@@ -229,6 +230,35 @@ test("a queued request does not start an upstream attempt on an edited provider 
 	assert.equal((await first).statusCode, 200);
 	assert.equal((await queued).statusCode, 503);
 	assert.equal((await chat("synthetic")).json().choices[0].message.content, "new endpoint and protocol");
+});
+
+test("a queued request reports the route change even if all slots stay full", async (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const queued = Promise.withResolvers<void>();
+	let calls = 0;
+	const { app, chat, patch } = await setup(t, {
+		now: Date.now,
+		seed: { id: "seed", provider: "synthetic" },
+		async beforeChat() { started.resolve(); await release.promise; },
+		onCall() { if (++calls === 2) queued.resolve(); },
+	});
+	assert.equal((await app.inject({ method: "PATCH", url: "/api/providers/synthetic", payload: { maxConcurrent: 1 } })).statusCode, 200);
+	const first = chat("synthetic");
+	await started.promise;
+	const second = chat("synthetic");
+	try {
+		await queued.promise;
+		assert.equal((await patch()).statusCode, 200);
+		t.mock.timers.tick(3000);
+		const result = await second;
+		assert.equal(result.statusCode, 503);
+		assert.match(result.body, /configuration changed/);
+	} finally {
+		release.resolve();
+		await first;
+	}
 });
 
 for (const change of ["endpoint", "protocol", "legacy"] as const) {
