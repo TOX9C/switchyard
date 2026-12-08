@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import type { ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { buildServer } from "../../src/http/server.ts";
 import { logRoutes } from "../../src/http/api-logs.ts";
 import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { makeCall, tempDirs } from "./helpers.ts";
 
-function buildApp(db: import("node:sqlite").DatabaseSync, dataDir: string) {
+function buildApp(db: DatabaseSync, dataDir: string) {
 	const app = buildServer();
 	const recorder = createCallRecorder({ db, dataDir, now: () => 1_700_000_100_000 });
+	app.addHook("onClose", () => recorder.close());
 	app.register(logRoutes({ recorder, db, dataDir }));
 	return { app, recorder };
 }
@@ -47,6 +50,33 @@ test("GET /api/logs/:id returns detail or 404", async (t) => {
 	assert.equal(missing.statusCode, 404);
 	await app.close();
 	db.close();
+});
+
+test("app close ends an active log stream before closing the recorder", { timeout: 4_000 }, async (t) => {
+	const { db, dataDir } = tempDirs(t);
+	const { app } = buildApp(db, dataDir);
+	let stream: ServerResponse | undefined;
+	app.addHook("onRequest", async (_request, { raw }) => { stream = raw; });
+	let streamEndedAtRecorderClose = false;
+	app.addHook("onClose", async () => {
+		streamEndedAtRecorderClose = stream?.writableEnded === true;
+	});
+	const url = await app.listen({ host: "127.0.0.1", port: 0 });
+	const controller = new AbortController();
+	try {
+		const response = await fetch(`${url}/api/logs/stream`, {
+			signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1_500)]),
+		});
+		const reader = response.body!.getReader();
+		assert.equal(new TextDecoder().decode((await reader.read()).value), ": connected\n\n");
+		const [eof] = await Promise.all([reader.read(), app.close()]);
+		assert.equal(eof.done, true);
+		assert.equal(streamEndedAtRecorderClose, true);
+	} finally {
+		controller.abort();
+		await app.close();
+		db.close();
+	}
 });
 
 test("GET /api/logs/stream emits recorder events as SSE", async (t) => {

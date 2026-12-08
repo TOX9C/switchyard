@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { DatabaseSync } from "node:sqlite";
 import { insertCall, setArtifact } from "../../src/logs/rows.ts";
+import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { runRetention } from "../../src/logs/retention.ts";
 import { queryUsage } from "../../src/usage/query.ts";
 import { accountId } from "../../src/domain/ids.ts";
@@ -36,6 +37,24 @@ function seed(
 function count(db: DatabaseSync): number {
 	return (db.prepare("SELECT COUNT(*) AS n FROM calls").get() as { n: number }).n;
 }
+
+test("idle recorder startup enforces the disk cap without deleting recent metadata", async (t) => {
+	const { db, dataDir } = tempSeed(t);
+	seed(db, dataDir, "startup-failed", NOW - DAY, "failed", 100);
+	const path = join(dataDir, "calls/2026-01-01/startup-failed.json.zst");
+	const recorder = createCallRecorder({ db, dataDir, now: () => NOW, retention: { bytes: 0 } });
+	try {
+		assert.equal(existsSync(path), true, "startup only queues retention");
+		await recorder.flush();
+		assert.equal(existsSync(path), false);
+		const row = db.prepare("SELECT state, artifact_path FROM calls WHERE id = 'startup-failed'").get();
+		assert.equal(row?.state, "failed");
+		assert.equal(row?.artifact_path, null);
+	} finally {
+		await recorder.close();
+		db.close();
+	}
+});
 
 test("age retention deletes old calls, keeps failed calls longer", async (t) => {
 	const { db, dataDir } = tempSeed(t);

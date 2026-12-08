@@ -86,7 +86,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 			...(now === undefined ? {} : { now }),
 		}),
 	);
-	await app.register(settingsRoutes({ db: deps.db, ...(now === undefined ? {} : { now }) }));
+	await app.register(settingsRoutes({
+		db: deps.db,
+		reconcileRetention: deps.recorder.reconcileRetention,
+		...(now === undefined ? {} : { now }),
+	}));
 	if (deps.network !== undefined) await app.register(egressRoutes(deps.network.settings, deps.network.supervisor));
 	await app.register(
 		oauthRoutes({

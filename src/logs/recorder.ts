@@ -4,6 +4,7 @@
 // and SSE subscribers instead of polling.
 import { Worker } from "node:worker_threads";
 import type { DatabaseSync } from "node:sqlite";
+import { setImmediate } from "node:timers/promises";
 import type { Attempt, Call, CallArtifact, CallState } from "../domain/call.ts";
 import {
 	callExists,
@@ -46,6 +47,7 @@ export type CallRecorder = {
 	addAttempt(id: string, attempt: Attempt): Call | null;
 	finish(id: string, final: CallFinish, artifact: CallArtifact | null): Call | null;
 	subscribe(listener: (event: CallRecorderEvent) => void): () => void;
+	reconcileRetention(): void;
 	flush(): Promise<void>;
 	close(): Promise<void>;
 };
@@ -195,19 +197,28 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 		}, RETENTION_THROTTLE_MS - elapsed).unref();
 	}
 
+	function reconcileRetention(): void {
+		if (closePromise !== null) return;
+		if (retentionTimer !== null) {
+			clearTimeout(retentionTimer);
+			retentionTimer = null;
+		}
+		queueRetention();
+	}
+
 	function queueRetention(): void {
+		if (retentionQueued) return;
 		retentionQueued = true;
 		enqueue(async () => {
+			await setImmediate();
+			// Once this pass reads settings, a change must queue a new pass.
+			retentionQueued = false;
 			lastRetentionAt = now();
 			storedBytes = null;
-			try {
-				const result = await runRetention(db, dataDir, options.retention, lastRetentionAt);
-				storedBytes = result.indexedBytes + result.orphanBytes;
-				if (result.deletedIds.length > 0) emit({ type: "delete", ids: result.deletedIds });
-				for (const id of result.evictedIds) emitUpsert(id);
-			} finally {
-				retentionQueued = false;
-			}
+			const result = await runRetention(db, dataDir, options.retention, lastRetentionAt);
+			storedBytes = result.indexedBytes + result.orphanBytes;
+			if (result.deletedIds.length > 0) emit({ type: "delete", ids: result.deletedIds });
+			for (const id of result.evictedIds) emitUpsert(id);
 		}, "retention pass failed");
 	}
 
@@ -220,6 +231,7 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 	}
 
 	cancelStaleCalls();
+	queueRetention();
 
 	return {
 		begin(call) {
@@ -258,13 +270,14 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
+		reconcileRetention,
 		flush,
 		close() {
 			if (closePromise !== null) return closePromise;
 			if (retentionTimer !== null) {
 				clearTimeout(retentionTimer);
 				retentionTimer = null;
-				if (!retentionQueued) queueRetention();
+				queueRetention();
 			}
 			closePromise = flush().then(async () => {
 				await worker?.terminate();

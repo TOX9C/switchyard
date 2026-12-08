@@ -46,21 +46,23 @@ test("state transitions are written in order and emitted", async (t) => {
 	db.close();
 });
 
-test("calls left pending or streaming are cancelled on startup", (t) => {
+test("calls left pending or streaming are cancelled on startup", async (t) => {
 	const { db, dataDir } = tempDirs(t);
 	const first = createCallRecorder({ db, dataDir, now: () => 1_700_000_100_000 });
 	first.begin(makeCall({ id: "stale-1", state: "streaming" }));
 	first.begin(makeCall({ id: "stale-2", state: "pending" }));
 	first.begin(makeCall({ id: "fresh-1", state: "done", endedAt: 1 }));
 
-	createCallRecorder({ db, dataDir, now: () => 2_000 });
+	await first.close();
+	const second = createCallRecorder({ db, dataDir, now: () => 1_700_000_200_000 });
 	const rows = db.prepare("SELECT id, state, ended_at FROM calls ORDER BY id").all() as Array<Record<string, unknown>>;
 	const byId = new Map(rows.map((r) => [r.id, r]));
 	assert.equal(byId.get("stale-1")?.state, "cancelled");
-	assert.equal(byId.get("stale-1")?.ended_at, 2_000);
+	assert.equal(byId.get("stale-1")?.ended_at, 1_700_000_200_000);
 	assert.equal(byId.get("stale-2")?.state, "cancelled");
 	assert.equal(byId.get("fresh-1")?.state, "done");
 	assert.equal(byId.get("fresh-1")?.ended_at, 1);
+	await second.close();
 	db.close();
 });
 

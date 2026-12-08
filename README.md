@@ -164,8 +164,10 @@ Base64 audio/image input is limited to 16 MiB and is omitted from call artifacts
 Call metadata is recorded in SQLite even if a payload is omitted. Payloads are
 prepared in the background and may be dropped when the recorder queue is full.
 `logs.retentionBytes` caps compressed artifact storage (including failures);
-`0` disables artifact storage. Evicting a payload does not delete call or attempt
-metadata. Failed calls still have a separate metadata age limit.
+`0` disables artifact storage. The recorder queues background retention at startup
+and after committed retention setting changes, even without traffic. Evicting a
+payload does not delete call or attempt metadata. Failed calls still have a separate
+metadata age limit.
 
 ## Layout
 

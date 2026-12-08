@@ -53,11 +53,19 @@ export type LogRoutesOptions = {
 export function logRoutes(options: LogRoutesOptions): FastifyPluginAsync {
 	const { recorder, db, dataDir } = options;
 	return async function plugin(app: FastifyInstance): Promise<void> {
+		const subscribers = new Set<() => void>();
+		let closing = false;
+		app.addHook("preClose", async () => {
+			closing = true;
+			for (const close of subscribers) close();
+		});
+
 		app.get("/api/logs", async (request) => {
 			return listCalls(db, toQuery(request.query as Record<string, unknown>));
 		});
 
 		app.get("/api/logs/stream", async (_request, reply) => {
+			if (closing) return reply.code(503).send();
 			reply.hijack();
 			const raw = reply.raw;
 			raw.writeHead(200, {
@@ -75,11 +83,18 @@ export function logRoutes(options: LogRoutesOptions): FastifyPluginAsync {
 			}, SSE_HEARTBEAT_MS);
 			heartbeat.unref();
 			const cleanup = () => {
+				if (!subscribers.delete(close)) return;
 				clearInterval(heartbeat);
 				unsubscribe();
 			};
-			raw.on("close", cleanup);
-			raw.on("error", cleanup);
+			const close = () => {
+				cleanup();
+				if (raw.writableNeedDrain) raw.destroy();
+				else raw.end();
+			};
+			subscribers.add(close);
+			raw.once("close", cleanup);
+			raw.once("error", cleanup);
 		});
 
 		app.get<{ Params: { id: string } }>("/api/logs/:id", async (request, reply) => {

@@ -42,6 +42,9 @@ function copySection(value: unknown, budget: number, omitMediaBytes: boolean) {
 				return input.map((entry) => copy(entry, depth + 1));
 			}
 			const out: Record<string, unknown> = Object.create(null);
+			// V8 can enumerate all keys before the first iteration (no lazy own-key
+			// API). This work scales with input width, e.g. Fastify's 64 MiB request
+			// limit for parsed bodies, not the snapshot budget below.
 			for (const name in input) {
 				const descriptor = Object.getOwnPropertyDescriptor(input, name);
 				if (descriptor === undefined) continue;
