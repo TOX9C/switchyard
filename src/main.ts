@@ -54,6 +54,10 @@ function effectiveProviderConfigs(db: ReturnType<typeof openDb>): ProviderConfig
 
 export async function main(): Promise<void> {
 	const config = loadConfig();
+	const codexWebSockets = process.env.SWITCHYARD_CODEX_WEBSOCKETS === "1";
+	if (codexWebSockets && process.env.SWITCHYARD_UPSTREAM_PROXY?.trim()) {
+		throw new Error("Codex WebSockets require direct upstream access; turn off SWITCHYARD_CODEX_WEBSOCKETS to use SWITCHYARD_UPSTREAM_PROXY");
+	}
 	const db = openDb(join(config.dataDir, "switchyard.db"));
 	// Fails fast when SWITCHYARD_SECRET_KEY is missing or malformed.
 	const secrets = loadSecretBox();
@@ -80,7 +84,7 @@ export async function main(): Promise<void> {
 		allowedHosts: config.allowedHosts,
 		quotaSampler: sampler,
 		codexCallback,
-		codexWebSockets: process.env.SWITCHYARD_CODEX_WEBSOCKETS === "1",
+		codexWebSockets,
 	});
 	const stopSampler = sampler.start();
 	await app.listen({ host: config.host, port: config.port });

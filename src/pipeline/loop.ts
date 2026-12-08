@@ -207,6 +207,10 @@ export async function runAttempts(options: {
 	const applyOutcome = (outcome: AttemptOutcome, account: Account): Bench => {
 		const callOutcome = toCallOutcome(outcome, model);
 		if (callOutcome === null) return null;
+		if (socket !== undefined) {
+			const current = getAccount(db, account.id);
+			if (!current?.enabled || current.secret !== (socket.accountSecret ?? account.secret)) return null;
+		}
 		const at = now();
 		const prev = loadAccountState(db, account.id);
 		const prevModel = prev.models.get(model);
@@ -358,12 +362,14 @@ export async function runAttempts(options: {
 			keepAlive: options.keepAlive,
 			stream,
 		});
+		let loadedSecret: Account["secret"] | undefined;
 		const ctx = {
 			account,
-			...(socket === undefined ? {} : { currentAccount: () => getAccount(db, account.id) }),
+			...(socket === undefined ? {} : { currentAccount: () => getAccount(db, account.id), loadedSecret: () => loadedSecret }),
 			credential: credentialFor(
 				{ db, secrets: deps.secrets, now, fetch: socket === undefined ? deps.oauthFetch : (url, init) =>
-					(deps.oauthFetch ?? defaultOAuthFetch)(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, scope.signal]) : scope.signal }) },
+					(deps.oauthFetch ?? defaultOAuthFetch)(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, scope.signal]) : scope.signal }),
+				  onLoaded: socket === undefined ? undefined : (secret) => { loadedSecret = secret; } },
 				account,
 			),
 			signal: scope.signal,

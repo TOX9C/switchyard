@@ -114,8 +114,9 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 				delete headers.accept;
 				headers["openai-beta"] = "responses_websockets=2026-02-06";
 				const current = ctx.currentAccount === undefined ? ctx.account : ctx.currentAccount();
-				if (!current?.enabled) throw new Error("Codex WebSocket account is unavailable");
-				return { url: `${baseUrl(credential).replace(/^https:/, "wss:")}/responses`, headers, accountSecret: current.secret };
+				const secret = ctx.loadedSecret === undefined ? ctx.account.secret : ctx.loadedSecret();
+				if (!current?.enabled || secret === undefined || current.secret !== secret) throw new Error("Codex WebSocket account is unavailable");
+				return { url: `${baseUrl(credential).replace(/^https:/, "wss:")}/responses`, headers, accountSecret: secret };
 			});
 		}
 		const credential = await ctx.credential();

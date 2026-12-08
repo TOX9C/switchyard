@@ -44,6 +44,7 @@ export type CodexSocketSession = {
 export type ExecuteContext = {
 	account: Account;
 	currentAccount?: () => Account | null;
+	loadedSecret?: () => Account["secret"] | undefined;
 	// Returns a usable credential, refreshing OAuth tokens first when needed.
 	credential: () => Promise<Credential>;
 	signal: AbortSignal;

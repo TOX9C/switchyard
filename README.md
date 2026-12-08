@@ -84,6 +84,8 @@ never `last_refresh`.
 Set `SWITCHYARD_CODEX_WEBSOCKETS=1` on the server. For Docker, run
 `SWITCHYARD_CODEX_WEBSOCKETS=1 docker compose -f deploy/compose.prod.yml up -d`.
 The default is off.
+WebSockets currently require direct upstream access and cannot be enabled
+with `SWITCHYARD_UPSTREAM_PROXY`.
 For a separate Codex CLI 0.174+ profile, add a provider to
 `~/.codex/config.toml`:
 

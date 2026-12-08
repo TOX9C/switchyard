@@ -5,9 +5,8 @@
 // invalid_grant throws InvalidGrantError.
 import type { DatabaseSync } from "node:sqlite";
 import type { Account } from "../domain/account.ts";
-import { createAccount } from "../domain/account.ts";
 import type { Credential } from "../providers/types.ts";
-import { getAccount, upsertAccount } from "../storage/accounts.ts";
+import { getAccount } from "../storage/accounts.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { discoverAntigravityProject, ANTIGRAVITY_ENDPOINTS } from "../oauth/antigravity.ts";
 import { signInFlow, SIGN_IN_FLOWS } from "../oauth/flows.ts";
@@ -31,6 +30,7 @@ export type CredentialStoreDeps = {
 	secrets: SecretBox;
 	fetch?: OAuthFetch;
 	now?: () => number;
+	onLoaded?: (secret: Account["secret"]) => void;
 	// Injectable for tests that exercise Antigravity project discovery polling.
 	sleep?: (ms: number) => Promise<void>;
 	// Flow registry override for tests; defaults to SIGN_IN_FLOWS.
@@ -70,7 +70,7 @@ function parseCredential(raw: string, accountId: string): Credential {
 	throw new Error(`account ${accountId}: sealed secret is not a usable credential`);
 }
 
-function sealCredential(secrets: SecretBox, credential: Credential): string {
+function sealCredential(secrets: SecretBox, credential: Credential): Account["secret"] {
 	return secrets.seal(JSON.stringify(credential));
 }
 
@@ -145,7 +145,8 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account): () =
 	const now = deps.now ?? (() => Date.now());
 
 	const load = async (): Promise<Credential> => {
-		const stored = getAccount(deps.db, account.id) ?? account;
+		const stored = getAccount(deps.db, account.id);
+		if (!stored?.enabled) throw new Error("Account is unavailable");
 		let credential = parseCredential(deps.secrets.open(stored.secret), stored.id);
 		let changed = false;
 
@@ -158,13 +159,14 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account): () =
 			credential = ensured;
 			changed = true;
 		}
+		let secret = stored.secret;
 		if (changed) {
-			const next = createAccount({
-				...stored,
-				secret: sealCredential(deps.secrets, credential),
-			});
-			upsertAccount(deps.db, next);
+			secret = sealCredential(deps.secrets, credential);
+			const result = deps.db.prepare(`UPDATE accounts SET secret_sealed = ?, updated_at = ?
+				WHERE id = ? AND enabled = 1 AND secret_sealed = ?`).run(secret, now(), stored.id, stored.secret);
+			if (result.changes === 0) throw new Error("Account changed during credential refresh");
 		}
+		deps.onLoaded?.(secret);
 		return credential;
 	};
 
