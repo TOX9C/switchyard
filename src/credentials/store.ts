@@ -142,9 +142,11 @@ async function updateCredential(
 		signal.throwIfAborted();
 	}
 	if (needsProject(account, credential)) {
-		if (refreshAt !== null) requireCurrent(deps.db, account);
 		const projectId = await discoverAntigravityProject(credential.accessToken, ANTIGRAVITY_ENDPOINTS, {
-			fetch,
+			fetch: (url, init) => {
+				requireCurrent(deps.db, account);
+				return fetch(url, init);
+			},
 			sleep: deps.sleep ?? ((ms) => sleep(ms, undefined, { signal })),
 		});
 		credential = { ...credential, meta: { ...credential.meta, project_id: projectId } };

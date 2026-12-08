@@ -361,14 +361,23 @@ export async function runAttempts(options: {
 			stream,
 		});
 		let loadedSecret: Account["secret"] | undefined;
+		let timedOutWaitingForCredential = false;
+		const loadCredential = credentialFor(
+			{ db, secrets: deps.secrets, now, fetch: deps.oauthFetch, onVersion: (secret) => { loadedSecret = secret; } },
+			account,
+			scope.signal,
+		);
 		const ctx = {
 			account,
 			...(socket === undefined ? {} : { currentAccount: () => getAccount(db, account.id), loadedSecret: () => loadedSecret }),
-			credential: credentialFor(
-				{ db, secrets: deps.secrets, now, fetch: deps.oauthFetch, onVersion: (secret) => { loadedSecret = secret; } },
-				account,
-				scope.signal,
-			),
+			async credential() {
+				try {
+					return await loadCredential();
+				} catch (error) {
+					if (scope.timedOut() && error === scope.signal.reason) timedOutWaitingForCredential = true;
+					throw error;
+				}
+			},
 			signal: scope.signal,
 		};
 
@@ -452,7 +461,9 @@ export async function runAttempts(options: {
 		// The queue is the model's, not the key's: do not bench the key.
 		const queueFull = isModelQueueFull(outcome);
 		const version = socket?.accountSecret ?? loadedSecret ?? account.secret;
-		const benched = terminalHttpError || queueFull || egressDown ? null : applyOutcome(outcome, account, version);
+		// A caller's deadline while waiting for credentials says nothing about the model.
+		const benched = terminalHttpError || queueFull || egressDown || timedOutWaitingForCredential
+			? null : applyOutcome(outcome, account, version);
 		artifactAttempts.push({
 			upstreamRequest: upstreamArtifact,
 			upstreamResponse: outcomeArtifact(outcome),

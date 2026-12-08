@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
-import { createServer, type Server } from "node:http";
+import { createServer, request, type Server } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { AddressInfo } from "node:net";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import type { DatabaseSync } from "node:sqlite";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../../src/http/app.ts";
+import { credentialFor } from "../../src/credentials/store.ts";
+import type { OAuthFetch } from "../../src/oauth/http.ts";
 import { createExecutors } from "../../src/providers/registry.ts";
 import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { openDb } from "../../src/storage/db.ts";
 import { upsertAccount } from "../../src/storage/accounts.ts";
-import { setProviderModelEnabled, syncProviderModels, upsertProvider } from "../../src/storage/providers.ts";
+import { listProviderModels, setProviderModelEnabled, syncProviderModels, upsertProvider } from "../../src/storage/providers.ts";
 import { createAccount } from "../../src/domain/account.ts";
 import { listProviderConfigs } from "../../src/providers/config.ts";
 import {
@@ -38,6 +41,7 @@ function tempDir(t: TestContext): { dir: string; db: DatabaseSync; dataDir: stri
 async function makeApp(
 	t: TestContext,
 	executors: Executor[],
+	oauthFetch?: OAuthFetch,
 ): Promise<{ app: FastifyInstance; db: DatabaseSync; dataDir: string; secrets: SecretBox }> {
 	const { db, dataDir, secrets } = tempDir(t);
 	const map = new Map(executors.map((e) => [e.provider, e]));
@@ -48,6 +52,7 @@ async function makeApp(
 		recorder: createCallRecorder({ db, dataDir }),
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
 		dataDir,
+		oauthFetch,
 	});
 	t.after(() => app.close());
 	return { app, db, dataDir, secrets };
@@ -162,6 +167,55 @@ test("catalog uses switches changed while another provider is discovering models
 	const result = (await listing).json<{ data: { id: string }[] }>();
 	assert.deepEqual(result.data.map(({ id }) => id), ["other/two"]);
 });
+
+for (const [method, url] of [["GET", "/v1/models"], ["POST", "/api/providers/claude-code/models/sync"]] as const) {
+	test(`${method} ${url} stops only its own model lookup on HTTP disconnect`, async (t) => {
+		const refresh = Promise.withResolvers<Response>();
+		const entered = Promise.withResolvers<void>();
+		const stopped = Promise.withResolvers<unknown>();
+		const oauthFetch: OAuthFetch = () => refresh.promise;
+		const first = stubExecutor("claude-code", () => jsonUpstream(chatCompletion()));
+		first.listModels = async (ctx) => {
+			entered.resolve();
+			try {
+				await ctx.credential();
+			} catch (error) {
+				stopped.resolve(error);
+			}
+			return [modelId("fixture")];
+		};
+		let laterLookups = 0;
+		const second = stubExecutor("other", () => jsonUpstream(chatCompletion()));
+		second.listModels = async () => {
+			laterLookups++;
+			return [modelId("later")];
+		};
+		const { app, db, secrets } = await makeApp(t, [first, second], oauthFetch);
+		const account = addAccount(db, secrets, { id: "acct-a", provider: "claude-code" });
+		addAccount(db, secrets, { id: "acct-b", provider: "other" });
+		upsertAccount(db, { ...account, secret: secrets.seal(JSON.stringify({
+			kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: 1, meta: {},
+		})) });
+		const address = await app.listen({ host: "127.0.0.1", port: 0 });
+		const client = request(new URL(url, address), { method });
+		client.on("error", () => {});
+		client.end();
+		await entered.promise;
+		const survivingWait = credentialFor({ db, secrets, fetch: oauthFetch }, account)();
+		client.destroy();
+		try {
+			const error = await Promise.race([stopped.promise, delay(500, undefined, { ref: false })]);
+			assert.equal((error as Error | undefined)?.name, "AbortError");
+			await setImmediate();
+			assert.equal(laterLookups, 0);
+			assert.deepEqual(listProviderModels(db, account.provider), []);
+		} finally {
+			refresh.resolve(Response.json({ access_token: "new", expires_in: 3600 }));
+			const credential = await survivingWait;
+			assert.equal(credential.kind === "oauth" && credential.accessToken, "new");
+		}
+	});
+}
 
 test("catalog does not advertise a provider name shadowed by an alias", async (t) => {
 	const source = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()), { models: ["one", "two"] });

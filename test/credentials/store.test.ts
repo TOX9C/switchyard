@@ -4,7 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { createAccount, type Account } from "../../src/domain/account.ts";
 import { credentialFor, InvalidGrantError } from "../../src/credentials/store.ts";
 import { openDb } from "../../src/storage/db.ts";
-import { getAccount, upsertAccount } from "../../src/storage/accounts.ts";
+import { deleteAccount, getAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { upsertProvider } from "../../src/storage/providers.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import type { OAuthFetch } from "../../src/oauth/http.ts";
@@ -298,3 +298,28 @@ test("separate Antigravity credential closures share project discovery and persi
 	assert.deepEqual(await first(), credential);
 	assert.equal(paths.length, 1);
 });
+
+for (const change of ["are removed after load", "rotate during polling"] as const) {
+	test(`Antigravity discovery stops when credentials ${change}`, async (t) => {
+		const { db, secrets } = setup("agy");
+		t.after(() => db.close());
+		const original = { kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: null, meta: {} };
+		const account = storeAccount(db, secrets, "agy", original);
+		const paths: string[] = [];
+		const fetch: OAuthFetch = async (url) => {
+			paths.push(new URL(url).pathname);
+			if (paths.length === 1) {
+				if (change === "are removed after load") deleteAccount(db, account.id);
+				return jsonResponse(200, { allowedTiers: [{ id: "free-tier", isDefault: true }] });
+			}
+			return jsonResponse(200, paths.length === 2 ? { done: false } : { done: true, response: { projectId: "fixture" } });
+		};
+		const get = credentialFor({ db, secrets, fetch, now: () => NOW, sleep: async () => {
+			if (change === "rotate during polling") storeAccount(db, secrets, "agy", { ...original, accessToken: "replacement" });
+		} }, account);
+		await assert.rejects(get(), /changed during credential refresh/);
+		assert.deepEqual(paths, change === "are removed after load"
+			? ["/v1internal:loadCodeAssist"]
+			: ["/v1internal:loadCodeAssist", "/v1internal:onboardUser"]);
+	});
+}

@@ -1,5 +1,15 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 
+// The request body may already be complete while the response is still pending.
+export function clientDisconnectSignal({ raw }: FastifyReply): AbortSignal {
+	const controller = new AbortController();
+	if (raw.destroyed) controller.abort();
+	else raw.once("close", () => {
+		if (!raw.writableFinished) controller.abort();
+	});
+	return controller.signal;
+}
+
 // Switchyard has no login. Who can reach it is decided by where the port is
 // published (127.0.0.1 on the host, plus Tailscale Serve). Inside Docker every
 // request arrives from the bridge gateway, so the source address says nothing.

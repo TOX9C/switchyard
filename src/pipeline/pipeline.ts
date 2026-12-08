@@ -62,7 +62,7 @@ export type Pipeline = {
 	handleJson(input: PipelineInput): Promise<JsonOutcome | { kind: "cancelled" }>;
 	handleMedia(input: PipelineInput): Promise<MediaOutcome>;
 	handleStream(input: PipelineInput, sink: StreamSink): Promise<StreamResult>;
-	listModels(): Promise<ModelListEntry[]>;
+	listModels(signal?: AbortSignal): Promise<ModelListEntry[]>;
 };
 
 const MODELS_CACHE_TTL_MS = 10 * 60_000;
@@ -335,9 +335,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			};
 		},
 
-		async listModels() {
+		async listModels(clientSignal) {
 			const discovered = new Map<ProviderId, readonly ModelListEntry[]>();
 			for (const [provider, executor] of deps.executors) {
+				clientSignal?.throwIfAborted();
 				const record = getProvider(db, provider);
 				if (record !== null && !record.enabled) continue;
 				const candidates = loadCandidates(db, provider).filter((c) => c.account.enabled);
@@ -349,7 +350,8 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				}
 				try {
 					const account = candidates[0]!.account;
-					const signal = AbortSignal.timeout(MODELS_TIMEOUT_MS);
+					const timeout = AbortSignal.timeout(MODELS_TIMEOUT_MS);
+					const signal = clientSignal === undefined ? timeout : AbortSignal.any([clientSignal, timeout]);
 					const ctx = {
 						account,
 						credential: credentialFor(
@@ -360,6 +362,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 						signal,
 					};
 					const ids = await executor.listModels(ctx);
+					signal.throwIfAborted();
 					const created = Math.floor(now() / 1000);
 					const entries = ids.map((id) => {
 						const capabilities = mediaCapabilities(provider, id);
@@ -377,6 +380,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					// A provider whose model list fails is skipped, not fatal.
 				}
 			}
+			clientSignal?.throwIfAborted();
 			// Read switches after all discovery awaits: an earlier provider can
 			// change while a later provider's upstream catalog is loading.
 			const out: ModelListEntry[] = [];
