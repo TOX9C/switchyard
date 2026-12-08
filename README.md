@@ -73,14 +73,24 @@ Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
 `GET /v1/models` lists enabled models. A request for an explicitly disabled
 model returns `404`, even if the client still has it in its local catalog.
-Concurrent catalog requests share discovery; if an upstream refresh fails,
-Switchyard can still list the last successful catalog for the same account.
+Concurrent catalog requests share discovery. Only a typed transient failure or
+the 30-second discovery deadline can reuse a catalog for the same executor,
+account and sealed credential, for at most 30 minutes after the last success.
+Authentication, permanent and unclassified failures discard the old catalog.
 Provider, account, and model switches take effect even with cached catalogs.
 
-The Logs dashboard keeps loaded pages when calls finish and only shows detail
-for the selected call. `GET /api/logs?countOnly=true` returns `{ total }` without
+The Logs dashboard keeps the last complete window if page offsets shift twice
+during a refresh. It reconciles live updates and only shows detail for the
+selected call. `GET /api/logs?countOnly=true` returns `{ total }` without
 loading rows or filter options; it accepts the same filters as the log list.
 `GET /api/providers?countOnly=true` returns the number of connected providers.
+
+Runtime audit integration:
+
+- **#3 (credential single-flight):** Keep #3's shared store. In catalog discovery, rename `onLoaded` to `onVersion`, update `source.secret` with the version callback, and pass the existing discovery signal as `credentialFor`'s third argument and the adapter's `signal`. Keep the single 30-second discovery timer/race across credential wait and listing. The caller signal only stops its wait under #3; the shared worker's own deadline controls refresh, project discovery and their transport. Keep #3's updated sync/attempt call sites and do not forward the listing signal via `oauthFetch` into shared work.
+  Keep the deadline regression's caller-wait assertion; move the assertions about aborting the transport and preventing late writes to #3's shared-worker deadline test. A cancelled catalog caller no longer owns those effects.
+- **#5 (executor revisions):** Preserve `createModelListing`, which enumerates stored providers and resolves each through `executors.get(provider)`. Keep #5's live registry and add `getProvider(db, provider)?.configRevision` to catalog identity: capture it when queuing, compare it in `sameSource` (cache and in-flight), and re-read it in `isCurrent` (including final publication). Keep executor identity too; do not restore #5's separate inline catalog loop.
+- **#9 ([PR #42](https://github.com/TOX9C/switchyard/pull/42), retry revalidation):** In `src/pipeline/loop.ts`, use `loadCandidates(db, provider, model)` both for `initialCandidates` and for the reload after retry-time provider/model switch checks. Keep the `model: ModelId` argument required and preserve #42's checks and capacity/affinity logic. Provider-wide catalog discovery uses `firstEnabledAccount`, not a model-less routing read.
 
 Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `tokens` and legacy exports with flat token fields. Switchyard uses a valid

@@ -15,6 +15,7 @@ import type {
 	UpstreamCall,
 	UpstreamResponse,
 } from "./types.ts";
+import { ModelListingHttpError } from "./types.ts";
 
 export const XAI_API_BASE_URL = "https://api.x.ai/v1";
 export const XAI_CLI_CHAT_PROXY_BASE_URL = "https://cli-chat-proxy.grok.com/v1";
@@ -216,7 +217,7 @@ export function createXaiExecutor(deps: XaiExecutorDeps = {}): Executor {
 			signal: ctx.signal,
 		});
 		if (!res.ok) {
-			throw new Error(`xai: model listing failed (HTTP ${res.status})`);
+			throw new ModelListingHttpError(res.status, `xai: model listing failed (HTTP ${res.status})`);
 		}
 		const data = (await res.json()) as { data?: unknown };
 		if (!Array.isArray(data.data)) return [];

@@ -17,6 +17,7 @@ import type {
 	UpstreamCall,
 	UpstreamResponse,
 } from "./types.ts";
+import { ModelListingHttpError } from "./types.ts";
 
 const DEFAULT_API = "https://api.individual.githubcopilot.com";
 const INFERENCE_API_VERSION = "2026-08-01";
@@ -298,7 +299,7 @@ export function createCopilotExecutor(deps: CopilotExecutorDeps = {}): Executor 
 			signal: ctx.signal,
 		});
 		if (res.status < 200 || res.status >= 300) {
-			throw new Error(`copilot: model listing failed (HTTP ${res.status})`);
+			throw new ModelListingHttpError(res.status, `copilot: model listing failed (HTTP ${res.status})`);
 		}
 		const text = await res.text();
 		let data: unknown;

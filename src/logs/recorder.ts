@@ -2,6 +2,7 @@
 // at start, updated per state change, artifact published after the call ends,
 // throttled retention after each save), reshaped to the CallRecorder contract
 // and SSE subscribers instead of polling.
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Attempt, Call, CallArtifact, CallState } from "../domain/call.ts";
 import {
@@ -42,6 +43,7 @@ export type CallRecorder = {
 	addAttempt(id: string, attempt: Attempt): Call | null;
 	finish(id: string, final: CallFinish, artifact: CallArtifact | null): Call | null;
 	subscribe(listener: (event: CallRecorderEvent) => void): () => void;
+	revision(): string;
 	flush(): Promise<void>;
 };
 
@@ -55,8 +57,11 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 	let lastRetentionAt = Number.NEGATIVE_INFINITY;
 	let retentionInFlight = false;
 	let retentionTimer: NodeJS.Timeout | null = null;
+	const epoch = randomUUID();
+	let revision = 0;
 
 	function emit(event: CallRecorderEvent): void {
+		revision++;
 		for (const listener of [...listeners]) {
 			try {
 				listener(event);
@@ -92,6 +97,7 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 				const stored = prepareArtifactForStorage(call, artifact);
 				const result = writeArtifactFile(dataDir, relativePath, stored);
 				setArtifact(db, call.id, result.relativePath, result.bytes, result.sha256);
+				revision++;
 			} catch (error) {
 				console.error(
 					`[logs] failed to write call artifact for ${call.id}:`,
@@ -174,6 +180,7 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
+		revision: () => `${epoch}:${String(revision).padStart(16, "0")}`,
 		async flush() {
 			while (pendingWrites.size > 0) {
 				await Promise.allSettled([...pendingWrites]);

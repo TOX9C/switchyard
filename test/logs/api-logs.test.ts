@@ -60,6 +60,21 @@ test("paginated metric sorts break equal values and timestamps by call ID", asyn
 	}
 });
 
+test("log page revisions change when a terminal event reorders rows without changing the total", async (t) => {
+	const { db, dataDir } = tempDirs(t);
+	const { app, recorder } = buildApp(db, dataDir);
+	t.after(async () => { await app.close(); db.close(); });
+	recorder.begin(makeCall({ id: "running" }));
+	recorder.begin(makeCall({ id: "done", state: "done", endedAt: 1_700_000_001_000 }));
+	const query = "/api/logs?sort=duration&limit=1&now=1700000030000";
+	const first = (await app.inject(query)).json<{ total: number; revision: string }>();
+	recorder.finish("running", { state: "done", endedAt: 1_700_000_000_500 }, null);
+	const second = (await app.inject(`${query}&offset=1`)).json<typeof first>();
+	assert.equal(first.total, second.total);
+	assert.notEqual(first.revision, second.revision);
+	assert.equal(second.revision, (await app.inject(query)).json<typeof first>().revision);
+});
+
 test("GET /api/logs/:id returns detail or 404", async (t) => {
 	const { db, dataDir } = tempDirs(t);
 	const { app, recorder } = buildApp(db, dataDir);
@@ -110,6 +125,8 @@ test("GET /api/logs/stream emits recorder events as SSE", async (t) => {
 	await readUntil(": connected");
 	recorder.begin(makeCall({ id: "sse-1", state: "pending" }));
 	const seen = await readUntil('"type":"upsert"');
+	const page = (await app.inject("/api/logs")).json<{ revision: string }>();
+	assert.ok(seen.includes(`"revision":"${page.revision}"`));
 	assert.ok(seen.includes('"id":"sse-1"'));
 	assert.ok(seen.includes("event: upsert"));
 

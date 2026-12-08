@@ -57,7 +57,9 @@ export function logRoutes(options: LogRoutesOptions): FastifyPluginAsync {
 		app.get("/api/logs", async (request) => {
 			const params = request.query as Record<string, string | string[] | undefined>;
 			const query = toQuery(params);
-			return single(params.countOnly) === "true" ? { total: countCalls(db, query) } : listCalls(db, query);
+			if (single(params.countOnly) === "true") return { total: countCalls(db, query) };
+			// The synchronous listed rows and revision reflect the same recorder state.
+			return { ...listCalls(db, query), revision: recorder.revision() };
 		});
 
 		app.get("/api/logs/stream", async (_request, reply) => {
@@ -71,7 +73,7 @@ export function logRoutes(options: LogRoutesOptions): FastifyPluginAsync {
 			});
 			sseWrite(raw, ": connected\n\n");
 			const unsubscribe = recorder.subscribe((event: CallRecorderEvent) => {
-				sseWrite(raw, `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+				sseWrite(raw, `event: ${event.type}\ndata: ${JSON.stringify({ ...event, revision: recorder.revision() })}\n\n`);
 			});
 			const heartbeat = setInterval(() => {
 				sseWrite(raw, `: heartbeat ${Date.now()}\n\n`);

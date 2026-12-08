@@ -71,7 +71,7 @@ test("query sends only set filters and falls back to time for client-side sorts"
 });
 
 test("live rows show only when they match the facets and no search is set", () => {
-	const call = { provider: "nvidia", model: "m", accountId: "a1", client: "cli" };
+	const call = { state: "pending" as const, provider: "nvidia", model: "m", accountId: "a1", client: "cli" };
 	assert.equal(matchesLive(EMPTY_FILTERS, call), true);
 	assert.equal(matchesLive({ ...EMPTY_FILTERS, state: "failed" }, call), false);
 	assert.equal(matchesLive({ ...EMPTY_FILTERS, q: "x" }, call), false);
@@ -88,6 +88,14 @@ test("live rows sit above fetched rows without duplicates; client sorts reorder"
 	assert.deepEqual(nulls.map((r) => r.id), ["v", "n"]);
 });
 
+test("live updates reconcile fetched rows without resurrecting terminal or deleted calls", () => {
+	const fetched = [row("pending", 50, { state: "pending" }), row("finished", 40, { state: "streaming" }), row("done", 30), row("deleted", 20)];
+	const live = [row("pending", 50, { state: "streaming" }), row("finished", 40), row("done", 30, { state: "streaming" })];
+	assert.deepEqual(mergeRows(live, fetched, "time", "desc", new Set(["deleted"])).map((r) => [r.id, r.state]), [
+		["pending", "streaming"], ["finished", "done"], ["done", "done"],
+	]);
+});
+
 test("refresh keeps the older loaded row when a new terminal call shifts the window", async (t) => {
 	const first = row("new-terminal", 40);
 	const previous = [row("old-head", 30), row("loaded-tail", 20)];
@@ -96,10 +104,38 @@ test("refresh keeps the older loaded row when a new terminal call shifts the win
 		const { searchParams } = new URL(url, "http://localhost");
 		const offset = Number(searchParams.get("offset"));
 		const limit = Number(searchParams.get("limit"));
-		return Response.json({ calls: all.slice(offset, offset + limit), total: all.length, facets: { providers: [], models: [], accounts: [], clients: [] } });
+		return Response.json({ calls: all.slice(offset, offset + limit), total: all.length, revision: "1", facets: { providers: [], models: [], accounts: [], clients: [] } });
 	});
 	const result = await loadLogWindow({ sort: "time", order: "desc" }, previous.length, new AbortController().signal, 3);
 	assert.deepEqual(result.calls.map((r) => r.id), ["new-terminal", "old-head", "loaded-tail"]);
+});
+
+test("inserting ahead of offset 500 retries the window and keeps its loaded tail", async (t) => {
+	const prior = Array.from({ length: 502 }, (_, i) => row(`old-${i}`, 1_000 - i));
+	const next = [row("arrived", 2_000), ...prior];
+	let reads = 0;
+	t.mock.method(globalThis, "fetch", async (url: string) => {
+		const { searchParams } = new URL(url, "http://localhost");
+		const offset = Number(searchParams.get("offset"));
+		const limit = Number(searchParams.get("limit"));
+		const all = ++reads === 1 ? prior : next;
+		return Response.json({ calls: all.slice(offset, offset + limit), total: all.length, revision: String(reads === 1 ? 1 : 2), facets: {} });
+	});
+	const result = await loadLogWindow({ sort: "time", order: "desc" }, 501, new AbortController().signal, 502);
+	assert.deepEqual(result.calls.map((r) => r.id), ["arrived", ...prior.slice(0, 501).map((r) => r.id)]);
+});
+
+test("a changing revision with equal totals never publishes a partial window", async (t) => {
+	const calls = Array.from({ length: 502 }, (_, i) => row(`call-${i}`, 1_000 - i));
+	let reads = 0;
+	t.mock.method(globalThis, "fetch", async (url: string) => {
+		const { searchParams } = new URL(url, "http://localhost");
+		const offset = Number(searchParams.get("offset"));
+		const limit = Number(searchParams.get("limit"));
+		return Response.json({ calls: calls.slice(offset, offset + limit), total: calls.length, revision: String(++reads), facets: {} });
+	});
+	await assert.rejects(loadLogWindow({ sort: "duration" }, 501, new AbortController().signal), /window changed/);
+	assert.equal(reads, 4);
 });
 
 test("clicking a header toggles direction, a new column starts ascending except time", () => {

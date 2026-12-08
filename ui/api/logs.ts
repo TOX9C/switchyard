@@ -22,7 +22,7 @@ export type LogsQuery = {
 	now?: number;
 };
 
-export type LogsPage = { calls: CallListItem[]; total: number; facets: CallFacets };
+export type LogsPage = { calls: CallListItem[]; total: number; facets: CallFacets; revision: string };
 
 export function listCalls(query: LogsQuery, signal?: AbortSignal): Promise<LogsPage> {
 	return get<LogsPage>(`/api/logs${qs({ ...query })}`, signal);

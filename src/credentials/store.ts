@@ -4,6 +4,7 @@
 // concurrent requests share one token refresh; a refresh rejected with
 // invalid_grant throws InvalidGrantError.
 import type { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Account } from "../domain/account.ts";
 import type { Credential } from "../providers/types.ts";
 import { getAccount } from "../storage/accounts.ts";
@@ -140,21 +141,35 @@ function defaultFetch() {
 	return (url: string, init: Parameters<OAuthFetch>[1]) => fetch(url, init);
 }
 
-export function credentialFor(deps: CredentialStoreDeps, account: Account): () => Promise<Credential> {
+export function credentialFor(deps: CredentialStoreDeps, account: Account, signal?: AbortSignal): () => Promise<Credential> {
 	const inflight = new Map<string, Promise<Credential>>();
 	const now = deps.now ?? (() => Date.now());
+	const fetchImpl = deps.fetch ?? defaultFetch();
+	// This loader owns its work. Audit #3 keeps the caller signal on the wait
+	// only and gives the cross-caller refresh its own network deadline.
+	const workDeps: CredentialStoreDeps = signal === undefined ? deps : {
+		...deps,
+		fetch: (url, init) => {
+			signal.throwIfAborted();
+			return fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
+		},
+		sleep: deps.sleep ?? ((ms) => sleep(ms, undefined, { signal })),
+	};
 
 	const load = async (): Promise<Credential> => {
+		signal?.throwIfAborted();
 		const stored = getAccount(deps.db, account.id);
 		if (!stored?.enabled) throw new Error("Account is unavailable");
 		let credential = parseCredential(deps.secrets.open(stored.secret), stored.id);
 		let changed = false;
 
 		if (needsRefresh(credential, now())) {
-			credential = await refreshCredential(deps, stored, credential as Extract<Credential, { kind: "oauth" }>, now());
+			credential = await refreshCredential(workDeps, stored, credential as Extract<Credential, { kind: "oauth" }>, now());
+			signal?.throwIfAborted();
 			changed = true;
 		}
-		const ensured = await ensureProjectId(deps, stored, credential);
+		const ensured = await ensureProjectId(workDeps, stored, credential);
+		signal?.throwIfAborted();
 		if (ensured !== credential) {
 			credential = ensured;
 			changed = true;
@@ -170,11 +185,18 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account): () =
 		return credential;
 	};
 
-	return () => {
+	return async () => {
+		signal?.throwIfAborted();
 		const key = account.id;
 		const existing = inflight.get(key);
 		if (existing !== undefined) return existing;
-		const promise = load().finally(() => {
+		const work = load();
+		const stopped = signal === undefined ? undefined : Promise.withResolvers<never>();
+		const abort = () => stopped?.reject(signal?.reason);
+		if (signal?.aborted) abort();
+		else signal?.addEventListener("abort", abort, { once: true });
+		const promise = (stopped === undefined ? work : Promise.race([work, stopped.promise])).finally(() => {
+			signal?.removeEventListener("abort", abort);
 			inflight.delete(key);
 		});
 		inflight.set(key, promise);

@@ -50,6 +50,16 @@ export type ExecuteContext = {
 	signal: AbortSignal;
 };
 
+export class ModelListingHttpError extends Error {
+	readonly status: number;
+
+	constructor(status: number, message: string) {
+		super(message);
+		this.name = "ModelListingHttpError";
+		this.status = status;
+	}
+}
+
 export interface Executor {
 	readonly provider: ProviderId;
 	protocolFor(model: ModelId): Protocol;

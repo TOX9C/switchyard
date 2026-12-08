@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { modelId, providerId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
 import { defaultOAuthFetch } from "../oauth/http.ts";
+import { ModelListingHttpError } from "./types.ts";
 import {
 	bytesField,
 	PbReader,
@@ -357,7 +358,7 @@ export function createDevinExecutor(deps: DevinExecutorDeps = {}): Executor {
 			signal: ctx.signal,
 		});
 		if (!res.ok) {
-			throw new Error(`devin: model listing failed (HTTP ${res.status})`);
+			throw new ModelListingHttpError(res.status, `devin: model listing failed (HTTP ${res.status})`);
 		}
 		const buf = await res.arrayBuffer();
 		const ids = parseCliModelConfigs(new Uint8Array(buf));

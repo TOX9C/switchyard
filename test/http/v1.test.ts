@@ -9,6 +9,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../../src/http/app.ts";
 import { createExecutors } from "../../src/providers/registry.ts";
+import { createApiKeyExecutor } from "../../src/providers/apiKey.ts";
+import type { OAuthFetch } from "../../src/oauth/http.ts";
 import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
@@ -25,7 +27,7 @@ import {
 	chatCompletion,
 } from "../pipeline/helpers.ts";
 import type { Executor } from "../../src/providers/types.ts";
-import { modelId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
+import { modelId, providerId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
 import { putSetting } from "../../src/storage/settings.ts";
 
 function tempDir(t: TestContext): { dir: string; db: DatabaseSync; dataDir: string; secrets: SecretBox } {
@@ -39,6 +41,7 @@ async function makeApp(
 	t: TestContext,
 	executors: Executor[],
 	now?: () => number,
+	oauthFetch?: OAuthFetch,
 ): Promise<{ app: FastifyInstance; db: DatabaseSync; dataDir: string; secrets: SecretBox }> {
 	const { db, dataDir, secrets } = tempDir(t);
 	const map = new Map(executors.map((e) => [e.provider, e]));
@@ -50,6 +53,7 @@ async function makeApp(
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
 		dataDir,
 		...(now === undefined ? {} : { now }),
+		oauthFetch,
 	});
 	t.after(() => app.close());
 	return { app, db, dataDir, secrets };
@@ -223,26 +227,90 @@ test("a catalog deadline releases the listing even if one provider ignores cance
 	assert.deepEqual(result.data.map((m) => m.id), ["working/available"]);
 });
 
-test("a failed catalog refresh keeps the last good catalog for the same account only", async (t) => {
+test("typed transient catalog failures cannot renew the stale age or cross accounts", async (t) => {
 	let clock = 1_000;
-	let fail = false;
-	const base = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
-	const { app, db, secrets } = await makeApp(t, [{ ...base, async listModels() {
-		if (fail) throw new Error("upstream temporarily unavailable");
-		return [modelId("prior")];
-	} }], () => clock);
+	let status = 200;
+	const executor = createApiKeyExecutor({
+		provider: providerId("nvidia"), providerBaseUrl: "https://fixture.invalid/v1", defaultProtocol: "openai-chat",
+		fetchFn: async () => Response.json({ data: [{ id: "prior" }] }, { status }),
+	});
+	const { app, db, secrets } = await makeApp(t, [executor], () => clock);
 	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
 	const names = async () => (await app.inject({ method: "GET", url: "/v1/models" }))
 		.json<{ data: { id: string }[] }>().data.map((m) => m.id);
 	assert.deepEqual(await names(), ["nvidia/prior"]);
 	clock += 11 * 60_000;
-	fail = true;
+	status = 503;
 	assert.deepEqual(await names(), ["nvidia/prior"]);
+	clock += 19 * 60_000;
+	assert.deepEqual(await names(), []);
+	status = 200;
+	assert.deepEqual(await names(), ["nvidia/prior"]);
+	clock += 11 * 60_000;
+	status = 503;
 	deleteAccount(db, "acct-a");
 	addAccount(db, secrets, { id: "acct-b", provider: "nvidia" });
 	assert.deepEqual(await names(), []);
-	fail = false;
+	status = 200;
 	assert.deepEqual(await names(), ["nvidia/prior"]);
+});
+
+for (const invalid of [401, 403, 404]) {
+	test(`HTTP ${invalid} hides and invalidates a previously authorized catalog`, async (t) => {
+		let clock = 1_000;
+		let status = 200;
+		const executor = createApiKeyExecutor({
+			provider: providerId("nvidia"), providerBaseUrl: "https://fixture.invalid/v1", defaultProtocol: "openai-chat",
+			fetchFn: async () => Response.json({ data: [{ id: "prior" }] }, { status }),
+		});
+		const { app, db, secrets } = await makeApp(t, [executor], () => clock);
+		addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+		const ids = async () => (await app.inject("/v1/models")).json<{ data: { id: string }[] }>().data.map((m) => m.id);
+		assert.deepEqual(await ids(), ["nvidia/prior"]);
+		clock += 11 * 60_000;
+		status = invalid;
+		assert.deepEqual(await ids(), []);
+		status = 503;
+		assert.deepEqual(await ids(), []);
+	});
+}
+
+test("the catalog deadline bounds credential waits and reaches OAuth transport", async (t) => {
+	const clock = 1_800_000_000_000;
+	const base = stubExecutor("claude-code", () => jsonUpstream(chatCompletion()));
+	const started = Promise.withResolvers<AbortSignal | undefined>();
+	const upstream = Promise.withResolvers<Response>();
+	const credentialWait = Promise.withResolvers<PromiseSettledResult<unknown>>();
+	const { app, db, secrets } = await makeApp(t, [{ ...base, async listModels({ credential }) {
+		try {
+			credentialWait.resolve({ status: "fulfilled", value: await credential() });
+			return [modelId("late")];
+		} catch (reason) {
+			credentialWait.resolve({ status: "rejected", reason });
+			throw reason;
+		}
+	} }], () => clock, (_url, init) => {
+		started.resolve(init.signal);
+		return upstream.promise; // Even a transport that ignores the signal cannot hold the caller.
+	});
+	const account = addAccount(db, secrets, { id: "acct-a", provider: "claude-code" });
+	const secret = secrets.seal(JSON.stringify({ kind: "oauth", accessToken: "old", refreshToken: "fixture", expiresAt: clock, meta: {} }));
+	upsertAccount(db, { ...account, secret });
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	try {
+		const listing = app.inject("/v1/models");
+		const signal = await started.promise;
+		t.mock.timers.tick(30_000);
+		assert.equal((await listing).json().data.length, 0);
+		assert.equal(signal?.aborted, true);
+		assert.equal((await credentialWait.promise).status, "rejected");
+	} finally {
+		upstream.resolve(Response.json({ access_token: "late-token", expires_in: 3600 }));
+		const turn = Promise.withResolvers<void>();
+		setImmediate(turn.resolve);
+		await turn.promise;
+	}
+	assert.equal(db.prepare("SELECT secret_sealed FROM accounts WHERE id = ?").get(account.id)?.secret_sealed, secret);
 });
 
 test("catalog does not advertise a provider name shadowed by an alias", async (t) => {

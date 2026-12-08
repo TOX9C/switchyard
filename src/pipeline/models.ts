@@ -1,15 +1,18 @@
 import type { Account } from "../domain/account.ts";
 import type { ProviderId } from "../domain/ids.ts";
-import { credentialFor, InvalidGrantError } from "../credentials/store.ts";
+import { credentialFor } from "../credentials/store.ts";
+import { EgressUnavailableError } from "../net/egress.ts";
+import { OAuthTokenError } from "../oauth/http.ts";
 import { mediaCapabilities } from "../providers/media.ts";
-import type { Executor } from "../providers/types.ts";
+import { ModelListingHttpError, type Executor } from "../providers/types.ts";
 import { firstEnabledAccount } from "../storage/accounts.ts";
-import { getProvider, listProviderModels } from "../storage/providers.ts";
+import { getProvider, listProviderModels, listProviders } from "../storage/providers.ts";
 import type { PipelineDeps } from "./deps.ts";
 import type { ModelListEntry } from "./pipeline.ts";
 import { resolveProviderName } from "./prepare.ts";
 
 const CACHE_TTL_MS = 10 * 60_000;
+const MAX_CATALOG_AGE_MS = 30 * 60_000;
 const TIMEOUT_MS = 30_000;
 const CONCURRENCY = 4;
 
@@ -19,6 +22,14 @@ type Discovery = { source: Source; promise: Promise<Catalog | undefined> };
 
 function sameSource(a: Source, b: Source): boolean {
 	return a.executor === b.executor && a.accountId === b.accountId && a.secret === b.secret;
+}
+
+function isTransient(error: unknown): boolean {
+	if (error instanceof EgressUnavailableError || (error instanceof DOMException && error.name === "TimeoutError")) return true;
+	if (error instanceof OAuthTokenError && error.oauthError !== null &&
+		error.oauthError !== "server_error" && error.oauthError !== "temporarily_unavailable") return false;
+	if (!(error instanceof ModelListingHttpError || error instanceof OAuthTokenError)) return false;
+	return error.status === 408 || error.status === 429 || (error.status >= 500 && error.status < 600);
 }
 
 export function createModelListing(deps: PipelineDeps, now: () => number): () => Promise<ModelListEntry[]> {
@@ -32,6 +43,7 @@ export function createModelListing(deps: PipelineDeps, now: () => number): () =>
 		const source: Source = { provider, executor, accountId: account.id, secret: account.secret };
 		const previous = cache.get(provider);
 		const cached = previous !== undefined && sameSource(previous.source, source) ? previous : undefined;
+		if (cached === undefined && previous !== undefined) cache.delete(provider);
 		if (cached !== undefined && now() - cached.at < CACHE_TTL_MS) return Promise.resolve(cached);
 		const pending = inFlight.get(provider);
 		if (pending !== undefined && sameSource(pending.source, source)) return pending.promise;
@@ -42,25 +54,26 @@ export function createModelListing(deps: PipelineDeps, now: () => number): () =>
 		const run = async () => {
 			active++;
 			let result: Catalog | undefined;
+			const controller = new AbortController();
 			let timer: NodeJS.Timeout | undefined;
 			try {
 				if (inFlight.get(provider) !== job || !isCurrent(provider, source)) return;
-				const controller = new AbortController();
 				const deadline = Promise.withResolvers<never>();
 				timer = setTimeout(() => {
-					const reason = new Error("model discovery timed out");
+					const reason = new DOMException("Model discovery timed out", "TimeoutError");
 					controller.abort(reason);
 					deadline.reject(reason);
 				}, TIMEOUT_MS);
 				const loadCredential = credentialFor({
 					db, secrets: deps.secrets, fetch: deps.oauthFetch, now,
 					onLoaded: (secret) => { source.secret = secret; },
-				}, account);
+				}, account, controller.signal);
 				const credential = async () => {
 					controller.signal.throwIfAborted();
 					if (!isCurrent(provider, source)) throw new Error("model discovery source changed");
 					const value = await loadCredential();
 					controller.signal.throwIfAborted();
+					if (!isCurrent(provider, source)) throw new Error("model discovery source changed");
 					return value;
 				};
 				const ids = await Promise.race([
@@ -79,11 +92,11 @@ export function createModelListing(deps: PipelineDeps, now: () => number): () =>
 				result = { source, at, entries };
 				cache.set(provider, result);
 			} catch (error) {
-				// A failure is not an empty successful catalog and does not renew its TTL.
-				if (error instanceof InvalidGrantError) {
-					if (cache.get(provider) === cached) cache.delete(provider);
-				} else {
-					result = cached;
+				// Only a current discovery can reuse or invalidate its own prior entry.
+				if (cached !== undefined && inFlight.get(provider) === job && cache.get(provider) === cached) {
+					if (isTransient(error) && isCurrent(provider, source) && sameSource(cached.source, source) &&
+						now() - cached.at < MAX_CATALOG_AGE_MS) result = cached;
+					else cache.delete(provider);
 				}
 			} finally {
 				clearTimeout(timer);
@@ -110,8 +123,10 @@ export function createModelListing(deps: PipelineDeps, now: () => number): () =>
 
 	return async () => {
 		const requests: Promise<Catalog | undefined>[] = [];
-		for (const [provider, executor] of deps.executors) {
-			if (!enabled(provider)) continue;
+		for (const { id: provider, enabled: providerEnabled } of listProviders(db)) {
+			if (!providerEnabled || resolveProviderName(db, provider) !== provider) continue;
+			const executor = deps.executors.get(provider);
+			if (executor === undefined) continue;
 			const account = firstEnabledAccount(db, provider);
 			if (account !== null) requests.push(discover(provider, executor, account));
 		}
@@ -121,7 +136,7 @@ export function createModelListing(deps: PipelineDeps, now: () => number): () =>
 			const { source, entries } = catalog;
 			const { provider } = source;
 			// A switch might change while another provider is still discovering.
-			if (!isCurrent(provider, source)) continue;
+			if (!isCurrent(provider, source) || cache.get(provider) !== catalog || now() - catalog.at >= MAX_CATALOG_AGE_MS) continue;
 			const disabled = new Set(listProviderModels(db, provider).filter((m) => !m.enabled).map((m) => `${provider}/${m.model}`));
 			for (const entry of entries) if (!disabled.has(entry.id)) out.push(entry);
 		}

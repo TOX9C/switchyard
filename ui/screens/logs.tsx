@@ -10,6 +10,8 @@ import {
 	EMPTY_FILTERS,
 	emptyCopy,
 	hasFacetFilter,
+	includesRevision,
+	isRunning,
 	loadLogWindow,
 	matchesLive,
 	mergeRows,
@@ -39,6 +41,7 @@ const STATE_OPTIONS = [
 ] as const;
 
 type LoadError = { kind: "load" | "stream"; message: string };
+type LogUpdate = { call: Call | null; revision: string };
 
 // Calls that arrive on the live stream after the first load slide in once.
 // A row enters only on the render it first appears, so reloads, paging and
@@ -96,7 +99,7 @@ export function LogsScreen(): JSX.Element {
 	const [qInput, setQInput] = useState("");
 	const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "time", dir: "desc" });
 	const [page, setPage] = useState<LogsPage | null>(null);
-	const [live, setLive] = useState<ReadonlyMap<string, Call>>(new Map());
+	const [live, setLive] = useState<ReadonlyMap<string, LogUpdate>>(new Map());
 	const [error, setError] = useState<LoadError | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [now, setNow] = useState(() => Date.now());
@@ -117,6 +120,7 @@ export function LogsScreen(): JSX.Element {
 		let loadingWindow = false;
 		let refreshPending = false;
 		let refetch: ReturnType<typeof setTimeout> | undefined;
+		let acceptedRevision: string | undefined;
 
 		const reload = async () => {
 			if (loadingWindow) {
@@ -128,6 +132,15 @@ export function LogsScreen(): JSX.Element {
 			try {
 				const res = await loadLogWindow(query, depth, ac.signal, depth > PAGE ? previousTotal : undefined);
 				if (ac.signal.aborted) return;
+				acceptedRevision = res.revision;
+				setLive((updates) => {
+					const covered = [...updates].filter(([, { call, revision }]) =>
+						(call === null || !isRunning(call)) && includesRevision(res.revision, revision));
+					if (covered.length === 0) return updates;
+					const next = new Map(updates);
+					for (const [id] of covered) next.delete(id);
+					return next;
+				});
 				previousTotal = res.total;
 				if (depth > PAGE) depth = Math.max(depth, res.calls.length);
 				setPage(res);
@@ -158,29 +171,36 @@ export function LogsScreen(): JSX.Element {
 				void reload();
 			}, 400);
 		};
-		const drop = (m: ReadonlyMap<string, Call>, ids: readonly string[]) => {
-			if (!ids.some((id) => m.has(id))) return m;
-			const next = new Map(m);
-			for (const id of ids) next.delete(id);
-			return next;
-		};
 		const unsub = subscribeLogs({
-			onUpsert: (call) => {
+			onUpsert: (call, revision) => {
 				setError((e) => (e?.kind === "stream" ? null : e));
-				if (call.state === "pending" || call.state === "streaming") {
-					setLive((m) => new Map(m).set(call.id, call));
-					return;
-				}
-				setLive((m) => drop(m, [call.id]));
-				scheduleRefresh();
+				const covered = includesRevision(acceptedRevision, revision);
+				const running = isRunning(call);
+				setLive((m) => {
+					if (running || !covered) return new Map(m).set(call.id, { call, revision });
+					if (!m.has(call.id)) return m;
+					const next = new Map(m);
+					next.delete(call.id);
+					return next;
+				});
+				if (!covered && !running) scheduleRefresh();
 			},
-			onDelete: (ids) => {
-				setLive((m) => drop(m, ids));
-				scheduleRefresh();
+			onDelete: (ids, revision) => {
+				const covered = includesRevision(acceptedRevision, revision);
+				setLive((m) => {
+					const next = new Map(m);
+					for (const id of ids) {
+						if (covered) next.delete(id);
+						else next.set(id, { call: null, revision });
+					}
+					return next;
+				});
+				if (!covered) scheduleRefresh();
 			},
 			onError: () => setError((e) => e ?? { kind: "stream", message: "Live updates disconnected. Reconnecting…" }),
 			onResync: () => {
 				setError((e) => (e?.kind === "stream" ? null : e));
+				acceptedRevision = undefined;
 				setLive(new Map());
 				scheduleRefresh();
 			},
@@ -194,19 +214,28 @@ export function LogsScreen(): JSX.Element {
 	}, [filters, sort]);
 
 	const calls = page?.calls ?? NO_CALLS;
+	const running = useMemo(() => [...live.values()].filter(({ call }) => call !== null && isRunning(call)).length, [live]);
+	const ticking = running > 0 || calls.some(isRunning);
 
 	useEffect(() => {
-		if (live.size === 0) return;
+		if (!ticking) return;
 		const t = setInterval(() => setNow(Date.now()), 1000);
 		return () => clearInterval(t);
-	}, [live.size]);
+	}, [ticking]);
 
-	const liveRows = useMemo(
-		() => [...live.values()].filter((c) => matchesLive(filters, c)).map((c) => callToListItem(c, now)),
-		[live, filters, now],
-	);
-	const rows = useMemo(() => mergeRows(liveRows, calls, sort.key, sort.dir), [liveRows, calls, sort]);
-	const entering = useEntering(liveRows.map((r) => r.id), page !== null);
+	const { liveRows, hidden } = useMemo(() => {
+		const liveRows: CallListItem[] = [];
+		const hidden = new Set<string>();
+		for (const [id, { call, revision }] of live) {
+			if (includesRevision(page?.revision, revision)) continue;
+			if (call === null || (!isRunning(call) && filters.state === "running")) hidden.add(id);
+			else if (matchesLive(filters, call)) liveRows.push(callToListItem(call, now));
+		}
+		return { liveRows, hidden };
+	}, [live, filters, now, page?.revision]);
+	const rows = useMemo(() => mergeRows(liveRows, calls, sort.key, sort.dir, hidden).map((row) =>
+		isRunning(row) ? { ...row, durationMs: Math.max(0, now - row.startedAt) } : row), [liveRows, calls, sort, hidden, now]);
+	const entering = useEntering(liveRows.filter(isRunning).map((r) => r.id), page !== null);
 	const ids = useMemo(() => rows.map((r) => r.id), [rows]);
 
 	const step = (dir: 1 | -1) => {
@@ -245,7 +274,7 @@ export function LogsScreen(): JSX.Element {
 	const subtitle =
 		failed ? "Calls unavailable"
 		: page === null || (loading && rows.length === 0) ? "Loading…"
-		: `${total.toLocaleString("en-US")} calls${live.size > 0 ? ` · ${live.size} running` : ""}`;
+		: `${total.toLocaleString("en-US")} calls${running > 0 ? ` · ${running} running` : ""}`;
 	const rowsProps = { rows, selected: selection.selected, entering, onOpen: selection.open, loading };
 
 	return (
