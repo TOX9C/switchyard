@@ -534,6 +534,7 @@ test("a queued request sees a model disable before acquiring an account", async 
 		return jsonUpstream(chatCompletion());
 	});
 	const h = makeHarness(t, [executor]);
+	h.deps.retryBudgetMs = 60_000;
 	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	const model = modelId("test-model");
