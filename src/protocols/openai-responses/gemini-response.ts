@@ -48,9 +48,9 @@ export function responseFromGemini(body: unknown, ctx: TranslateContext): { body
 				type: "function_call",
 				status: "completed",
 				call_id: str(call.id) || `call_${seq}`,
-				name: mapped.namespace === "" ? mapped.name : `${mapped.namespace}__${mapped.name}`,
+				name: mapped.name,
 				arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}),
-				...(mapped.custom ? { namespace: mapped.namespace } : {}),
+				...(mapped.namespace !== "" ? { namespace: mapped.namespace } : {}),
 			});
 			continue;
 		}

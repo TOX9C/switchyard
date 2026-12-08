@@ -278,3 +278,19 @@ test("Gemini Responses restores sanitized tool names across fresh contexts", () 
 		["calendar/create event", "calendar/create event"],
 	);
 });
+
+test("Gemini Responses restores namespaced function calls for replay", () => {
+	const translator = byTarget.get("gemini");
+	assert.ok(translator);
+	const tools = [{ type: "namespace", name: "calendar__", tools: [{ type: "function", name: "create_event" }] }];
+	const clientRequest = { input: "Book a meeting", tools };
+	const { body } = translator.response({ candidates: [{ content: { parts: [
+		{ functionCall: { id: "call-1", name: "calendar__create_event", args: { day: "Monday" } } },
+	] }, finishReason: "STOP" }] }, { ...ctx, stream: false, clientRequest });
+	const call = rec(arr(rec(body).output)[0]);
+	assert.equal(call.name, "create_event");
+	assert.equal(call.namespace, "calendar__");
+	const replay = rec(translator.request({ tools, input: [call, { type: "function_call_output", call_id: "call-1", output: "booked" }] }, ctx));
+	const calls = arr(replay.contents).flatMap((content) => arr(rec(content).parts));
+	assert.deepEqual(calls.map((part) => rec(rec(part).functionCall ?? rec(part).functionResponse).name), ["calendar__create_event", "calendar__create_event"]);
+});
