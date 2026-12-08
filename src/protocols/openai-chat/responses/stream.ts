@@ -1,6 +1,6 @@
 // Ported from cliproxy/internal/translator/codex/openai/chat-completions/codex_openai_response.go @ 47f18e4
 // (ConvertCodexResponseToOpenAI; image generation and the apply_patch envelope dropped).
-import { eventType, num, rec, sseData, str, type Rec } from "../../openai-responses/util.ts";
+import { arr, eventType, num, rec, sseData, str, type Rec } from "../../openai-responses/util.ts";
 import type { SseEvent } from "../../sse.ts";
 import type { StreamEnd, StreamTranslator, TranslateContext } from "../../types.ts";
 import {
@@ -193,7 +193,7 @@ class CodexChatStream implements StreamTranslator {
 			this.s.toolCount > 0,
 		);
 		const out = this.chunk(event, {});
-		const choice = rec((out.choices as unknown[])[0]);
+		const choice = rec(arr(out.choices)[0]);
 		choice.finish_reason = reason.finish;
 		choice.native_finish_reason = reason.native;
 		return out;

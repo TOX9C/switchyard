@@ -7,16 +7,12 @@ import {
 	SCHEMA_VALUE_KEYWORDS,
 } from "../shared/claude-tools.ts";
 import { isRecord } from "../shared/json.ts";
-
-type Rec = Record<string, unknown>;
+import { arr, str, type Rec } from "../../openai-responses/util.ts";
 
 const NAME_LIMIT = 64;
 
 // Gateway tool ids like `mcp_github-1234abcd-..._add-issue-comment`.
 const GATEWAY_TOOL_NAME = /^(?:mcp_)?([a-z][a-z0-9-]*?)-[0-9a-f]{6,}(?:-[0-9a-f]+)*_(.+)$/;
-
-const asStr = (v: unknown): string => (typeof v === "string" ? v : "");
-const asArr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 export function shortenToolName(name: string): string {
 	if (name.length <= NAME_LIMIT) return name;
@@ -54,8 +50,8 @@ function uniqueName(candidate: string, used: ReadonlySet<string>): string {
 
 // original -> unique short name; deferred tools are numbered after the rest.
 export function buildShortNameMap(body: unknown): ReadonlyMap<string, string> {
-	const tools = asArr(isRecord(body) ? body.tools : undefined).filter(isRecord);
-	const named = tools.filter((tool) => asStr(tool.name) !== "");
+	const tools = arr(isRecord(body) ? body.tools : undefined).filter(isRecord);
+	const named = tools.filter((tool) => str(tool.name) !== "");
 	const ordered = [
 		...named.filter((tool) => tool.defer_loading !== true),
 		...named.filter((tool) => tool.defer_loading === true),
@@ -63,7 +59,7 @@ export function buildShortNameMap(body: unknown): ReadonlyMap<string, string> {
 	const used = new Set<string>();
 	const out = new Map<string, string>();
 	for (const tool of ordered) {
-		const name = asStr(tool.name);
+		const name = str(tool.name);
 		if (out.has(name)) continue;
 		const short = uniqueName(shortenToolName(name), used);
 		used.add(short);
@@ -125,7 +121,7 @@ export function normalizeToolParameters(schema: unknown): Rec {
 
 export function convertFunctionTool(tool: Rec, shortNames: ReadonlyMap<string, string>): Rec {
 	const out: Rec = { ...tool, type: "function" };
-	if ("name" in tool) out.name = shortNames.get(asStr(tool.name)) ?? shortenToolName(asStr(tool.name));
+	if ("name" in tool) out.name = shortNames.get(str(tool.name)) ?? shortenToolName(str(tool.name));
 	out.parameters = normalizeToolParameters(tool.input_schema);
 	delete out.input_schema;
 	delete out.cache_control;
@@ -143,15 +139,15 @@ export function convertWebSearchTool(tool: Rec): Rec {
 
 export function convertToolChoice(choice: unknown, tools: Rec[], shortNames: ReadonlyMap<string, string>): unknown {
 	if (choice === undefined || choice === null) return "auto";
-	const type = isRecord(choice) ? asStr(choice.type) : asStr(choice);
+	const type = isRecord(choice) ? str(choice.type) : str(choice);
 	switch (type) {
 		case "any":
 			return "required";
 		case "none":
 			return "none";
 		case "tool": {
-			const name = isRecord(choice) ? asStr(choice.name) : "";
-			if (tools.some((tool) => isWebSearchToolType(tool.type) && asStr(tool.name) === name && name !== "")) {
+			const name = isRecord(choice) ? str(choice.name) : "";
+			if (tools.some((tool) => isWebSearchToolType(tool.type) && str(tool.name) === name && name !== "")) {
 				return { type: "web_search" };
 			}
 			const short = shortNames.get(name) ?? shortenToolName(name);

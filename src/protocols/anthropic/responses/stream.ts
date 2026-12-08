@@ -16,10 +16,7 @@ import {
 	stopSequenceOf,
 } from "./response.ts";
 import { buildReverseNameMap } from "./tools.ts";
-
-type Rec = Record<string, unknown>;
-
-const asStr = (v: unknown): string => (typeof v === "string" ? v : "");
+import { str, type Rec } from "../../openai-responses/util.ts";
 
 // One Codex reasoning item spans several summary parts but one thinking block.
 const SUMMARY_PART_SEPARATOR = "\n\n";
@@ -63,10 +60,10 @@ function callKeys(event: Rec, item: Rec): string[] {
 		if (!keys.includes(key)) keys.push(key);
 	};
 	if (event.output_index !== undefined) add(`output:${JSON.stringify(event.output_index)}`);
-	if (asStr(item.call_id) !== "") add(`call:${asStr(item.call_id)}`);
-	if (asStr(event.call_id) !== "") add(`call:${asStr(event.call_id)}`);
-	if (asStr(item.id) !== "") add(`item:${asStr(item.id)}`);
-	if (asStr(event.item_id) !== "") add(`item:${asStr(event.item_id)}`);
+	if (str(item.call_id) !== "") add(`call:${str(item.call_id)}`);
+	if (str(event.call_id) !== "") add(`call:${str(event.call_id)}`);
+	if (str(item.id) !== "") add(`item:${str(item.id)}`);
+	if (str(event.item_id) !== "") add(`item:${str(event.item_id)}`);
 	return keys;
 }
 
@@ -105,10 +102,10 @@ const INVALID_REQUEST_CODES = new Set([
 
 function claudeError(event: Rec): SseEvent {
 	const error = isRecord(event.error) ? event.error : {};
-	let type = asStr(error.type).trim() || asStr(event.error_type).trim() || "api_error";
-	const code = asStr(error.code).trim().toLowerCase();
-	let message = asStr(error.message).trim() || asStr(event.message).trim();
-	if (message === "") message = POLICY_MESSAGES[code] ?? asStr(error.code).trim();
+	let type = str(error.type).trim() || str(event.error_type).trim() || "api_error";
+	const code = str(error.code).trim().toLowerCase();
+	let message = str(error.message).trim() || str(event.message).trim();
+	if (message === "") message = POLICY_MESSAGES[code] ?? str(error.code).trim();
 	if (message === "") message = type;
 	if (INVALID_REQUEST_CODES.has(code) || type === "invalid_request") type = "invalid_request_error";
 	return sse("error", { type: "error", error: { type, message } });
@@ -156,7 +153,7 @@ class CodexClaudeStream implements StreamTranslator {
 	}
 
 	private handle(event: Rec, out: SseEvent[]): void {
-		const type = asStr(event.type);
+		const type = str(event.type);
 		if (this.s.active !== null && shouldDefer(type, event)) {
 			this.s.deferred.push(event);
 			return;
@@ -192,7 +189,7 @@ class CodexClaudeStream implements StreamTranslator {
 				this.stopText(out);
 				this.endCommentary(out);
 				this.startThinking(out);
-				this.thinkingDelta(out, asStr(event.delta));
+				this.thinkingDelta(out, str(event.delta));
 				this.s.thinkingSummarySeen = true;
 				return;
 			case "response.content_part.added":
@@ -200,7 +197,7 @@ class CodexClaudeStream implements StreamTranslator {
 				return;
 			case "response.output_text.delta":
 			case "response.refusal.delta":
-				this.textDelta(asStr(event.delta), out);
+				this.textDelta(str(event.delta), out);
 				return;
 			case "response.content_part.done":
 				if (isTextPart(event)) {
@@ -219,10 +216,10 @@ class CodexClaudeStream implements StreamTranslator {
 				this.itemDone(event, item, out);
 				return;
 			case "response.function_call_arguments.delta":
-				this.argumentsUpdate(event, asStr(event.delta), true, out);
+				this.argumentsUpdate(event, str(event.delta), true, out);
 				return;
 			case "response.function_call_arguments.done":
-				this.argumentsUpdate(event, asStr(event.arguments), false, out);
+				this.argumentsUpdate(event, str(event.arguments), false, out);
 				return;
 		}
 	}
@@ -232,10 +229,10 @@ class CodexClaudeStream implements StreamTranslator {
 		return sse("message_start", {
 			type: "message_start",
 			message: {
-				id: asStr(response.id),
+				id: str(response.id),
 				type: "message",
 				role: "assistant",
-				model: asStr(response.model),
+				model: str(response.model),
 				stop_sequence: null,
 				usage: { input_tokens: 0, output_tokens: 0 },
 				content: [],
@@ -314,7 +311,7 @@ class CodexClaudeStream implements StreamTranslator {
 				this.s.commentary = false;
 				this.s.thinkingSummarySeen = false;
 				// Fallback only: output_item.done carries the final encrypted_content.
-				this.s.thinkingSignature = asStr(item.encrypted_content);
+				this.s.thinkingSignature = str(item.encrypted_content);
 				return;
 		}
 	}
@@ -331,7 +328,7 @@ class CodexClaudeStream implements StreamTranslator {
 				this.stopText(out);
 				const call = this.callFor(event, item) ?? this.recordCall(event, item);
 				this.updateIdentity(call, event, item);
-				updateArguments(call, asStr(item.arguments), false);
+				updateArguments(call, str(item.arguments), false);
 				call.done = true;
 				this.pumpQueue(out);
 				return;
@@ -368,7 +365,7 @@ class CodexClaudeStream implements StreamTranslator {
 	private reasoningDone(item: Rec, out: SseEvent[]): void {
 		this.stopText(out);
 		this.endCommentary(out);
-		const signature = asStr(item.encrypted_content);
+		const signature = str(item.encrypted_content);
 		if (signature !== "") this.s.thinkingSignature = signature;
 		if (!this.s.thinkingSummarySeen) {
 			const text = reasoningItemText(item);
@@ -493,8 +490,8 @@ class CodexClaudeStream implements StreamTranslator {
 	}
 
 	private updateIdentity(call: CallStream, event: Rec, item: Rec): void {
-		if (asStr(item.call_id) !== "") call.callId = asStr(item.call_id);
-		if (asStr(item.name) !== "") call.name = asStr(item.name);
+		if (str(item.call_id) !== "") call.callId = str(item.call_id);
+		if (str(item.name) !== "") call.name = str(item.name);
 		for (const key of callKeys(event, item)) this.s.calls.set(key, call);
 	}
 
@@ -553,7 +550,7 @@ class CodexClaudeStream implements StreamTranslator {
 			}
 			for (const key of keys) this.s.calls.set(key, call);
 			this.updateIdentity(call, {}, raw);
-			updateArguments(call, asStr(raw.arguments), false);
+			updateArguments(call, str(raw.arguments), false);
 			call.done = true;
 		});
 		this.s.queue = this.s.queue.filter((call) => {

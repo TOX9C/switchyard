@@ -7,11 +7,8 @@ import { sanitizeClaudeToolID } from "../shared/claude-tools.ts";
 import { isRecord } from "../shared/json.ts";
 import { CODEX_COMMENTARY_SIGNATURE_MARKER } from "../signature/compat.ts";
 import { buildReverseNameMap } from "./tools.ts";
+import { arr, str, type Rec } from "../../openai-responses/util.ts";
 
-type Rec = Record<string, unknown>;
-
-const asStr = (v: unknown): string => (typeof v === "string" ? v : "");
-const asArr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const asInt = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : 0);
 
 export function rawUsage(usage: unknown): RawUsage | null {
@@ -47,9 +44,9 @@ function stopSequence(response: Rec): unknown {
 }
 
 function codexStopReason(response: Rec): string {
-	const stop = asStr(response.stop_reason);
+	const stop = str(response.stop_reason);
 	if (stop !== "") return stop === "stop" && stopSequence(response) !== undefined ? "stop_sequence" : stop;
-	const incomplete = isRecord(response.incomplete_details) ? asStr(response.incomplete_details.reason) : "";
+	const incomplete = isRecord(response.incomplete_details) ? str(response.incomplete_details.reason) : "";
 	if (incomplete !== "") return incomplete;
 	return stopSequence(response) !== undefined ? "stop_sequence" : "";
 }
@@ -81,7 +78,7 @@ export function stopSequenceOf(response: Rec): unknown {
 export function reasoningItemText(item: Rec): string {
 	const collect = (value: unknown): string => {
 		if (!Array.isArray(value)) return typeof value === "string" ? value : value === undefined || value === null ? "" : JSON.stringify(value);
-		return value.map((part) => (isRecord(part) && "text" in part ? asStr(part.text) : typeof part === "string" ? part : JSON.stringify(part))).join("");
+		return value.map((part) => (isRecord(part) && "text" in part ? str(part.text) : typeof part === "string" ? part : JSON.stringify(part))).join("");
 	};
 	const summary = collect(item.summary);
 	return summary !== "" ? summary : collect(item.content);
@@ -89,10 +86,10 @@ export function reasoningItemText(item: Rec): string {
 
 export function messageText(item: Rec): string {
 	let text = "";
-	for (const part of asArr(item.content)) {
+	for (const part of arr(item.content)) {
 		if (!isRecord(part)) continue;
-		if (part.type === "output_text") text += asStr(part.text);
-		else if (part.type === "refusal") text += asStr(part.refusal) || asStr(part.text);
+		if (part.type === "output_text") text += str(part.text);
+		else if (part.type === "refusal") text += str(part.refusal) || str(part.text);
 	}
 	return text;
 }
@@ -106,13 +103,13 @@ function messageBlocks(item: Rec): Rec[] {
 			? { type: "thinking", thinking: text, signature: CODEX_COMMENTARY_SIGNATURE_MARKER }
 			: { type: "text", text };
 	if (!Array.isArray(item.content)) {
-		const text = asStr(item.content);
+		const text = str(item.content);
 		return text === "" ? [] : [block(text)];
 	}
 	const blocks: Rec[] = [];
 	for (const part of item.content) {
 		if (!isRecord(part) || (part.type !== "output_text" && part.type !== "refusal")) continue;
-		const text = part.type === "refusal" ? asStr(part.refusal) || asStr(part.text) : asStr(part.text);
+		const text = part.type === "refusal" ? str(part.refusal) || str(part.text) : str(part.text);
 		if (text !== "") blocks.push(block(text));
 	}
 	return blocks;
@@ -132,31 +129,31 @@ export function responsesToClaudeMessage(body: unknown, clientRequest: unknown):
 	const names = buildReverseNameMap(clientRequest);
 	const content: Rec[] = [];
 	let hasToolCall = false;
-	for (const raw of asArr(response.output)) {
+	for (const raw of arr(response.output)) {
 		if (!isRecord(raw)) continue;
 		if (raw.type === "reasoning") {
 			const thinking = reasoningItemText(raw);
-			const signature = asStr(raw.encrypted_content);
+			const signature = str(raw.encrypted_content);
 			if (thinking === "" && signature === "") continue;
 			content.push(signature === "" ? { type: "thinking", thinking } : { type: "thinking", thinking, signature });
 		} else if (raw.type === "message") {
 			content.push(...messageBlocks(raw));
 		} else if (raw.type === "function_call") {
 			hasToolCall = true;
-			const name = asStr(raw.name);
+			const name = str(raw.name);
 			content.push({
 				type: "tool_use",
-				id: claudeToolUseId(asStr(raw.call_id)),
+				id: claudeToolUseId(str(raw.call_id)),
 				name: names.get(name) ?? name,
-				input: parseToolInput(asStr(raw.arguments)),
+				input: parseToolInput(str(raw.arguments)),
 			});
 		}
 	}
 	return {
-		id: asStr(response.id),
+		id: str(response.id),
 		type: "message",
 		role: "assistant",
-		model: asStr(response.model),
+		model: str(response.model),
 		content,
 		stop_reason: claudeStopReason(response, hasToolCall),
 		stop_sequence: stopSequenceOf(response),

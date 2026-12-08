@@ -22,11 +22,8 @@ import {
 	schemaMissesRequired,
 	shortenToolName,
 } from "./tools.ts";
+import { arr, str, type Rec } from "../../openai-responses/util.ts";
 
-type Rec = Record<string, unknown>;
-
-const asStr = (v: unknown): string => (typeof v === "string" ? v : "");
-const asArr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const inputText = (text: string): Rec => ({ type: "input_text", text });
 
 // gjson String(): strings as-is, null/absent empty, anything else as raw JSON.
@@ -47,27 +44,27 @@ function isHttpUrl(value: string): boolean {
 
 function imageInputPart(source: unknown): Rec | null {
 	if (!isRecord(source)) return null;
-	const data = asStr(source.data) || asStr(source.base64);
+	const data = str(source.data) || str(source.base64);
 	if (data !== "") {
-		const mediaType = asStr(source.media_type) || asStr(source.mime_type) || "application/octet-stream";
+		const mediaType = str(source.media_type) || str(source.mime_type) || "application/octet-stream";
 		return { type: "input_image", image_url: `data:${mediaType};base64,${data}` };
 	}
-	if (source.type === "url" && isHttpUrl(asStr(source.url))) return { type: "input_image", image_url: asStr(source.url).trim() };
-	if (source.type === "file" && asStr(source.file_id) !== "") return { type: "input_image", file_id: asStr(source.file_id) };
+	if (source.type === "url" && isHttpUrl(str(source.url))) return { type: "input_image", image_url: str(source.url).trim() };
+	if (source.type === "file" && str(source.file_id) !== "") return { type: "input_image", file_id: str(source.file_id) };
 	return null;
 }
 
 function documentInputFile(part: Rec): Rec | null {
 	const source = isRecord(part.source) ? part.source : {};
-	const filename = asStr(part.filename).trim() || asStr(part.title).trim();
+	const filename = str(part.filename).trim() || str(part.title).trim();
 	if (source.type === "base64") {
-		const mediaType = asStr(source.media_type).trim();
-		const data = asStr(source.data) || asStr(source.base64);
+		const mediaType = str(source.media_type).trim();
+		const data = str(source.data) || str(source.base64);
 		if (mediaType.toLowerCase() !== "application/pdf" || data === "") return null;
 		return { type: "input_file", file_data: `data:${mediaType};base64,${data}`, filename: filename || "document.pdf" };
 	}
 	if (source.type === "url") {
-		const url = asStr(source.url).trim();
+		const url = str(source.url).trim();
 		if (!isHttpUrl(url)) return null;
 		return filename === "" ? { type: "input_file", file_url: url } : { type: "input_file", file_url: url, filename };
 	}
@@ -108,7 +105,7 @@ function toolResultOutput(content: unknown): unknown {
 				parts.push(...toolResultDocumentParts(raw));
 				rich = true;
 			} else if (raw.type === "text") {
-				parts.push(inputText(asStr(raw.text)));
+				parts.push(inputText(str(raw.text)));
 				rich = true;
 			}
 		}
@@ -139,7 +136,7 @@ function flushReminders(b: Builder): void {
 }
 
 function systemItem(system: unknown): Rec | null {
-	const texts = typeof system === "string" ? [system] : asArr(system).filter(isRecord).filter((p) => p.type === "text").map((p) => asStr(p.text));
+	const texts = typeof system === "string" ? [system] : arr(system).filter(isRecord).filter((p) => p.type === "text").map((p) => str(p.text));
 	const parts = texts.filter((t) => t !== "" && !isClaudeCodeAttributionSystemText(t)).map(inputText);
 	return parts.length === 0 ? null : { type: "message", role: "developer", content: parts };
 }
@@ -189,7 +186,7 @@ function convertMessage(b: Builder, role: string, rawContent: unknown): void {
 			switch (raw.type) {
 				case "text":
 					flushReminders(b);
-					addText(asStr(raw.text));
+					addText(str(raw.text));
 					break;
 				case "thinking":
 					if (role === "assistant") {
@@ -214,14 +211,14 @@ function convertMessage(b: Builder, role: string, rawContent: unknown): void {
 					break;
 				case "tool_use":
 					flushMessage();
-					if (asStr(raw.id) !== "") b.pendingToolUseIds.push(asStr(raw.id));
+					if (str(raw.id) !== "") b.pendingToolUseIds.push(str(raw.id));
 					b.items.push(functionCallItem(b, raw));
 					break;
 				case "tool_result":
 					flushMessage();
 					b.items.push({
 						type: "function_call_output",
-						call_id: shortenCodexCallId(asStr(raw.tool_use_id)),
+						call_id: shortenCodexCallId(str(raw.tool_use_id)),
 						output: toolResultOutput(raw.content),
 					});
 					sendable++;
@@ -246,15 +243,15 @@ function documentPart(b: Builder, role: string, part: Rec, addText: (t: string) 
 	}
 	const file = documentInputFile(part);
 	if (file !== null) addPart(file);
-	else if (role === "user") b.drops.drop(asStr(part.type));
+	else if (role === "user") b.drops.drop(str(part.type));
 }
 
 // A relayed commentary block replays as a commentary-phase assistant message;
 // real thinking replays only when its signature is a GPT encrypted_content.
 function reasoningItem(part: Rec): Rec | null {
-	const signature = asStr(part.signature);
+	const signature = str(part.signature);
 	if (isCodexCommentarySignatureMarker(signature)) {
-		const text = asStr(part.thinking);
+		const text = str(part.thinking);
 		if (text === "") return null;
 		return { type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text }] };
 	}
@@ -264,11 +261,11 @@ function reasoningItem(part: Rec): Rec | null {
 }
 
 function functionCallItem(b: Builder, part: Rec): Rec {
-	const name = asStr(part.name);
+	const name = str(part.name);
 	const args = part.input === undefined ? "" : JSON.stringify(part.input).trim();
 	return {
 		type: "function_call",
-		call_id: shortenCodexCallId(asStr(part.id)),
+		call_id: shortenCodexCallId(str(part.id)),
 		name: b.shortNames.get(name) ?? shortenToolName(name),
 		arguments: args === "" ? "{}" : args,
 	};
@@ -308,16 +305,16 @@ function textFormat(root: Rec): Rec | null {
 	if (!isRecord(format) || format.type !== "json_schema" || !isRecord(format.schema)) return null;
 	// Strict mode with a property missing from required is an upstream 400.
 	const strict = format.strict !== false && !schemaMissesRequired(format.schema);
-	return { type: "json_schema", name: asStr(format.name) || "cli_proxy_structured_output", strict, schema: format.schema };
+	return { type: "json_schema", name: str(format.name) || "cli_proxy_structured_output", strict, schema: format.schema };
 }
 
 function convertTools(root: Rec, tools: Rec[], shortNames: ReadonlyMap<string, string>): Rec[] {
 	const choice = root.tool_choice;
-	const forced = isRecord(choice) && choice.type === "tool" ? asStr(choice.name).trim() : "";
+	const forced = isRecord(choice) && choice.type === "tool" ? str(choice.name).trim() : "";
 	const out: Rec[] = [];
 	for (const tool of tools) {
 		if (isWebSearchToolType(tool.type)) out.push(convertWebSearchTool(tool));
-		else if (tool.defer_loading !== true || (forced !== "" && asStr(tool.name).trim() === forced)) {
+		else if (tool.defer_loading !== true || (forced !== "" && str(tool.name).trim() === forced)) {
 			out.push(convertFunctionTool(tool, shortNames));
 		}
 	}
@@ -334,16 +331,16 @@ export function claudeRequestToResponses(body: unknown, model: string): Rec {
 	const b: Builder = { items: [], shortNames, drops: new UserTurnDrops(), pendingToolUseIds: [], pendingReminders: [] };
 	const system = systemItem(root.system);
 	if (system !== null) b.items.push(system);
-	for (const raw of asArr(root.messages)) {
+	for (const raw of arr(root.messages)) {
 		if (!isRecord(raw)) continue;
-		const role = asStr(raw.role);
+		const role = str(raw.role);
 		if (role === "system") systemMessage(b, raw.content);
 		else convertMessage(b, role, raw.content);
 	}
 	flushReminders(b);
 
 	const toolsArray = Array.isArray(root.tools);
-	const tools = asArr(root.tools).filter(isRecord);
+	const tools = arr(root.tools).filter(isRecord);
 	if (toolsArray) out.tool_choice = convertToolChoice(root.tool_choice, tools, shortNames);
 	const choice = isRecord(root.tool_choice) ? root.tool_choice : {};
 	out.parallel_tool_calls = choice.disable_parallel_tool_use !== true;
