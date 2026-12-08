@@ -9,6 +9,7 @@ import {
 } from "./passthrough.ts";
 import { anthropicToOpenAIChat } from "./openai/index.ts";
 import { anthropicToGemini } from "./gemini/index.ts";
+import { anthropicToResponses } from "./responses/index.ts";
 
 const anthropicToAnthropic: Translator = {
 	from: "anthropic",
@@ -28,4 +29,5 @@ export const anthropicTranslators: readonly Translator[] = [
 	anthropicToAnthropic,
 	anthropicToOpenAIChat,
 	anthropicToGemini,
+	anthropicToResponses,
 ];
