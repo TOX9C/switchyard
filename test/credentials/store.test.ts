@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createAccount, type Account } from "../../src/domain/account.ts";
-import { credentialFor, InvalidGrantError } from "../../src/credentials/store.ts";
+import { CredentialTimeoutError, credentialFor, InvalidGrantError } from "../../src/credentials/store.ts";
 import { openDb } from "../../src/storage/db.ts";
 import { deleteAccount, getAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { upsertProvider } from "../../src/storage/providers.ts";
@@ -177,7 +177,7 @@ test("a hung shared refresh expires and cannot publish a late result", async (t)
 		upstreamSignal = init.signal;
 		return reply.promise;
 	} }, account)();
-	const rejected = assert.rejects(pending, { name: "TimeoutError" });
+	const rejected = assert.rejects(pending, CredentialTimeoutError);
 	t.mock.timers.tick(30_000);
 	try {
 		await Promise.race([rejected, setImmediate().then(() => assert.fail("shared refresh did not time out"))]);

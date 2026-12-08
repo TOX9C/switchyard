@@ -209,6 +209,28 @@ test("a first-byte deadline during shared refresh leaves the model eligible and 
 	assert.equal(next.kind === "json" && next.status, 200);
 });
 
+test("an expired shared refresh does not bench the inference model", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const executor = stubExecutor("claude-code", () => jsonUpstream(chatCompletion()));
+	executor.execute = async (_call, ctx) => {
+		await ctx.credential();
+		return jsonUpstream(chatCompletion());
+	};
+	const h = makeHarness(t, [executor]);
+	h.deps.firstByteTimeoutMs = 60_000;
+	const account = addAccount(h.db, h.secrets, { id: "acct-a", provider: "claude-code" });
+	upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({
+		kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: 1, meta: {},
+	})) });
+	h.deps.oauthFetch = () => new Promise<Response>(() => {});
+	const pending = h.pipeline.handleJson(input("openai-chat", chatBody("claude-code/test-model")));
+	t.mock.timers.tick(30_000);
+	const result = await pending;
+	assert.equal(result.kind === "json" && result.status, 502);
+	assert.match(lastCall(h.db)?.attempts[0]?.errorSummary ?? "", /credential update timed out/i);
+	assert.equal(lastCall(h.db)?.attempts[0]?.benched, null);
+});
+
 test("a current invalid_grant still benches the OAuth account", async (t) => {
 	const executor = stubExecutor("claude-code", () => jsonUpstream(chatCompletion()));
 	executor.execute = async (_call, ctx) => {

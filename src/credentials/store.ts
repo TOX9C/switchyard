@@ -29,6 +29,13 @@ export class InvalidGrantError extends Error {
 	}
 }
 
+export class CredentialTimeoutError extends Error {
+	constructor() {
+		super("Credential update timed out");
+		this.name = "CredentialTimeoutError";
+	}
+}
+
 export type CredentialStoreDeps = {
 	db: DatabaseSync;
 	secrets: SecretBox;
@@ -185,7 +192,7 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account, signa
 			const flights = pending;
 			// The flight owns its deadline; callers can only stop their own wait.
 			const deadline = new AbortController();
-			const timer = setTimeout(() => deadline.abort(new DOMException("Credential update timed out", "TimeoutError")), CREDENTIAL_WORK_TIMEOUT_MS);
+			const timer = setTimeout(() => deadline.abort(new CredentialTimeoutError()), CREDENTIAL_WORK_TIMEOUT_MS);
 			const update = updateCredential(deps, stored, credential, now, refresh ? refreshAt : null, deadline.signal);
 			work = waitFor(update, deadline.signal).finally(() => {
 				clearTimeout(timer);

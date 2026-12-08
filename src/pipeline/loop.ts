@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Account } from "../domain/account.ts";
 import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
 import type { AccountId } from "../domain/ids.ts";
-import { InvalidGrantError, credentialFor } from "../credentials/store.ts";
+import { CredentialTimeoutError, InvalidGrantError, credentialFor } from "../credentials/store.ts";
 import { EgressUnavailableError } from "../net/egress.ts";
 import { getAccount, loadAccountState, saveAccountState } from "../storage/accounts.ts";
 import { providerModelEnabled } from "../storage/providers.ts";
@@ -374,7 +374,9 @@ export async function runAttempts(options: {
 				try {
 					return await loadCredential();
 				} catch (error) {
-					if (scope.timedOut() && error === scope.signal.reason) timedOutWaitingForCredential = true;
+					if (error instanceof CredentialTimeoutError || (scope.timedOut() && error === scope.signal.reason)) {
+						timedOutWaitingForCredential = true;
+					}
 					throw error;
 				}
 			},
@@ -461,7 +463,7 @@ export async function runAttempts(options: {
 		// The queue is the model's, not the key's: do not bench the key.
 		const queueFull = isModelQueueFull(outcome);
 		const version = socket?.accountSecret ?? loadedSecret ?? account.secret;
-		// A caller's deadline while waiting for credentials says nothing about the model.
+		// A credential deadline says nothing about model availability.
 		const benched = terminalHttpError || queueFull || egressDown || timedOutWaitingForCredential
 			? null : applyOutcome(outcome, account, version);
 		artifactAttempts.push({
