@@ -7,13 +7,12 @@ import type { RawUsage, StreamTranslator } from "../protocols/types.ts";
 export const KEEP_ALIVE_MS = 15_000;
 export const ARTIFACT_TEXT_LIMIT = 400_000;
 
-// Where translated client events go. write() returns false once the client
-// is gone; keepAlive() emits an SSE comment. The http layer commits the SSE
-// response lazily on the first write.
+// write() returns false only when the client is gone, and may wait for
+// downstream drain. The HTTP sink commits lazily on the first write/comment.
 export type StreamSink = {
 	// True once SSE response headers have been committed to the client.
 	readonly committed: boolean;
-	write(event: SseEvent): boolean;
+	write(event: SseEvent): boolean | Promise<boolean>;
 	keepAlive(): void;
 	flush?(): void;
 };
@@ -68,8 +67,8 @@ export async function pumpStream(options: {
 	onClientEvent?: () => void;
 	// Called once, when the first upstream SSE event arrives.
 	onFirstByte?: () => void;
-	// After the first upstream event, a gap longer than this cancels the
-	// upstream and reports a stall as readError. Unset never cuts.
+	// After the first parsed SSE event, bound gaps between upstream bytes
+	// while reading, not time spent waiting for the downstream sink.
 	idleTimeoutMs?: number;
 	forwardUpstreamError?: boolean;
 }): Promise<StreamPumpResult> {
@@ -78,9 +77,11 @@ export async function pumpStream(options: {
 	const limit = options.artifactLimit ?? ARTIFACT_TEXT_LIMIT;
 	const idleTimeoutMs = options.idleTimeoutMs;
 	const stall = new AbortController();
-	const iterator = parseSse(options.upstream, AbortSignal.any([options.signal, stall.signal]))[
-		Symbol.asyncIterator
-	]();
+	let waitingSince: number | null = null;
+	const readSignal = AbortSignal.any([options.signal, stall.signal]);
+	const iterator = parseSse(options.upstream, readSignal, () => {
+		if (waitingSince !== null) waitingSince = now();
+	})[Symbol.asyncIterator]();
 	const clientEvents: SseEvent[] = [];
 	const rawParts: string[] = [];
 	let rawLength = 0;
@@ -90,15 +91,15 @@ export async function pumpStream(options: {
 	// Last write or keep-alive the client saw, so keep-alives stay one per
 	// keepAliveMs even when the loop wakes more often for the idle deadline.
 	let lastClientActivity = now();
-	let lastUpstreamAt: number | null = null;
-	let pending: Promise<IteratorResult<SseEvent>> | null = iterator.next();
+	let reachedEof = false;
 	let readError: unknown = null;
 	let upstreamErrorStatus: number | null = null;
 	let firstByteSent = false;
 
-	const writeClient = (event: SseEvent): void => {
-		if (clientGone) return;
-		if (!options.sink.write(event)) {
+	const writeClient = async (event: SseEvent): Promise<void> => {
+		if (clientGone || options.signal.aborted) return;
+		const write = options.sink.write(event);
+		if (!(typeof write === "boolean" ? write : await write)) {
 			clientGone = true;
 			return;
 		}
@@ -113,12 +114,12 @@ export async function pumpStream(options: {
 
 	const timer = setInterval(
 		() => {
-			if (readError !== null) return;
+			if (readError !== null || options.signal.aborted) return;
 			const time = now();
 			if (
 				idleTimeoutMs !== undefined &&
-				lastUpstreamAt !== null &&
-				time >= lastUpstreamAt + idleTimeoutMs
+				waitingSince !== null &&
+				time >= waitingSince + idleTimeoutMs
 			) {
 				readError = new Error(`upstream stalled: no data for ${formatMs(idleTimeoutMs)}`);
 				stall.abort();
@@ -135,22 +136,19 @@ export async function pumpStream(options: {
 
 	try {
 		for (;;) {
-			if (pending === null) break;
 			let result: IteratorResult<SseEvent>;
+			waitingSince = firstByteSent ? now() : null;
 			try {
-				result = await pending;
+				result = await iterator.next();
 			} catch (error) {
 				if (readError === null) readError = error;
 				break;
+			} finally {
+				waitingSince = null;
 			}
-			// An idle abort can let parseSse drain buffered events; the old race
-			// had already stopped by then, so do not forward those events.
-			if (readError !== null) break;
-			const done: boolean = result.done === true;
-			pending = done ? null : iterator.next();
-			if (done) break;
-			const value = result.value as SseEvent;
-			lastUpstreamAt = now();
+			if (result.done) reachedEof = true;
+			if (readError !== null || options.signal.aborted || result.done) break;
+			const value = result.value;
 			if (!firstByteSent) {
 				firstByteSent = true;
 				options.onFirstByte?.();
@@ -162,29 +160,28 @@ export async function pumpStream(options: {
 			}
 			const upstreamError = upstreamSseError(value.data, options.forwardUpstreamError === true);
 			if (upstreamError !== null) {
-				if (options.forwardUpstreamError === true) writeClient(value);
+				if (options.forwardUpstreamError === true) await writeClient(value);
 				readError = new Error(upstreamError.message);
 				upstreamErrorStatus = upstreamError.status ?? null;
-				stall.abort();
 				break;
 			}
 			for (const out of options.translator.push(value)) {
-				writeClient(out);
+				await writeClient(out);
 				if (clientGone) break;
 			}
-			if (clientGone) break;
+			if (clientGone || options.signal.aborted) break;
 		}
 	} finally {
 		clearInterval(timer);
-		if (pending !== null) {
-			pending.catch(() => {});
-			void iterator.return?.(undefined)?.catch(() => {});
+		if (!reachedEof) {
+			stall.abort();
+			await iterator.return?.(undefined).catch(() => {});
 		}
 	}
 
 	const end = options.translator.finish();
 	for (const out of end.events) {
-		writeClient(out);
+		await writeClient(out);
 		if (clientGone) break;
 	}
 
@@ -200,7 +197,7 @@ export async function pumpStream(options: {
 	};
 }
 
-function formatMs(ms: number): string {
+export function formatMs(ms: number): string {
 	return ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
 }
 
@@ -209,6 +206,7 @@ export async function readAllBytes(
 	body: ReadableStream<Uint8Array>,
 	signal: AbortSignal,
 	limit = 64 * 1024 * 1024,
+	onProgress?: () => void,
 ): Promise<Uint8Array> {
 	const reader = body.getReader();
 	const onAbort = () => {
@@ -218,9 +216,13 @@ export async function readAllBytes(
 	const chunks: Uint8Array[] = [];
 	let total = 0;
 	try {
+		if (signal.aborted) onAbort();
+		signal.throwIfAborted();
 		for (;;) {
 			const { done, value } = await reader.read();
+			signal.throwIfAborted();
 			if (done) break;
+			if (value.byteLength > 0) onProgress?.();
 			total += value.byteLength;
 			if (total > limit) {
 				await reader.cancel().catch(() => {});
@@ -246,6 +248,7 @@ export async function readAllText(
 	body: ReadableStream<Uint8Array>,
 	signal: AbortSignal,
 	limit = 64 * 1024 * 1024,
+	onProgress?: () => void,
 ): Promise<string> {
 	const reader = body.getReader();
 	const onAbort = () => {
@@ -255,9 +258,13 @@ export async function readAllText(
 	const decoder = new TextDecoder();
 	let out = "";
 	try {
+		if (signal.aborted) onAbort();
+		signal.throwIfAborted();
 		for (;;) {
 			const { done, value } = await reader.read();
+			signal.throwIfAborted();
 			if (done) break;
+			if (value.byteLength > 0) onProgress?.();
 			out += decoder.decode(value, { stream: true });
 			if (out.length > limit) {
 				await reader.cancel().catch(() => {});

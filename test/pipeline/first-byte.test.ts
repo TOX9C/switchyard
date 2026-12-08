@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import type { UpstreamResponse } from "../../src/providers/types.ts";
 import { loadAccountState } from "../../src/storage/accounts.ts";
 import { modelId } from "../../src/domain/ids.ts";
 import { readCall } from "../../src/logs/rows.ts";
+import { directFetch } from "../../src/net/egress.ts";
 import {
 	addAccount,
 	chatBody,
@@ -173,13 +176,16 @@ test("non-stream first-byte timeout retries the next account", async (t) => {
 	assert.match(call?.attempts[0]?.errorSummary ?? "", /no response within/);
 });
 
-test("a non-stream body that takes longer than the timeout is not cut off", async (t) => {
+test("non-stream generation with progress outlives both the first-byte and idle budgets", async (t) => {
 	const executor = stubExecutor("nvidia", async () => {
 		const text = JSON.stringify(chatCompletion("slow but fine"));
 		const body = new ReadableStream<Uint8Array>({
 			async start(controller) {
-				await sleep(150);
-				controller.enqueue(new TextEncoder().encode(text));
+				// Exercise actual timer refresh across multiple body reads.
+				for (const piece of [text.slice(0, 10), text.slice(10, 25), text.slice(25)]) {
+					await sleep(65);
+					controller.enqueue(Buffer.from(piece));
+				}
 				controller.close();
 			},
 		});
@@ -187,6 +193,7 @@ test("a non-stream body that takes longer than the timeout is not cut off", asyn
 	});
 	const h = makeHarness(t, [executor]);
 	h.deps.firstByteTimeoutMs = 50;
+	h.deps.streamIdleTimeoutMs = 150;
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
 
@@ -196,3 +203,47 @@ test("a non-stream body that takes longer than the timeout is not cut off", asyn
 	assert.equal(res.status, 200);
 	assert.equal(executor.calls.length, 1);
 });
+
+for (const media of [false, true]) {
+	test(`post-header ${media ? "media" : "JSON"} body stall cancels the request and retries`, { timeout: 4_000 }, async (t) => {
+		const firstClosed = Promise.withResolvers<void>();
+		const audio = Buffer.from([0, 255, 128, 65]);
+		const contentType = media ? "audio/L16" : "application/json";
+		const upstream = createServer((req, res) => {
+			res.writeHead(200, { "content-type": contentType });
+			if (req.url === "/acct-a") {
+				res.once("close", () => firstClosed.resolve());
+				res.write(media ? audio.subarray(0, 2) : '{"choices":');
+			} else res.end(media ? audio : JSON.stringify(chatCompletion("recovered")));
+		});
+		upstream.listen(0, "127.0.0.1");
+		await once(upstream, "listening");
+		t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+		const address = upstream.address();
+		assert.ok(address && typeof address !== "string");
+		const executor = stubExecutor("nvidia", ({ account, signal }) => directFetch(
+			`http://127.0.0.1:${address.port}/${account.id}`, { method: "GET", headers: {}, signal },
+		));
+		const h = makeHarness(t, [executor]);
+		h.deps.streamIdleTimeoutMs = 100;
+		addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+		addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+		const signal = AbortSignal.timeout(1_500);
+		const result = media
+			? await h.pipeline.handleMedia({
+				...input("openai-chat", { model: "nvidia/nvidia/magpie-tts-multilingual", text: "hello" }, {}, signal),
+				operation: "text-to-speech",
+			})
+			: await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), {}, signal));
+		assert.equal(result.kind, media ? "media" : "json");
+		if (result.kind === "media") assert.deepEqual(Buffer.from(result.body), audio);
+		if (result.kind === "json") {
+			assert.equal(result.status, 200);
+			assert.match(JSON.stringify(result.body), /recovered/);
+		}
+		await firstClosed.promise;
+		const call = lastCall(h.db);
+		assert.equal(call?.accountId, "acct-b");
+		assert.match(call?.attempts[0]?.errorSummary ?? "", /stalled/);
+	});
+}

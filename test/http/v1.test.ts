@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,8 @@ import {
 	stubExecutor,
 	jsonUpstream,
 	chatCompletion,
+	openAIChunk,
+	SSE_DONE,
 } from "../pipeline/helpers.ts";
 import type { Executor } from "../../src/providers/types.ts";
 import { modelId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
@@ -273,3 +276,74 @@ test("end-to-end streamed chat completion against a fake OpenAI upstream", async
 	assert.ok(text.includes('"content":"works"'), text);
 	assert.ok(text.includes("[DONE]"), text);
 });
+
+for (const disconnect of [false, true]) {
+	test(`backpressured inference ${disconnect ? "cancels upstream on disconnect" : "pauses upstream and resumes in order"}`, { timeout: 4_000 }, async (t) => {
+		const firstWrite = Promise.withResolvers<void>();
+		const cancelled = Promise.withResolvers<void>();
+		const first = "a".repeat(128 * 1024);
+		const chunks = [openAIChunk(first), openAIChunk("second"), SSE_DONE];
+		let pulls = 0;
+		const executor = stubExecutor("nvidia", () => ({
+			status: 200,
+			headers: new Headers({ "content-type": "text/event-stream" }),
+			body: new ReadableStream<Uint8Array>({
+				pull(controller) {
+					const chunk = chunks[pulls++];
+					if (chunk === undefined) return; // wait for the test to finish or disconnect
+					controller.enqueue(Buffer.from(chunk));
+					if (chunk === SSE_DONE && !disconnect) controller.close();
+				},
+				cancel() { cancelled.resolve(); },
+			}),
+		}));
+		const { app, db, secrets } = await makeApp(t, [executor]);
+		addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+		putSetting(db, "routing.streamIdleTimeoutMs", 50);
+		const blocked = Promise.withResolvers<ServerResponse>();
+		app.addHook("onRequest", async (_request, { raw }) => {
+			raw.cork(); // real Node writable backpressure, released by the test
+			// Observe the first write without replacing the native backpressure result.
+			const write = raw.write;
+			raw.write = function (this: ServerResponse, ...args: unknown[]) {
+				const ready = Reflect.apply(write, this, args) as boolean;
+				if (!ready) firstWrite.resolve();
+				return ready;
+			};
+			blocked.resolve(raw);
+		});
+		const url = await app.listen({ host: "127.0.0.1", port: 0 });
+		const client = new AbortController();
+		const response = fetch(`${url}/v1/chat/completions`, {
+			method: "POST", headers: { "content-type": "application/json" },
+			body: JSON.stringify({ model: "nvidia/test-model", stream: true, messages: [{ role: "user", content: "hello" }] }),
+			signal: AbortSignal.any([client.signal, AbortSignal.timeout(2_000)]),
+		}).then((res) => res.text());
+		void response.catch(() => {});
+		const raw = await blocked.promise;
+		try {
+			await Promise.race([firstWrite.promise, response]);
+			// Exercise the real Node drain wait across a real upstream idle deadline.
+			await delay(150);
+			assert.equal(raw.writableNeedDrain, true);
+			assert.equal(pulls, 2, "only the stream's own one-chunk prefetch may run before drain");
+			assert.equal(executor.calls[0]!.signal.aborted, false);
+			if (disconnect) {
+				client.abort();
+				await assert.rejects(response, { name: "AbortError" });
+				await cancelled.promise;
+				assert.equal(executor.calls[0]!.signal.aborted, true);
+				return;
+			}
+			raw.uncork();
+			const text = await response;
+			assert.ok(text.indexOf(`"content":"${first}"`) >= 0);
+			assert.ok(text.indexOf('"content":"second"') > text.indexOf(first));
+			assert.ok(text.endsWith("data: [DONE]\n\n"));
+			assert.ok(!text.includes('"error"'));
+		} finally {
+			client.abort();
+			raw.uncork();
+		}
+	});
+}

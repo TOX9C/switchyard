@@ -272,7 +272,9 @@ export function patchCodexSseStream(stream: ReadableStream<Uint8Array>): Readabl
 	const out = new TransformStream<Uint8Array, Uint8Array>();
 	const writer = out.writable.getWriter();
 	void (async () => {
+		// Cancelling the HTTP SSE response must also wake an upstream read.
 		const reader = stream.getReader();
+		void writer.closed.catch(() => reader.cancel()).catch(() => {});
 		const items = newOutputItems();
 		let buffer = "";
 		let block: string[] = [];
@@ -340,6 +342,7 @@ export function patchCodexSseStream(stream: ReadableStream<Uint8Array>): Readabl
 		} catch {
 			// upstream stream failed; the reader side sees truncated output
 		} finally {
+			reader.releaseLock();
 			await writer.close().catch(() => {});
 		}
 	})();

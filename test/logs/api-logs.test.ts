@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import type { ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { buildServer } from "../../src/http/server.ts";
@@ -49,7 +51,7 @@ test("GET /api/logs/:id returns detail or 404", async (t) => {
 	db.close();
 });
 
-test("GET /api/logs/stream emits recorder events as SSE", async (t) => {
+test("GET /api/logs/stream emits recorder events as SSE and ends on app drain", { timeout: 4_000 }, async (t) => {
 	const { db, dataDir } = tempDirs(t);
 	const { app, recorder } = buildApp(db, dataDir);
 	await app.listen({ host: "127.0.0.1", port: 0 });
@@ -58,8 +60,9 @@ test("GET /api/logs/stream emits recorder events as SSE", async (t) => {
 	const controller = new AbortController();
 	const response = await fetch(`http://127.0.0.1:${address.port}/api/logs/stream`, {
 		headers: { host: `127.0.0.1:${address.port}` },
-		signal: controller.signal,
+		signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1_500)]),
 	});
+	t.after(() => controller.abort());
 	assert.equal(response.status, 200);
 	assert.equal(response.headers.get("content-type"), "text/event-stream");
 	const reader = response.body?.getReader();
@@ -88,7 +91,59 @@ test("GET /api/logs/stream emits recorder events as SSE", async (t) => {
 	recorder.update("sse-1", { state: "streaming" });
 	await readUntil('"state":"streaming"');
 
-	controller.abort();
-	await app.close();
+	const [eof] = await Promise.all([reader.read(), app.close()]);
+	assert.deepEqual(eof, { value: undefined, done: true });
 	db.close();
 });
+
+for (const overflow of [false, true]) {
+	test(`log SSE ${overflow ? "disconnects a subscriber with a full backlog" : "delivers queued events in order after drain"}`, { timeout: 4_000 }, async (t) => {
+		const { db, dataDir } = tempDirs(t);
+		const { app, recorder } = buildApp(db, dataDir);
+		const active = Promise.withResolvers<ServerResponse>();
+		app.addHook("onRequest", async (_request, { raw }) => { active.resolve(raw); });
+		const url = await app.listen({ host: "127.0.0.1", port: 0 });
+		const controller = new AbortController();
+		t.after(async () => { controller.abort(); await app.close(); db.close(); });
+		const response = await fetch(`${url}/api/logs/stream`, {
+			signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1_500)]),
+		});
+		const raw = await active.promise;
+		const reader = response.body!.getReader();
+		assert.equal(Buffer.from((await reader.read()).value!).toString(), ": connected\n\n");
+		const socket = raw.socket!;
+		socket.cork(); // exercise a real socket drain, not HTTP chunk coalescing
+		const closed = once(raw, "close");
+		try {
+			const label = "a".repeat(80 * 1024);
+			const publish = (id: string) => recorder.begin(makeCall({ id, accountLabel: label }));
+			publish("first");
+			assert.equal(raw.writableNeedDrain, true);
+			const buffered = raw.writableLength;
+			publish("second");
+			if (overflow) {
+				for (const id of ["third", "fourth", "fifth"]) publish(id);
+				await assert.rejects(reader.read(), { name: "TypeError" });
+				await closed;
+				assert.equal((await app.inject({ url: "/health" })).statusCode, 200);
+				return;
+			}
+			assert.equal(raw.writableLength, buffered, "the second frame must not enter Node's full write buffer");
+			socket.uncork();
+			const decoder = new TextDecoder();
+			let data = "";
+			while (data.split("\n\n").length < 3) {
+				const { done, value } = await reader.read();
+				assert.equal(done, false);
+				data += decoder.decode(value, { stream: true });
+			}
+			assert.deepEqual(data.trimEnd().split("\n\n").map((frame) => {
+				const [event, payload] = frame.split("\n");
+				assert.equal(event, "event: upsert");
+				return JSON.parse(payload!.slice(6)).call.id;
+			}), ["first", "second"]);
+		} finally {
+			socket.uncork();
+		}
+	});
+}

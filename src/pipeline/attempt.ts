@@ -1,17 +1,14 @@
-// Per-attempt upstream scope: combines the client abort signal with a
-// first-byte timeout, and emits SSE keep-alives while the attempt waits on
-// executor.execute for a streaming request.
-import { KEEP_ALIVE_MS } from "./stream.ts";
+// Per-attempt upstream deadlines and SSE keep-alives while awaiting headers.
+import { formatMs, KEEP_ALIVE_MS } from "./stream.ts";
 
 export type AttemptScope = {
-	// Client signal OR first-byte timeout, whichever fires first.
 	readonly signal: AbortSignal;
-	// True once the first-byte timeout aborted this attempt.
-	timedOut(): boolean;
-	// Client-facing summary used when timedOut() is true.
-	readonly timeoutMessage: string;
-	// Disarms the first-byte timer (first SSE event or full body seen).
+	readonly timeoutMessage: string | null;
+	// For SSE, disarm once the first upstream event is parsed.
 	markFirstByte(): void;
+	// For successful non-stream responses, replace the header deadline.
+	startBodyIdle(timeoutMs: number): () => void;
+	dispose(): void;
 	// Runs fn with SSE keep-alive comments while it is pending (stream only).
 	execute<T>(fn: () => Promise<T>): Promise<T>;
 };
@@ -26,30 +23,28 @@ export function createAttemptScope(options: {
 	const ctrl = new AbortController();
 	const signal = AbortSignal.any([options.clientSignal, ctrl.signal]);
 	const keepAliveMs = options.keepAliveMs ?? KEEP_ALIVE_MS;
-	const timeoutMessage = `no response within ${
-		options.timeoutMs % 1000 === 0 ? `${options.timeoutMs / 1000}s` : `${options.timeoutMs}ms`
-	}`;
-	let timedOutFlag = false;
-	let firstByteTimer: ReturnType<typeof setTimeout> | undefined;
-
-	const markFirstByte = (): void => {
-		if (firstByteTimer !== undefined) {
-			clearTimeout(firstByteTimer);
-			firstByteTimer = undefined;
-		}
+	let timeoutMessage: string | null = null;
+	let timer: NodeJS.Timeout | undefined;
+	const clearDeadline = () => {
+		clearTimeout(timer);
+		timer = undefined;
 	};
-
-	firstByteTimer = setTimeout(() => {
-		timedOutFlag = true;
-		ctrl.abort();
-	}, options.timeoutMs);
-	firstByteTimer.unref?.();
+	const deadline = (ms: number, message: string) => setTimeout(() => {
+		timeoutMessage = message;
+		ctrl.abort(new Error(message));
+	}, ms).unref();
+	timer = deadline(options.timeoutMs, `no response within ${formatMs(options.timeoutMs)}`);
 
 	return {
 		signal,
-		timedOut: () => timedOutFlag,
-		timeoutMessage,
-		markFirstByte,
+		get timeoutMessage() { return timeoutMessage; },
+		markFirstByte: clearDeadline,
+		startBodyIdle(timeoutMs) {
+			clearDeadline();
+			if (!signal.aborted) timer = deadline(timeoutMs, `upstream stalled: no data for ${formatMs(timeoutMs)}`);
+			return () => timer?.refresh();
+		},
+		dispose: clearDeadline,
 		async execute(fn) {
 			if (!options.stream || options.keepAlive === undefined) return fn();
 			const keepAliveTimer = setInterval(() => {

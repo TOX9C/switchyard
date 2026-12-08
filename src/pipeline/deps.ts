@@ -55,9 +55,9 @@ export type PipelineDeps = {
 	// Fetch used by credentialFor for OAuth token refreshes.
 	oauthFetch?: OAuthFetch;
 	now?: () => number;
-	// Test overrides; unset reads routing.firstByteTimeoutMs / the 15s default.
+	// Test override; unset reads routing.firstByteTimeoutMs / the 5 min default.
 	firstByteTimeoutMs?: number;
-	// Test override; unset reads routing.streamIdleTimeoutMs / the 10 min default.
+	// Idle budget for SSE reads and non-stream response bodies; defaults to 10 min.
 	streamIdleTimeoutMs?: number;
 	keepAliveMs?: number;
 	// Test overrides for the retry budget and pauses (see retry-wait.ts).

@@ -114,11 +114,8 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			}
 			const prepared = preparedResult.prepared;
 			let successBody: unknown = null;
-			const exec: AttemptExec = async ({ upstream, signal, onFirstByte }) => {
-				// Headers arrived, so the upstream is answering. A long non-stream
-				// generation is legitimate; only the wait for headers is timed.
-				onFirstByte();
-				const text = upstream.body === null ? "" : await readAllText(upstream.body, signal, JSON_BODY_LIMIT);
+			const exec: AttemptExec = async ({ upstream, signal, onBodyProgress }) => {
+				const text = upstream.body === null ? "" : await readAllText(upstream.body, signal, JSON_BODY_LIMIT, onBodyProgress);
 				let parsedBody: unknown;
 				try {
 					parsedBody = JSON.parse(text);
@@ -164,12 +161,11 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			}
 			const prepared = preparedResult.prepared;
 			let media: Extract<MediaOutcome, { kind: "media" }> | null = null;
-			const exec: AttemptExec = async ({ upstream, signal, onFirstByte }) => {
-				onFirstByte();
+			const exec: AttemptExec = async ({ upstream, signal, onBodyProgress }) => {
 				if (upstream.body === null) return { kind: "network", message: "upstream returned no body" };
 				let bytes: Uint8Array;
 				try {
-					bytes = await readAllBytes(upstream.body, signal, deps.mediaBodyLimit ?? JSON_BODY_LIMIT);
+					bytes = await readAllBytes(upstream.body, signal, deps.mediaBodyLimit ?? JSON_BODY_LIMIT, onBodyProgress);
 				} catch (error) {
 					return { kind: "network", message: message(error) };
 				}
@@ -257,7 +253,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				if (pumped.upstreamErrorStatus !== null) {
 					return { kind: "http", status: pumped.upstreamErrorStatus, retryAfterMs: null, bodyText: "Codex upstream rejected the WebSocket turn", upstreamResponse: null };
 				}
-				const truncated = (summary: string, reason: string): AttemptOutcome => {
+				const truncated = async (summary: string, reason: string): Promise<AttemptOutcome> => {
 					const base = {
 						kind: "stream_truncated" as const,
 						summary,
@@ -269,7 +265,9 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					const notice = replaysLeft > 0 ? (streamTranslator.replayNotice?.(reason) ?? null) : null;
 					if (notice !== null) {
 						replaysLeft -= 1;
-						for (const event of notice) countingSink.write(event);
+						for (const event of notice) {
+							if (!await countingSink.write(event)) return { kind: "cancelled" };
+						}
 						return { ...base, committed: false, retryWith: canRewrite ? { assistantContent: null } : undefined };
 					}
 					// Answer text but no tool call: the next account continues
@@ -282,8 +280,8 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					}
 					return { ...base, committed: true };
 				};
-				// A terminal frame (seen or recovered by the translator) means the
-				// client holds a complete answer, even if the read then failed.
+				// The translator owns protocol completion, including recovery of
+				// a complete tool call. EOF or a transport stall alone isn't terminal.
 				if (pumped.readError !== null && !pumped.terminated) {
 					if (!pumped.wroteClientEvent) return { kind: "network", message: message(pumped.readError) };
 					const reason = message(pumped.readError);
@@ -321,7 +319,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					headerValue(prepared.headers, "user-agent"),
 					headerValue(prepared.headers, "originator"),
 				);
-				countingSink.write(
+				await countingSink.write(
 					streamErrorEvent(input.protocol, result.status, result.message, eventSeq, codex),
 				);
 				countingSink.flush?.();

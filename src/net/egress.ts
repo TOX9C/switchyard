@@ -53,9 +53,9 @@ function fetchVia(dispatcher: Dispatcher): UpstreamFetch {
 	return (url, init) => undiciFetch(url, { ...init, dispatcher }).then(adaptResponse);
 }
 
-// Every dispatcher drops undici's default 300 s header/body timeouts: the
-// pipeline owns both (first-byte timeout, stream idle timeout), and a hidden
-// 300 s body timeout would cut NVIDIA tool calls that are still generating.
+// Inference owns the header and progress-based body deadlines for both
+// direct and nodes egress. Undici's default 300 s body timeout would cut
+// NVIDIA generations before the pipeline's longer idle budget.
 const NO_TIMEOUTS = { headersTimeout: 0, bodyTimeout: 0 } as const;
 
 export const directFetch: UpstreamFetch = fetchVia(new Agent(NO_TIMEOUTS));
