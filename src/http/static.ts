@@ -75,7 +75,7 @@ export function staticPlugin(uiDir: string): FastifyPluginAsync {
 			const assetPath = decoded.startsWith("/assets/");
 			if (decoded !== "/") {
 				const file = resolve(root, `.${decoded}`);
-				if (insideDir(root, file) && (assetPath || extname(file) !== "")) {
+				if (insideDir(root, file) && extname(file) !== "") {
 					try {
 						const info = await stat(file);
 						if (info.isFile()) {

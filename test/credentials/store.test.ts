@@ -73,6 +73,20 @@ test("unexpired OAuth credentials are returned without refresh", async () => {
 	assert.equal(calls, 0);
 });
 
+test("an access-only OAuth credential can be used until it actually expires", async () => {
+	const { db, secrets } = setup("codex");
+	try {
+		const credential = { kind: "oauth", accessToken: "fixture", refreshToken: null, expiresAt: NOW + 1000, meta: {} };
+		const account = storeAccount(db, secrets, "codex", credential);
+		const load = credentialFor({ db, secrets, now: () => NOW }, account);
+		assert.deepEqual(await load(), credential);
+		const expired = credentialFor({ db, secrets, now: () => NOW + 1000 }, account);
+		await assert.rejects(expired(), /no refresh token/);
+	} finally {
+		db.close();
+	}
+});
+
 test("OAuth credentials expiring within 5 minutes are refreshed and resealed", async () => {
 	const { db, secrets } = setup();
 	const account = storeAccount(db, secrets, "claude-code", {

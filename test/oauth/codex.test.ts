@@ -214,9 +214,8 @@ test("importToken accepts the nested Codex CLI auth file and uses the access-tok
 	assert.equal(signed.credential.meta.id_token, ID_TOKEN);
 });
 
-test("importToken uses the nested account_id when the ID token is absent", async () => {
+test("importToken accepts legacy nested files without auth_mode or id_token", async () => {
 	const signed = await codexSignInFlow.importToken!(DEPS, JSON.stringify({
-		auth_mode: "chatgpt",
 		tokens: { access_token: "dummy-access", account_id: "acc_nested" },
 	}));
 	assert.equal(signed.identity, "acc_nested");
@@ -239,6 +238,8 @@ test("parseCodexAuthJson rejects blank or unsupported access tokens", () => {
 		{ access_token: " \t" },
 		{ auth_mode: "chatgpt", tokens: { access_token: 123 } },
 		{ auth_mode: "chatgpt", tokens: { access_token: " " }, access_token: "dummy-flat" },
+		{ auth_mode: "chatgpt", tokens: { access_token: "dummy\nmalformed" } },
+		{ access_token: "dummy token" },
 		{ auth_mode: "apikey", OPENAI_API_KEY: "dummy-api-key" },
 		{ auth_mode: "apikey", tokens: { access_token: "dummy-access" } },
 		{ auth_mode: "apikey", access_token: "dummy-flat" },
@@ -273,7 +274,7 @@ test("parseCodexAuthJson falls back from invalid explicit expiry to access-token
 });
 
 test("parseCodexAuthJson ignores unusable exp, ID-token exp and last_refresh", () => {
-	const unusableTokens = ["dummy-access", "a.!!!.c", ...["1900000000", -1, 0, 1e20].map((exp) => makeJwt({ exp }))];
+	const unusableTokens = ["dummy-access", "a.invalid-payload.c", ...["1900000000", -1, 0, 1e20].map((exp) => makeJwt({ exp }))];
 	for (const accessToken of unusableTokens) {
 		const parsed = parseCodexAuthJson(JSON.stringify({
 			access_token: accessToken,

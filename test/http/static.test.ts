@@ -21,7 +21,6 @@ async function makeApp(t: TestContext): Promise<{ app: FastifyInstance }> {
 	writeFileSync(join(uiDir, "assets", "app.abc123.js"), "console.log(1)");
 	writeFileSync(join(uiDir, "assets", "site.css"), "body{}");
 	writeFileSync(join(uiDir, "assets", "ui.woff2"), "font fixture");
-	writeFileSync(join(uiDir, "assets", "blob"), "asset fixture");
 	writeFileSync(join(uiDir, "site.webmanifest"), '{"name":"Switchyard"}');
 	const db = openDb(join(dir, "switchyard.sqlite"));
 	t.after(() => db.close());
@@ -56,7 +55,6 @@ test("static plugin serves index, assets and SPA fallback", async (t) => {
 	for (const [url, type, body] of [
 		["/assets/site.css", "text/css; charset=utf-8", "body{}"],
 		["/assets/ui.woff2", "font/woff2", "font fixture"],
-		["/assets/blob", "application/octet-stream", "asset fixture"],
 	] as const) {
 		const asset = await app.inject({ method: "GET", url });
 		assert.equal(asset.statusCode, 200);
