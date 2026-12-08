@@ -9,7 +9,16 @@ import { getAccount, upsertAccount } from "../../src/storage/accounts.ts";
 
 // Both legs use actual loopback WebSocket handshakes; only the vendor is a fixture.
 test("opt-in Codex WebSocket keeps incremental turns on one upstream socket", { timeout: 8000 }, async (t) => {
-	const upstream = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+	const refused: string[] = [];
+	const upstream = new WebSocketServer({
+		port: 0, host: "127.0.0.1",
+		verifyClient: ({ req }, accept) => {
+			if (req.headers.authorization === "Bearer sk-codex-refused") {
+				refused.push(req.headers.authorization);
+				accept(false, 401);
+			} else accept(true);
+		},
+	});
 	t.after(() => { for (const client of upstream.clients) client.terminate(); upstream.close(); });
 	await once(upstream, "listening");
 	const address = upstream.address();
@@ -24,7 +33,7 @@ test("opt-in Codex WebSocket keeps incremental turns on one upstream socket", { 
 			frames.push(JSON.parse(data.toString()));
 			if (drop) { socket.terminate(); return; }
 			if (rejectTurn) {
-				socket.send(JSON.stringify({ type: "error", status: 400, error: { code: "invalid_input", message: "bad fixture input" } }));
+				socket.send(JSON.stringify({ type: "error", status: 404, error: { code: "previous_response_not_found", message: "fixture lost state" } }));
 				return;
 			}
 			socket.send(JSON.stringify({ type: "response.completed", response: { id: `resp_${frames.length}`, output: [], usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 } } }));
@@ -33,6 +42,7 @@ test("opt-in Codex WebSocket keeps incremental turns on one upstream socket", { 
 	const executor = createCodexExecutor();
 	const h = makeHarness(t, [executor]);
 	addAccount(h.db, h.secrets, { id: "codex-one", provider: "codex" });
+	addAccount(h.db, h.secrets, { id: "codex-refused", provider: "codex", priority: -1 });
 	const app = await buildApp({ ...h.deps, dataDir: h.dataDir, codexWebSockets: true,
 		codexSocket: (url, headers) => {
 			assert.equal(url, "wss://api.openai.com/v1/responses");
@@ -100,12 +110,15 @@ test("opt-in Codex WebSocket keeps incremental turns on one upstream socket", { 
 	const errorClose = once(invalid, "close");
 	invalid.send(JSON.stringify({ type: "response.create", model: "codex/gpt-6.2-sol", input: delta }));
 	const failure = JSON.parse((await failed)[0].toString());
-	assert.equal(failure.status, 400);
-	assert.equal(failure.error.code, "invalid_input");
+	assert.equal(failure.status, 404);
+	assert.equal(failure.error.code, "previous_response_not_found");
 	await errorClose;
 	const call = h.db.prepare("SELECT status, failure FROM calls ORDER BY rowid DESC LIMIT 1").get();
 	assert.equal(call?.status, 400);
 	assert.equal(call?.failure, "bad_request");
+	assert.equal(h.db.prepare("SELECT count(*) AS n FROM account_model_state WHERE account_id='codex-fresh'").get()?.n, 0);
+	assert.equal(refused.length, 1);
+	assert.equal(h.db.prepare("SELECT count(*) AS n FROM call_attempts WHERE account_id='codex-refused' AND status=401").get()?.n, 1);
 
 	const foreign = new WebSocket(url, { origin: "https://unrelated.example" });
 	foreign.on("error", () => {});
