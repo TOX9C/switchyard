@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	accountGroups,
 	axisTicks,
 	chartWindow,
 	dateWindow,
@@ -18,6 +19,7 @@ import {
 	poolTitle,
 	providerAccent,
 	providerTabs,
+	resetDetail,
 	resetText,
 	windowDays,
 	windowText,
@@ -162,4 +164,76 @@ test("each card names the span its chart covers", () => {
 	assert.equal(rangeLabel(hourWindow(now, -1), now), "Yesterday 8 AM → Today 8 AM · 24h");
 	assert.equal(rangeLabel(hourWindow(now, 2), now), "Thu 10, 8 AM → Fri 11, 8 AM · 24h");
 	assert.equal(rangeLabel(dateWindow(now, 0), now), "Dec 5 – Dec 18 · 14 days");
+});
+
+test("account groups: one table per provider, columns shortest period first", () => {
+	const win = (pool: string, usedFraction: number | null, resetAt: number | null, model: string | null = null) => ({
+		pool,
+		model,
+		usedFraction,
+		remaining: null,
+		limit: null,
+		resetAt,
+		at: NOW,
+	});
+	const accounts: QuotaAccountView[] = [
+		{ accountId: "c2", providerId: "codex", label: "zed@x.com", latestAt: NOW, windows: [win("codex:codex:weekly", 0.71, NOW + 50 * HOUR)] },
+		{
+			accountId: "c1",
+			providerId: "codex",
+			label: "amy@x.com",
+			latestAt: NOW,
+			windows: [win("codex:codex:weekly", 0.2, NOW + 90 * HOUR), win("codex:codex:5h", 0.42, NOW + 2 * HOUR)],
+		},
+		{ accountId: "c3", providerId: "codex", label: null, latestAt: null, windows: [] },
+		{
+			accountId: "g1",
+			providerId: "antigravity",
+			label: "ag@x.com",
+			latestAt: NOW,
+			windows: [
+				win("antigravity:gemini", null, null),
+				win("antigravity:gemini", 0.1, NOW + 3 * HOUR, "gemini-flash"),
+				win("antigravity:gemini", 0.3, NOW + 5 * HOUR, "gemini-pro"),
+				win("antigravity:gemini:weekly", 0, NOW + 100 * HOUR),
+				win("antigravity:claude-gpt:5h", 0.5, NOW + HOUR),
+			],
+		},
+	];
+	const label = (id: string) => ({ codex: "Codex", antigravity: "Antigravity" })[id] ?? id;
+	const groups = accountGroups(accounts, "", label);
+
+	assert.deepEqual(groups.map((g) => g.providerId), ["antigravity", "codex"]);
+	const [ag, codex] = groups;
+	assert.deepEqual(ag!.columns.map((c) => c.name), ["Claude + GPT 5-hour", "Gemini weekly", "Gemini"]);
+	// The binding window wins: highest used across the pool's model windows.
+	assert.deepEqual(ag!.rows[0]!.cells, [
+		{ used: 0.5, resetAt: NOW + HOUR },
+		{ used: 0, resetAt: NOW + 100 * HOUR },
+		{ used: 0.3, resetAt: NOW + 5 * HOUR },
+	]);
+
+	assert.deepEqual(codex!.columns, [
+		{ pool: "codex:codex:5h", name: "5-hour" },
+		{ pool: "codex:codex:weekly", name: "weekly" },
+	]);
+	assert.deepEqual(
+		codex!.rows.map((r) => [r.label, r.sampled, r.cells]),
+		[
+			["amy@x.com", true, [{ used: 0.42, resetAt: NOW + 2 * HOUR }, { used: 0.2, resetAt: NOW + 90 * HOUR }]],
+			["c3", false, [null, null]],
+			["zed@x.com", true, [null, { used: 0.71, resetAt: NOW + 50 * HOUR }]],
+		],
+	);
+
+	assert.deepEqual(accountGroups(accounts, "codex", label).map((g) => g.providerId), ["codex"]);
+	assert.deepEqual(accountGroups(accounts, "nobody", label), []);
+});
+
+test("reset detail pairs a countdown with the clock time, or the day when over a day away", () => {
+	const now = new Date(2026, 11, 8, 15, 17).getTime();
+	assert.equal(resetDetail(now + 2 * HOUR + 14 * 60_000, now), "resets in 2h 14m · 5:31 PM");
+	assert.equal(resetDetail(new Date(2026, 11, 12, 9, 0).getTime(), now), "resets Sat 12 · 9:00 AM");
+	assert.equal(resetDetail(now - 1, now), "—");
+	assert.equal(resetDetail(null, now), "—");
 });
