@@ -80,6 +80,12 @@ test("health counts classify each pool by its mean remaining", () => {
 	assert.deepEqual(counts, { healthy: 2, low: 1, exhausted: 1, stale: 1 });
 });
 
+test("history-only quota is stale even when the browser clock lags the snapshot", () => {
+	assert.deepEqual(healthCounts([pool([], { staleAt: NOW + 1000 })], NOW), {
+		healthy: 0, low: 0, exhausted: 0, stale: 1,
+	});
+});
+
 test("countdowns use the two largest units", () => {
 	assert.equal(formatCountdown(4 * 24 * HOUR + 2 * HOUR + 5 * 60_000), "4d 2h");
 	assert.equal(formatCountdown(3 * HOUR + 12 * 60_000), "3h 12m");

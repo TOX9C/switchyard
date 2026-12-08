@@ -1,6 +1,6 @@
 import type { OverviewResponse, PoolProjection, QuotaAccountView } from "../api/types.ts";
 import { formatRelative } from "../format.ts";
-import { LOW_REMAINING, poolName, poolRemaining } from "./quotas-model.ts";
+import { LOW_REMAINING, poolIsStale, poolName, poolRemaining } from "./quotas-model.ts";
 import { isFreshQuotaWindow } from "../../src/quota/types.ts";
 
 // Pure view model for the Overview screen: pool and account quota health,
@@ -66,7 +66,7 @@ function byTightest(a: { remaining: number | null }, b: { remaining: number | nu
 export function poolHealth(pools: readonly PoolProjection[], now: number): PoolHealth[] {
 	return pools
 		.map((p) => {
-			const stale = now >= p.staleAt;
+			const stale = poolIsStale(p, now);
 			const remaining = stale ? null : poolRemaining(p);
 			return {
 				key: `${p.providerId}:${p.pool}`,

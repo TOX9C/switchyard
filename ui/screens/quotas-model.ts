@@ -35,12 +35,16 @@ export function poolRemaining(pool: PoolProjection): number | null {
 	return known.length === 0 ? null : known.reduce((n, r) => n + r, 0) / known.length;
 }
 
+export function poolIsStale(pool: PoolProjection, now: number): boolean {
+	return pool.accountCount === 0 || now >= pool.staleAt;
+}
+
 export type HealthCounts = { healthy: number; low: number; exhausted: number; stale: number };
 
 export function healthCounts(pools: readonly PoolProjection[], now: number): HealthCounts {
 	const out: HealthCounts = { healthy: 0, low: 0, exhausted: 0, stale: 0 };
 	for (const p of pools) {
-		if (now >= p.staleAt) {
+		if (poolIsStale(p, now)) {
 			out.stale += 1;
 			continue;
 		}
