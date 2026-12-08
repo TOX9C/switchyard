@@ -227,6 +227,7 @@ export async function runAttempts(options: {
 	let attempts = 0;
 	let blockedRetryAfterMs: number | null = null;
 	let slotKeepAliveAt: number | undefined;
+	let retryRoundAt: number | undefined;
 	const cancelled = (account: Account | null): LoopResult => {
 		finishCall(
 			deps,
@@ -273,6 +274,7 @@ export async function runAttempts(options: {
 			candidates: all,
 			attempted,
 			slotFull,
+			deferBinding: true,
 			now: at,
 			rebindOn: boundSession === null ? "any" : normalizeRebindOn(getSetting<string>(db, "routing.rebindOn")),
 			selector,
@@ -280,51 +282,61 @@ export async function runAttempts(options: {
 		});
 		const benchWait = pick.retryAfterMs;
 		blockedRetryAfterMs = benchWait;
-		if (pick.accountId === null && pick.waitingForSlot && usage !== undefined && budget > 0) {
+		if (pick.accountId === null) {
 			const waitingAt = retryNow();
 			const remaining = deadline - waitingAt;
 			if (remaining <= 0) break;
-			let wait = Math.min(remaining, benchWait ?? remaining);
-			if (stream && options.keepAlive !== undefined) {
-				const interval = options.keepAliveMs ?? KEEP_ALIVE_MS;
-				slotKeepAliveAt ??= waitingAt + interval;
-				if (waitingAt >= slotKeepAliveAt) {
-					try { options.keepAlive(); } catch { /* best effort, as in attempt.ts */ }
-					slotKeepAliveAt = waitingAt + interval;
+			// Slot notifications and keep-alives may wake us before backoff expires.
+			retryRoundAt = pick.retryRound ? retryRoundAt ?? waitingAt + delayFor(pauses) : undefined;
+			const roundWait = retryRoundAt === undefined ? Infinity : retryRoundAt - waitingAt;
+			const retryWait = Math.min(roundWait, benchWait ?? Infinity);
+			if (pick.waitingForSlot && usage !== undefined && budget > 0) {
+				let wait = Math.min(remaining, retryWait);
+				if (stream && options.keepAlive !== undefined) {
+					const interval = options.keepAliveMs ?? KEEP_ALIVE_MS;
+					slotKeepAliveAt ??= waitingAt + interval;
+					if (waitingAt >= slotKeepAliveAt) {
+						try { options.keepAlive(); } catch { /* best effort, as in attempt.ts */ }
+						slotKeepAliveAt = waitingAt + interval;
+					}
+					wait = Math.min(wait, slotKeepAliveAt - waitingAt);
 				}
-				wait = Math.min(wait, slotKeepAliveAt - waitingAt);
+				const stop = new AbortController();
+				const signal = AbortSignal.any([input.signal, stop.signal]);
+				try {
+					await Promise.race([
+						usage.waitForFinish(signal),
+						waitForRetry(Math.ceil(wait), signal),
+					]);
+				} finally {
+					stop.abort();
+				}
+				const backoffElapsed = retryRoundAt !== undefined && retryNow() >= retryRoundAt;
+				if (backoffElapsed) pauses += 1;
+				if (backoffElapsed || (benchWait !== null && now() >= at + benchWait)) {
+					retryRoundAt = undefined;
+					attempted.clear();
+				}
+				continue;
 			}
-			const stop = new AbortController();
-			const signal = AbortSignal.any([input.signal, stop.signal]);
-			try {
-				await Promise.race([
-					usage.waitForFinish(signal),
-					waitForRetry(Math.ceil(wait), signal),
-				]);
-			} finally {
-				stop.abort();
-			}
-			// A bench can expire before a saturated alternative frees its slot.
-			if (benchWait !== null && now() >= at + benchWait) attempted.clear();
-			continue;
-		}
-		slotKeepAliveAt = undefined;
-
-		if (pick.accountId === null) {
-			const wait = pick.retryRound ? Math.min(delayFor(pauses), benchWait ?? Infinity) : benchWait;
-			if (wait === null) break;
-			const waited = await pause(wait);
+			slotKeepAliveAt = undefined;
+			if (retryWait === Infinity) break;
+			const waited = await pause(retryWait);
 			if (waited === "cancelled") return cancelled(lastAccount);
 			if (waited === "over") break;
+			retryRoundAt = undefined;
 			attempted.clear();
 			continue;
 		}
 
-		sticky ??= pick.tag;
+		slotKeepAliveAt = undefined;
+		retryRoundAt = undefined;
 		const account = findAccount(all, pick.accountId);
 		if (account === null) break;
-		if (input.signal.aborted) return cancelled(lastAccount);
 		if (budget > 0 && retryNow() >= deadline) break;
+		if (input.signal.aborted) return cancelled(lastAccount);
+		pick.commitBinding?.();
+		sticky ??= pick.tag;
 		attempted.add(account.id);
 		lastAccount = account;
 		options.usage?.notePick(account.id, at);

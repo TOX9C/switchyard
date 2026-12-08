@@ -3,6 +3,7 @@ import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createPipeline } from "../../src/pipeline/pipeline.ts";
 import { putSetting } from "../../src/storage/settings.ts";
+import { createBindingCache } from "../../src/routing/bindings.ts";
 import { createUsageTracker } from "../../src/routing/usage.ts";
 import type { Executor } from "../../src/providers/types.ts";
 import { accountId, modelId } from "../../src/domain/ids.ts";
@@ -209,6 +210,54 @@ test("a retry timer waking at the deadline cannot start another attempt", async 
 	assert.equal(executor.calls.length, 1);
 });
 
+test("a pick rejected at the deadline does not bind a new session", async (t) => {
+	let now = 1000;
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = harness(t, executor, 100);
+	const usage = createUsageTracker();
+	const stats = usage.stats;
+	usage.stats = (id) => {
+		now = 1100;
+		return stats(id);
+	};
+	const pipeline = createPipeline({ ...h.deps, now: () => now, usage });
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+
+	const result = await pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), { "x-session-id": "deadline" }));
+	assert.equal(result.kind === "json" && result.status, 429);
+	assert.equal(executor.calls.length, 0);
+	assert.equal(h.bindings.size, 0);
+});
+
+test("a pick cancelled during selection does not extend the existing binding TTL", async (t) => {
+	let now = 1000;
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = harness(t, executor);
+	const usage = createUsageTracker();
+	const bindings = createBindingCache({ ttlMs: () => 100 });
+	const pipeline = createPipeline({ ...h.deps, now: () => now, usage, bindings });
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+	const request = (signal?: AbortSignal) => input("openai-chat", chatBody("nvidia/test-model"), { "x-session-id": "ttl" }, signal);
+	await pipeline.handleJson(request());
+	addAccount(h.db, h.secrets, { id: "b", provider: "nvidia", priority: -1 });
+
+	const controller = new AbortController();
+	const stats = usage.stats;
+	usage.stats = (id) => {
+		controller.abort();
+		return stats(id);
+	};
+	now = 1050;
+	assert.deepEqual(await pipeline.handleJson(request(controller.signal)), { kind: "cancelled" });
+	usage.stats = stats;
+	now = 1100;
+	const result = await pipeline.handleJson(request());
+	assert.equal(result.kind === "json" && result.status, 200);
+	assert.deepEqual(executor.calls.map(({ account }) => account.id), ["a", "b"]);
+});
+
 test("a blocked streaming slot times out with keep-alives without aborting active generation", async (t) => {
 	t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1000 });
 	const generation = Promise.withResolvers<void>();
@@ -258,11 +307,11 @@ for (const policy of ["any", "quota", "never"]) {
 		const h = harness(t, executor);
 		putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
 		putSetting(h.db, "routing.rebindOn", policy);
-		addAccount(h.db, h.secrets, { id: "a", provider: "nvidia", priority: -1 });
-		addAccount(h.db, h.secrets, { id: "b", provider: "nvidia" });
+		addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
 		const headers = { "x-session-id": "shared" };
 		const request = (signal?: AbortSignal) => h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), headers, signal));
 		const active = request();
+		addAccount(h.db, h.secrets, { id: "b", provider: "nvidia", priority: -1 });
 		const controller = new AbortController();
 		const concurrent = request(controller.signal);
 		try {
@@ -347,6 +396,41 @@ test("a tried key can serve when its bench lifts while the other slot is still f
 	try {
 		await setImmediate();
 		t.mock.timers.tick(1000);
+		const result = await Promise.race([pending, setImmediate("queued")]);
+		assert.equal(typeof result === "object" && result.kind === "json" && result.status, 200);
+		assert.deepEqual(executor.calls.map(({ account }) => account.id), ["a", "a"]);
+	} finally {
+		controller.abort();
+		await pending;
+	}
+});
+
+test("retry backoff admits an already recovered key while the other slot stays full", async (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+	const executor = stubExecutor("nvidia", () => executor.calls.length === 1
+		? jsonUpstream({ error: { message: "overloaded" } }, { status: 529, headers: { "retry-after": "1" } })
+		: jsonUpstream(chatCompletion()));
+	const h = harness(t, executor, 100);
+	h.deps.retryDelayMs = () => 25;
+	const usage = createUsageTracker();
+	const pipeline = createPipeline({ ...h.deps, now: Date.now, usage });
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	const tried = addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+	const busy = addAccount(h.db, h.secrets, { id: "b", provider: "nvidia" });
+	usage.notePick(busy.id, Date.now());
+	const controller = new AbortController();
+	const pending = pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), {}, controller.signal));
+	try {
+		await setImmediate();
+		t.mock.timers.tick(10);
+		saveAccountState(h.db, tried.id, createAccountState(), Date.now());
+		usage.noteFinish(accountId("unrelated"));
+		await setImmediate();
+		t.mock.timers.tick(10);
+		usage.noteFinish(accountId("unrelated"));
+		await setImmediate();
+		assert.deepEqual(executor.calls.map(({ account }) => account.id), ["a"], "slot wakes must not bypass backoff");
+		t.mock.timers.tick(15);
 		const result = await Promise.race([pending, setImmediate("queued")]);
 		assert.equal(typeof result === "object" && result.kind === "json" && result.status, 200);
 		assert.deepEqual(executor.calls.map(({ account }) => account.id), ["a", "a"]);
