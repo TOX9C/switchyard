@@ -19,8 +19,8 @@ export const CODEX_ENDPOINTS = {
 	authorizeUrl: "https://auth.openai.com/oauth/authorize",
 	tokenUrl: "https://auth.openai.com/oauth/token",
 	clientId: "app_EMoamEEZ73f0CkXaXp7hrann",
-	// Fixed installed-app redirect; the browser lands on a dead localhost
-	// port and the owner pastes the final URL back (SignInStart pasteBack).
+	// Fixed installed-app redirect. Switchyard can receive the callback on
+	// the host or accept the URL as paste-back from a remote browser.
 	redirectUri: "http://localhost:1455/auth/callback",
 	authorizeScope: "openid email profile offline_access",
 	refreshScope: "openid profile email",

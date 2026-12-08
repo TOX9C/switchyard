@@ -1,6 +1,7 @@
 // Application composition: access guard + /health (server.ts), /v1 proxy
 // routes, and the /api usage/logs/quota routes.
 import type { FastifyInstance } from "fastify";
+import type { Server } from "node:http";
 import type { UpstreamFetch } from "../net/proxy.ts";
 import { createPipeline } from "../pipeline/index.ts";
 import type { Pipeline, PipelineDeps } from "../pipeline/index.ts";
@@ -30,6 +31,7 @@ export type AppDeps = PipelineDeps & {
 	pipeline?: Pipeline;
 	// Sign-in flow registry override for tests; defaults to SIGN_IN_FLOWS.
 	flows?: readonly SignInFlow[];
+	codexCallback?: Server;
 	// Dashboard bundle directory; defaults to <repo>/ui/dist.
 	uiDir?: string;
 };
@@ -79,6 +81,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 			secrets: deps.secrets,
 			...(deps.oauthFetch === undefined ? {} : { oauthFetch: deps.oauthFetch }),
 			...(deps.flows === undefined ? {} : { flows: deps.flows }),
+			...(deps.codexCallback === undefined ? {} : { codexCallback: deps.codexCallback }),
 			...(now === undefined ? {} : { now }),
 		}),
 	);

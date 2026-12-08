@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, get, type Server } from "node:http";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -39,6 +41,7 @@ async function makeApp(
 	t: TestContext,
 	oauthFetch?: OAuthFetch,
 	flows?: readonly SignInFlow[],
+	codexCallback?: Server,
 ): Promise<{ app: FastifyInstance; db: DatabaseSync; secrets: SecretBox }> {
 	const { db, dataDir, secrets } = tempDb(t);
 	const app = await buildApp({
@@ -51,6 +54,7 @@ async function makeApp(
 		now: () => NOW,
 		...(oauthFetch === undefined ? {} : { oauthFetch }),
 		...(flows === undefined ? {} : { flows }),
+		...(codexCallback === undefined ? {} : { codexCallback }),
 	});
 	t.after(() => app.close());
 	return { app, db, secrets };
@@ -224,6 +228,86 @@ test("antigravity: browser callback at /api/oauth/callback completes sign-in", a
 	const opened = secrets.open(accounts[0].secret);
 	assert.ok(opened.includes("access-token-secret"));
 	assert.ok(opened.includes("refresh-token-secret"));
+});
+
+test("Codex imports from the loopback callback and reports success only after saving", { timeout: 5000 }, async (t) => {
+	const callback = createServer();
+	const { promise: tokenReady, resolve: returned } = Promise.withResolvers<void>();
+	const { promise: exchangeStarted, resolve: exchanged } = Promise.withResolvers<void>();
+	const { app, db, secrets } = await makeApp(t, async (url, init) => {
+		assert.equal(url, "https://auth.openai.com/oauth/token");
+		const form = new URLSearchParams(init.body);
+		assert.equal(form.get("code"), "openai-code");
+		assert.equal(form.get("redirect_uri"), "http://localhost:1455/auth/callback");
+		assert.ok(form.get("code_verifier"));
+		exchanged();
+		await tokenReady;
+		return jsonResponse(200, { access_token: "access-token-secret", refresh_token: "refresh-token-secret", expires_in: 3600 });
+	}, undefined, callback);
+	t.after(() => { returned(); callback.close(); });
+	const abort = AbortSignal.timeout(3000);
+	callback.listen(0, "127.0.0.1");
+	await once(callback, "listening");
+	const address = callback.address();
+	assert.ok(address !== null && typeof address === "object");
+	const root = `http://127.0.0.1:${address.port}`;
+	const { state } = await start(app, "codex");
+	const poll = () => app.inject({ method: "POST", url: "/api/oauth/codex/poll", payload: { state } });
+	assert.deepEqual((await poll()).json(), { status: "pending" });
+
+	const claude = await start(app, "claude-code");
+	const redirect = (value: string) => `${root}/auth/callback?code=openai-code&state=${encodeURIComponent(value)}`;
+	assert.equal((await fetch(redirect(claude.state))).status, 400);
+	assert.equal((await fetch(redirect("unknown"))).status, 400);
+	const invalidHost = get(redirect("unknown"), { headers: { host: "not-loopback.test" }, signal: abort });
+	const [invalidResponse] = await once(invalidHost, "response");
+	invalidResponse.resume();
+	assert.equal(invalidResponse.statusCode, 421);
+	const result = fetch(redirect(state), { signal: abort });
+	try {
+		await Promise.race([exchangeStarted, result.then(() => assert.fail("callback returned before token exchange"))]);
+		assert.deepEqual((await poll()).json(), { status: "pending" });
+		assert.deepEqual(listAccountsByProvider(db, "codex"), []);
+		const fallback = await app.inject({ method: "POST", url: "/api/oauth/codex/complete", payload: { state, code: "openai-code" } });
+		assert.equal(fallback.statusCode, 409);
+	} finally {
+		returned();
+	}
+	const response = await result;
+	assert.equal(response.status, 200);
+	assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+	assert.ok(!(await response.text()).includes("openai-code"));
+
+	const done = await poll();
+	assert.equal(done.statusCode, 200);
+	const { status, accountId } = done.json();
+	assert.equal(status, "done");
+	assert.ok(!done.body.includes("access-token-secret"));
+	const account = getAccount(db, accountId);
+	assert.ok(account !== null && secrets.open(account.secret).includes("refresh-token-secret"));
+	assert.equal((await fetch(redirect(state))).status, 400);
+
+	const manual = await start(app, "codex");
+	const pasted = await app.inject({
+		method: "POST", url: "/api/oauth/codex/complete",
+		payload: { state: manual.state, code: redirect(manual.state) },
+	});
+	assert.equal(pasted.statusCode, 200, pasted.body);
+	const manualPoll = await app.inject({ method: "POST", url: "/api/oauth/codex/poll", payload: { state: manual.state } });
+	assert.equal(manualPoll.json().accountId, pasted.json().accountId);
+	assert.equal((await fetch(redirect(manual.state))).status, 400);
+});
+
+test("Codex keeps paste-back available without a loopback listener", async (t) => {
+	const { app, db } = await makeApp(t, stubOAuthFetch({}).fetchImpl);
+	const login = await start(app, "codex");
+	assert.equal(login.start.pasteBack, true);
+	const done = await app.inject({
+		method: "POST", url: "/api/oauth/codex/complete",
+		payload: { state: login.state, code: `http://localhost:1455/auth/callback?code=manual&state=${login.state}` },
+	});
+	assert.equal(done.statusCode, 200, done.body);
+	assert.equal(listAccountsByProvider(db, "codex").length, 1);
 });
 
 test("GET /api/oauth/callback renders an error page for bad input", async (t) => {
