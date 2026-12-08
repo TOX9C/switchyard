@@ -4,6 +4,7 @@
 // each reset, repeating each period) re-implemented for the sample schema.
 import type { DatabaseSync } from "node:sqlite";
 import { quotaSamplesForPool, QUOTA_RETENTION_MS, type QuotaSample } from "./store.ts";
+import { quotaStaleAt } from "./types.ts";
 
 const MIN = 60_000;
 const H = 60 * MIN;
@@ -35,6 +36,8 @@ export type PoolProjection = {
 	periodMs: number | null;
 	// Newest sample in the pool; old when the upstream stopped reporting it.
 	latestAt: number;
+	// Earliest expiry across contributing windows, including elapsed resets.
+	staleAt: number;
 	accounts: PoolAccountProjection[];
 };
 
@@ -164,14 +167,19 @@ export function projectPools(db: DatabaseSync, now: number = Date.now(), burnMs:
 		const sim: SimAccount[] = [];
 		const accountProjections: PoolAccountProjection[] = [];
 		let nextResetAt: number | null = null;
+		let staleAt = Infinity;
 		const burns: Array<number | null> = [];
 		for (const [accountId, series] of seriesByAccount) {
 			const current = series.at(-1);
 			if (current === undefined) continue;
 			const latestAt = current.at;
+			const accountSamples = latestByAccount.get(accountId) ?? [];
+			for (const sample of accountSamples) {
+				if (sample.at === latestAt) staleAt = Math.min(staleAt, quotaStaleAt(sample.at, sample.resetAt));
+			}
 			// The binding window at the latest timestamp: max used, ties to the
 			// soonest reset.
-			const binding = (latestByAccount.get(accountId) ?? [])
+			const binding = accountSamples
 				.filter((s) => s.at === latestAt)
 				.map((s) => ({
 					s,
@@ -203,18 +211,20 @@ export function projectPools(db: DatabaseSync, now: number = Date.now(), burnMs:
 			});
 		}
 		const knownBurns = burns.filter((b): b is number => b !== null);
-		const emptyAt = simulateEmptyAt(sim, now);
+		if (sim.length === 0) continue;
+		const stale = now >= staleAt;
 		projections.push({
 			providerId,
 			pool,
 			accountCount: sim.length,
 			usedFraction: sim.reduce((n, a) => n + a.used, 0),
 			remainingFraction: sim.reduce((n, a) => n + (1 - a.used), 0),
-			burnPerHour: knownBurns.length === 0 ? null : Math.round(knownBurns.reduce((n, b) => n + b, 0) * 100 * 100) / 100,
-			emptyAt,
-			nextResetAt,
+			burnPerHour: stale || knownBurns.length === 0 ? null : Math.round(knownBurns.reduce((n, b) => n + b, 0) * 100 * 100) / 100,
+			emptyAt: stale ? null : simulateEmptyAt(sim, now),
+			nextResetAt: stale ? null : nextResetAt,
 			periodMs,
 			latestAt: samples.reduce((m, s) => Math.max(m, s.at), 0),
+			staleAt,
 			accounts: accountProjections.sort((a, b) => a.accountId.localeCompare(b.accountId)),
 		});
 	}

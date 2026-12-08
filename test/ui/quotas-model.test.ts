@@ -36,6 +36,7 @@ function pool(used: Array<number | null>, overrides: Partial<PoolProjection> = {
 		nextResetAt: null,
 		periodMs: 7 * 24 * HOUR,
 		latestAt: 0,
+		staleAt: NOW + HOUR,
 		accounts: used.map((u, i) => ({ accountId: `a${i}`, usedFraction: u, burnPerHour: null, resetAt: null })),
 		...overrides,
 	};
@@ -69,8 +70,8 @@ test("levels: below 25% is low, zero is exhausted, unknown stays unknown", () =>
 });
 
 test("health counts classify each pool by its mean remaining", () => {
-	const counts = healthCounts([pool([0, 0]), pool([0.9, 0.9]), pool([1, 1]), pool([0, 1])]);
-	assert.deepEqual(counts, { healthy: 2, low: 1, exhausted: 1 });
+	const counts = healthCounts([pool([0, 0]), pool([0.9, 0.9]), pool([1, 1]), pool([0, 1]), pool([1], { staleAt: NOW })], NOW);
+	assert.deepEqual(counts, { healthy: 2, low: 1, exhausted: 1, stale: 1 });
 });
 
 test("countdowns use the two largest units", () => {

@@ -33,11 +33,15 @@ export function poolRemaining(pool: PoolProjection): number | null {
 	return known.length === 0 ? null : known.reduce((n, r) => n + r, 0) / known.length;
 }
 
-export type HealthCounts = { healthy: number; low: number; exhausted: number };
+export type HealthCounts = { healthy: number; low: number; exhausted: number; stale: number };
 
-export function healthCounts(pools: readonly PoolProjection[]): HealthCounts {
-	const out: HealthCounts = { healthy: 0, low: 0, exhausted: 0 };
+export function healthCounts(pools: readonly PoolProjection[], now: number): HealthCounts {
+	const out: HealthCounts = { healthy: 0, low: 0, exhausted: 0, stale: 0 };
 	for (const p of pools) {
+		if (now >= p.staleAt) {
+			out.stale += 1;
+			continue;
+		}
 		const level = levelOf(poolRemaining(p));
 		if (level === "out") out.exhausted += 1;
 		else if (level === "low") out.low += 1;

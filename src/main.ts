@@ -78,6 +78,7 @@ export async function main(): Promise<void> {
 		bindings,
 		dataDir: config.dataDir,
 		allowedHosts: config.allowedHosts,
+		quotaSampler: sampler,
 		codexCallback,
 	});
 	const stopSampler = sampler.start();
@@ -89,7 +90,7 @@ export async function main(): Promise<void> {
 	} catch {
 		console.warn("[main] Codex callback port unavailable; paste-back sign-in is still available");
 	}
-	void sampler.tick();
+	void sampler.tick("scheduled");
 
 	let shuttingDown = false;
 	const shutdown = async (signal: string): Promise<void> => {

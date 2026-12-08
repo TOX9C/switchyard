@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Account } from "../domain/account.ts";
 import { getAccount, loadAccountState } from "../storage/accounts.ts";
 import { latestQuotaSamples } from "../quota/store.ts";
+import { quotaStaleAt } from "../quota/types.ts";
 import { queryUsage } from "../usage/query.ts";
 
 export type OverviewRoutesDeps = {
@@ -119,6 +120,7 @@ function overview(db: DatabaseSync, now: number) {
 
 	const exhaustedPools: ExhaustedPool[] = [];
 	for (const sample of latestQuotaSamples(db)) {
+		if (now >= quotaStaleAt(sample.at, sample.resetAt)) continue;
 		if (!isExhausted(sample.usedFraction, sample.remaining)) continue;
 		exhaustedPools.push({
 			providerId: sample.providerId,

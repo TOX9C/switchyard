@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { createPipeline } from "../../src/pipeline/pipeline.ts";
+import { putSetting } from "../../src/storage/settings.ts";
+import { createUsageTracker } from "../../src/routing/usage.ts";
 import type { Executor } from "../../src/providers/types.ts";
-import { modelId } from "../../src/domain/ids.ts";
+import { accountId, modelId } from "../../src/domain/ids.ts";
 import { isModelQueueFull, retryDelayMs } from "../../src/pipeline/retry-wait.ts";
 import { loadAccountState } from "../../src/storage/accounts.ts";
 import {
@@ -169,4 +173,75 @@ test("a streaming request gets keep-alives during a retry pause", async (t) => {
 	const res = await h.pipeline.handleStream(input("openai-chat", chatBody("nvidia/test-model", { stream: true })), sink);
 	assert.equal(res.kind, "done");
 	assert.ok(sink.keepAlives >= 2, `keep-alives: ${sink.keepAlives}`);
+});
+
+test("a failed attempt crossing the positive deadline cannot rotate to an untried key", async (t) => {
+	let now = 1000;
+	const executor = stubExecutor("nvidia", () => {
+		now += 100;
+		return overloaded();
+	});
+	const h = harness(t, executor, 100);
+	const pipeline = createPipeline({ ...h.deps, now: () => now });
+	for (const id of ["a", "b"]) addAccount(h.db, h.secrets, { id, provider: "nvidia" });
+
+	const result = await pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(result.kind === "json" && result.status, 529);
+	assert.equal(executor.calls.length, 1);
+});
+
+test("a retry timer waking at the deadline cannot start another attempt", async (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+	let tries = 0;
+	const executor = stubExecutor("nvidia", () => (++tries === 1 ? queueFull() : jsonUpstream(chatCompletion())));
+	const h = harness(t, executor, 100);
+	h.deps.retryDelayMs = () => 25;
+	h.deps.now = () => Date.now();
+	const pipeline = createPipeline(h.deps);
+	addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+	const pending = pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	await setImmediate();
+	t.mock.timers.tick(100);
+	const result = await pending;
+	assert.equal(result.kind === "json" && result.status, 503);
+	assert.equal(executor.calls.length, 1);
+});
+
+test("a blocked streaming slot times out with keep-alives without aborting active generation", async (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1000 });
+	const generation = Promise.withResolvers<void>();
+	const executor = stubExecutor("nvidia", async () => {
+		await generation.promise;
+		return jsonUpstream(chatCompletion());
+	});
+	const h = harness(t, executor, 100);
+	h.deps.keepAliveMs = 10;
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	h.deps.now = () => Date.now();
+	const usage = createUsageTracker();
+	const pipeline = createPipeline({ ...h.deps, usage });
+	addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+	const active = pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	const controller = new AbortController();
+	const sink = collectSink();
+	const blocked = pipeline.handleStream(input("openai-chat", chatBody("nvidia/test-model", { stream: true }), {}, controller.signal), sink);
+	try {
+		for (let i = 0; i < 4; i++) {
+			t.mock.timers.tick(5);
+			usage.noteFinish(accountId("unrelated"));
+			await setImmediate();
+		}
+		assert.ok(sink.keepAlives >= 2, "unrelated slot wakes must not postpone the keep-alive");
+		t.mock.timers.tick(80);
+		const result = await Promise.race([blocked, setImmediate("still queued")]);
+		assert.deepEqual(result, { kind: "done" });
+		assert.match(JSON.stringify(sink.events), /all accounts .* are blocked/);
+		assert.equal(executor.calls.length, 1);
+	} finally {
+		controller.abort();
+		generation.resolve();
+		await blocked;
+	}
+	const result = await active;
+	assert.equal(result.kind === "json" && result.status, 200);
 });

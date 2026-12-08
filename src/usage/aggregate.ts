@@ -16,7 +16,9 @@ import type {
 	UsageDir,
 	UsageGroupNode,
 	UsageSort,
+	UsageSeriesPoint,
 } from "./query.ts";
+import { hourLabel, rollingHours } from "./series.ts";
 
 export type Grain = {
 	provider: string;
@@ -101,23 +103,34 @@ function grainFromDaily(row: Row): Grain {
 	return g;
 }
 
-const CALL_COLUMNS = `provider, account_id, model, client_protocol,
+const CALL_COLUMNS = `provider, account_id, model, client_protocol, started_at, state,
 	tokens_input_uncached, tokens_input_cache_read, tokens_input_cache_write,
 	tokens_output_non_reasoning, tokens_output_reasoning, tokens_unclassified,
 	tokens_quality`;
 
 // calls rows carry no latency/timing columns, so call-derived grains report
 // null means/TPS — daily_usage keeps those for day-grain ranges.
-function addCall(g: Grain, row: Row): void {
+function addCall(g: Grain, p: UsageSeriesPoint, row: Row): void {
+	const failed = row.state === "failed" ? 1 : 0;
+	const uncached = num(row.tokens_input_uncached);
+	const cacheRead = num(row.tokens_input_cache_read);
+	const cacheWrite = num(row.tokens_input_cache_write);
+	const nonReasoning = num(row.tokens_output_non_reasoning);
+	const reasoning = num(row.tokens_output_reasoning);
 	g.requests += 1;
+	g.failures += failed;
+	p.requests += 1;
+	p.failures += failed;
+	p.inputTokens += uncached + cacheRead + cacheWrite;
+	p.outputTokens += nonReasoning + reasoning;
 	if (row.tokens_quality === "inconsistent") g.inconsistentRequests += 1;
 	// NULL tokens_quality means the call carried no usage breakdown.
 	if (row.tokens_quality === null || row.tokens_quality === undefined) g.unknownUsageRequests += 1;
-	g.inUncached += num(row.tokens_input_uncached);
-	g.cacheRead += num(row.tokens_input_cache_read);
-	g.cacheWrite += num(row.tokens_input_cache_write);
-	g.outNonReasoning += num(row.tokens_output_non_reasoning);
-	g.reasoning += num(row.tokens_output_reasoning);
+	g.inUncached += uncached;
+	g.cacheRead += cacheRead;
+	g.cacheWrite += cacheWrite;
+	g.outNonReasoning += nonReasoning;
+	g.reasoning += reasoning;
 	g.unclassified += num(row.tokens_unclassified);
 }
 
@@ -145,27 +158,42 @@ export function dailyRows(db: DatabaseSync, fromDay: string | null, toDay: strin
 	return rows.map(grainFromDaily);
 }
 
-// Finished calls that reached an account — the same set finish.ts rolls into
-// daily_usage (cancelled and account-less calls are excluded there too).
-export function callRows(db: DatabaseSync, fromMs: number): Grain[] {
-	const rows = db
-		.prepare(
-			`SELECT ${CALL_COLUMNS} FROM calls
-			WHERE started_at >= ? AND ended_at IS NOT NULL AND account_id IS NOT NULL AND state <> 'cancelled'`,
-		)
-		.all(fromMs) as Row[];
+// Read both consumers from the same window and snapshot. Accountless failures
+// never contribute to account usage, even when they carry a model name.
+export function callRows(db: DatabaseSync, fromMs: number, toMs: number, timeZone: string | undefined) {
+	const hours = rollingHours(fromMs, toMs, timeZone);
+	const rows = db.prepare(`
+		SELECT ${CALL_COLUMNS} FROM calls
+		WHERE started_at >= ? AND started_at < ? AND ended_at IS NOT NULL
+		  AND (state = 'failed' OR (state = 'done' AND account_id IS NOT NULL))
+		ORDER BY started_at
+	`).iterate(fromMs, toMs);
 	const grains = new Map<string, Grain>();
+	let routingRejections = 0;
+	let lastMinute = -Infinity;
+	let hour: UsageSeriesPoint | undefined;
 	for (const row of rows) {
-		const key = [row.provider, row.account_id, row.model, row.client_protocol].map(String).join("");
+		if (row.account_id === null) {
+			routingRejections += 1;
+			continue;
+		}
+		const key = JSON.stringify([row.provider, row.account_id, row.model, row.client_protocol]);
 		let g = grains.get(key);
 		if (g === undefined) {
 			g = grain(String(row.provider), String(row.account_id), String(row.model), null);
 			g.clientProtocol = String(row.client_protocol);
 			grains.set(key, g);
 		}
-		addCall(g, row);
+		const at = num(row.started_at);
+		const minute = Math.floor(at / 60_000);
+		if (hour === undefined || minute !== lastMinute) {
+			lastMinute = minute;
+			// Also ensures a bucket for local offset changes inside an hour.
+			hour = hours.ensure(hourLabel(at, timeZone));
+		}
+		addCall(g, hour, row);
 	}
-	return [...grains.values()];
+	return { grains: [...grains.values()], series: hours.series(), routingRejections };
 }
 
 export function mergeGrain(target: Grain, source: Grain): void {

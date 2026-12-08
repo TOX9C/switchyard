@@ -220,7 +220,7 @@ function QuotaRow(props: { name: string; sub: string; remaining: number | null; 
 	return (
 		<li>
 			<a class="ov-quota" href="#/quotas">
-				<Ring value={props.remaining ?? 0} tone={props.tone} label={`${props.name}: ${pct(props.remaining)} left`} />
+				<Ring value={props.remaining ?? 0} tone={props.tone} label={props.remaining === null ? `${props.name}: quota unknown` : `${props.name}: ${pct(props.remaining)} left`} />
 				<span class="ov-quota-id">
 					<span class="ov-quota-name truncate">{props.name}</span>
 					<span class="ov-quota-sub truncate">{props.sub}</span>
@@ -245,7 +245,7 @@ export function QuotaHealth(props: {
 			? props.pools?.map((p) => ({
 					key: p.key,
 					name: p.name,
-					sub: [providerLabel(p.providerId), plural(p.accountCount, "account"), resets(p.nextResetAt)].filter(Boolean).join(" · "),
+					sub: [providerLabel(p.providerId), plural(p.accountCount, "account"), p.stale ? "Stale snapshot" : resets(p.nextResetAt)].filter(Boolean).join(" · "),
 					remaining: p.remaining,
 					tone: p.tone,
 				}))
@@ -253,7 +253,7 @@ export function QuotaHealth(props: {
 					key: a.accountId,
 					name: a.label,
 					// Naming the tightest pool only helps once something has been used.
-					sub: [providerLabel(a.providerId), a.remaining === 1 ? null : a.tightestPool, resets(a.resetAt)].filter(Boolean).join(" · "),
+					sub: [providerLabel(a.providerId), a.snapshot === "missing" ? "No snapshot" : a.snapshot === "stale" ? "Stale snapshot" : a.remaining === 1 ? null : a.tightestPool, resets(a.resetAt)].filter(Boolean).join(" · "),
 					remaining: a.remaining,
 					tone: a.tone,
 				}));

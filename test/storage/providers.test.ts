@@ -30,12 +30,14 @@ test("provider model toggles survive resyncs and unknown models remain enabled",
 
 	assert.equal(providerStorage.setProviderModelEnabled(db, "nvidia", modelId("model/a"), false, 3), true);
 	assert.equal(providerStorage.setProviderModelEnabled(db, "nvidia", modelId("missing"), false, 3), false);
-	providerStorage.syncProviderModels(db, "nvidia", [modelId("model/a"), modelId("model/c")], 4);
+	providerStorage.syncProviderModels(db, "nvidia", [modelId("model/c")], 4);
 
 	assert.deepEqual(providerStorage.listProviderModels(db, "nvidia"), [
 		{ model: modelId("model/a"), enabled: false },
 		{ model: modelId("model/c"), enabled: true },
 	]);
+	assert.equal(providerStorage.providerModelEnabled(db, "nvidia", modelId("model/a")), false);
+	providerStorage.syncProviderModels(db, "nvidia", [modelId("model/a"), modelId("model/c")], 5);
 	assert.equal(providerStorage.providerModelEnabled(db, "nvidia", modelId("model/a")), false);
 	assert.equal(providerStorage.providerModelEnabled(db, "nvidia", modelId("never-synced")), true);
 	db.close();

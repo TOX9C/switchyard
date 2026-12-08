@@ -4,7 +4,7 @@ import type { ProviderId } from "../domain/ids.ts";
 import type { ClientProtocol } from "../protocols/types.ts";
 import type { SseEvent } from "../protocols/sse.ts";
 import { credentialFor } from "../credentials/store.ts";
-import { getProvider } from "../storage/providers.ts";
+import { getProvider, listProviderModels } from "../storage/providers.ts";
 import { clientError, isCodexResponsesClient, streamErrorEvent } from "./errors.ts";
 import { runAttempts, type LoopResult } from "./loop.ts";
 import {
@@ -16,6 +16,7 @@ import {
 import {
 	loadCandidates,
 	prepareRequest,
+	resolveProviderName,
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
@@ -330,7 +331,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 		},
 
 		async listModels() {
-			const out: ModelListEntry[] = [];
+			const discovered = new Map<ProviderId, readonly ModelListEntry[]>();
 			for (const [provider, executor] of deps.executors) {
 				const record = getProvider(db, provider);
 				if (record !== null && !record.enabled) continue;
@@ -338,7 +339,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				if (candidates.length === 0) continue;
 				const cached = modelsCache.get(provider);
 				if (cached !== undefined && now() - cached.at < MODELS_CACHE_TTL_MS) {
-					out.push(...cached.entries);
+					discovered.set(provider, cached.entries);
 					continue;
 				}
 				try {
@@ -364,9 +365,23 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 						};
 					});
 					modelsCache.set(provider, { at: now(), entries });
-					out.push(...entries);
+					discovered.set(provider, entries);
 				} catch {
 					// A provider whose model list fails is skipped, not fatal.
+				}
+			}
+			// Read switches after all discovery awaits: an earlier provider can
+			// change while a later provider's upstream catalog is loading.
+			const out: ModelListEntry[] = [];
+			for (const [provider, entries] of discovered) {
+				if (resolveProviderName(db, provider) !== provider) continue;
+				if (getProvider(db, provider)?.enabled === false) continue;
+				const disabled = new Set<string>();
+				for (const { model, enabled } of listProviderModels(db, provider)) {
+					if (!enabled) disabled.add(`${provider}/${model}`);
+				}
+				for (const entry of entries) {
+					if (!disabled.has(entry.id)) out.push(entry);
 				}
 			}
 			return out.sort((a, b) => a.id.localeCompare(b.id));

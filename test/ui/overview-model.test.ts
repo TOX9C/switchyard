@@ -27,6 +27,7 @@ function pool(over: Partial<PoolProjection> & { used: (number | null)[] }): Pool
 		nextResetAt: null,
 		periodMs: 7 * 24 * HOUR,
 		latestAt: 0,
+		staleAt: NOW + HOUR,
 		accounts: used.map((u, i) => ({ accountId: `a${i}`, usedFraction: u, burnPerHour: null, resetAt: null })),
 		...rest,
 	};
@@ -44,17 +45,17 @@ function overview(over: Partial<OverviewResponse> = {}): OverviewResponse {
 }
 
 test("pool percent is the mean remaining fraction, never a sum", () => {
-	const [p] = poolHealth([pool({ used: [0, 0, 0, 0, 0, 0, 0] })]);
+	const [p] = poolHealth([pool({ used: [0, 0, 0, 0, 0, 0, 0] })], NOW);
 	assert.equal(p?.remaining, 1);
-	const [q] = poolHealth([pool({ used: [0.5, 0, 1, 0.5] })]);
+	const [q] = poolHealth([pool({ used: [0.5, 0, 1, 0.5] })], NOW);
 	assert.equal(q?.remaining, 0.5);
 });
 
 test("pool remaining ignores accounts with unknown usage and clamps out-of-range values", () => {
-	const [p] = poolHealth([pool({ used: [null, 1.4, -0.2] })]);
+	const [p] = poolHealth([pool({ used: [null, 1.4, -0.2] })], NOW);
 	assert.equal(p?.remaining, 0.5);
 	assert.equal(p?.accountCount, 3);
-	const [q] = poolHealth([pool({ used: [null, null] })]);
+	const [q] = poolHealth([pool({ used: [null, null] })], NOW);
 	assert.equal(q?.remaining, null);
 	assert.equal(q?.tone, "dim");
 });
@@ -65,7 +66,8 @@ test("pools sort tightest first and carry a tone", () => {
 		pool({ pool: "antigravity:gemini:weekly", used: [0.9] }),
 		pool({ pool: "antigravity:other", used: [1] }),
 		pool({ pool: "antigravity:claude-gpt", used: [null] }),
-	]);
+		pool({ pool: "antigravity:stale", used: [1], staleAt: NOW }),
+	], NOW);
 	assert.deepEqual(
 		rows.map((r) => [r.name, r.tone]),
 		[
@@ -73,6 +75,7 @@ test("pools sort tightest first and carry a tone", () => {
 			["Gemini weekly", "warn"],
 			["Gemini", "ok"],
 			["Claude + GPT", "dim"],
+			["Stale", "dim"],
 		],
 	);
 });
@@ -90,7 +93,7 @@ test("accountHealth reports the tightest pool-level window per account", () => {
 				{ pool: "antigravity:gemini", model: "gemini-2.5-flash", usedFraction: 0.99, remaining: null, limit: null, resetAt: null, at: NOW },
 			],
 		},
-		{ accountId: "acct-2", providerId: "antigravity", label: null, latestAt: NOW, windows: [] },
+		{ accountId: "acct-2", providerId: "antigravity", label: null, latestAt: null, windows: [] },
 	];
 	const rows = accountHealth(accounts, NOW);
 	const first = rows[0];
@@ -101,9 +104,10 @@ test("accountHealth reports the tightest pool-level window per account", () => {
 	assert.equal(first.resetAt, NOW + 5 * HOUR);
 	assert.equal(rows[1]?.label, "acct-2");
 	assert.equal(rows[1]?.remaining, null);
+	assert.equal(rows[1]?.snapshot, "missing");
 });
 
-test("a window whose reset time has passed counts as full", () => {
+test("a window whose reset time has passed is stale, not full or exhausted", () => {
 	const rows = accountHealth(
 		[
 			{
@@ -116,7 +120,8 @@ test("a window whose reset time has passed counts as full", () => {
 		],
 		NOW,
 	);
-	assert.equal(rows[0]?.remaining, 1);
+	assert.equal(rows[0]?.remaining, null);
+	assert.equal(rows[0]?.snapshot, "stale");
 });
 
 test("attention is empty when nothing is wrong", () => {

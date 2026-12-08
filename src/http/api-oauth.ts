@@ -102,6 +102,7 @@ function finishSignIn(
 	deps: { db: DatabaseSync; secrets: SecretBox; now: number },
 	provider: string,
 	signedIn: SignedIn,
+	replaceTokenSet = false,
 ): FinishedAccount {
 	const email = signedIn.email?.toLowerCase() ?? null;
 	const existing = existingOAuthAccount(deps.db, deps.secrets, provider, email);
@@ -130,8 +131,8 @@ function finishSignIn(
 		const credential = JSON.stringify({
 			kind: "oauth",
 			accessToken: signedIn.credential.accessToken,
-			refreshToken: signedIn.credential.refreshToken ?? priorRefresh,
-			expiresAt: signedIn.credential.expiresAt ?? priorExpiresAt,
+			refreshToken: replaceTokenSet ? signedIn.credential.refreshToken : signedIn.credential.refreshToken ?? priorRefresh,
+			expiresAt: replaceTokenSet ? signedIn.credential.expiresAt : signedIn.credential.expiresAt ?? priorExpiresAt,
 			meta: { ...priorMeta, ...signedIn.credential.meta },
 		});
 		account = upsertAccount(
@@ -228,8 +229,8 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 		return { fetch: fetchImpl, now };
 	}
 
-	function persist(signedIn: SignedIn, provider: string) {
-		return finishSignIn({ db: deps.db, secrets: deps.secrets, now: now() }, provider, signedIn);
+	function persist(signedIn: SignedIn, provider: string, replaceTokenSet = false) {
+		return finishSignIn({ db: deps.db, secrets: deps.secrets, now: now() }, provider, signedIn, replaceTokenSet);
 	}
 
 	function claimRedirect(state: string, login: PendingLogin): CallbackStatus | undefined {
@@ -454,7 +455,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			if (text === null) return sendError(reply, 400, "text is required (the vendor CLI auth file contents)");
 			try {
 				const signedIn = await flow.importToken(flowDeps(), text);
-				const result = persist(signedIn, flow.provider);
+				const result = persist(signedIn, flow.provider, flow.provider === "codex");
 				return reply.send({ accountId: result.accountId, label: result.label, email: result.email });
 			} catch (error) {
 				const message = error instanceof Error ? error.message : "token import failed";

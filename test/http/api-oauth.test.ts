@@ -464,3 +464,19 @@ test("fake flow: import accepts raw token text", async (t) => {
 	assert.equal((res.json() as { accountId: string }).accountId.length > 0, true);
 	assert.equal(listAccountsByProvider(db, "fake-oauth").length, 1);
 });
+
+test("Codex re-import does not inherit the previous access token's expiry or refresh token", async (t) => {
+	const { app, db, secrets } = await makeApp(t);
+	const nested = { tokens: { access_token: "fresh-token", account_id: "fixture-account" }, email: "fixture@example.com" };
+	const old = { access_token: "old-token", account_id: "fixture-account", email: nested.email, refresh_token: "old-refresh", expired: "2020-01-01T00:00:00Z" };
+	for (const file of [old, nested]) {
+		const res = await app.inject({ method: "POST", url: "/api/oauth/codex/import", payload: { text: JSON.stringify(file) } });
+		assert.equal(res.statusCode, 200, res.body);
+	}
+	const accounts = listAccountsByProvider(db, "codex");
+	assert.equal(accounts.length, 1);
+	const credential = JSON.parse(secrets.open(accounts[0]!.secret));
+	assert.equal(credential.accessToken, "fresh-token");
+	assert.equal(credential.refreshToken, null);
+	assert.equal(credential.expiresAt, null);
+});

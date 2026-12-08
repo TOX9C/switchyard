@@ -2,6 +2,7 @@
 // routes, and the /api usage/logs/quota routes.
 import type { FastifyInstance } from "fastify";
 import type { Server } from "node:http";
+import type { QuotaSampler } from "../quota/sampler.ts";
 import type { UpstreamFetch } from "../net/proxy.ts";
 import { createPipeline } from "../pipeline/index.ts";
 import type { Pipeline, PipelineDeps } from "../pipeline/index.ts";
@@ -27,6 +28,7 @@ export type AppDeps = PipelineDeps & {
 	allowedHosts?: readonly string[];
 	// Upstream fetch used by the quota sampler's quota-endpoint reads.
 	upstreamFetch?: UpstreamFetch;
+	quotaSampler?: Pick<QuotaSampler, "tick">;
 	// Injectable pipeline for tests; defaults to createPipeline(deps).
 	pipeline?: Pipeline;
 	// Sign-in flow registry override for tests; defaults to SIGN_IN_FLOWS.
@@ -40,7 +42,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	const app = buildServer({ allowedHosts: deps.allowedHosts ?? [] });
 	const pipeline = deps.pipeline ?? createPipeline(deps);
 	await app.register(v1Routes(pipeline));
-	await app.register(mcpRoutes(pipeline));
+	await app.register(mcpRoutes(pipeline, deps.db));
 	await app.register(usageRoutes(deps.db));
 	await app.register(
 		pricingRoutes({
@@ -53,6 +55,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 		quotaApi({
 			db: deps.db,
 			secrets: deps.secrets,
+			...(deps.quotaSampler === undefined ? {} : { sampler: deps.quotaSampler }),
 			...(deps.upstreamFetch === undefined ? {} : { fetch: deps.upstreamFetch }),
 			...(deps.oauthFetch === undefined ? {} : { oauthFetch: deps.oauthFetch }),
 			...(deps.now === undefined ? {} : { now: deps.now }),

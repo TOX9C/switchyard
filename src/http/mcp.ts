@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import type { DatabaseSync } from "node:sqlite";
 import type { Pipeline, PipelineInput } from "../pipeline/pipeline.ts";
-import { isRecord } from "../pipeline/prepare.ts";
+import { isRecord, parseModelName } from "../pipeline/prepare.ts";
 import { mediaCapabilities, type MediaCapability } from "../providers/media.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -96,11 +97,11 @@ function base64Text(value: unknown, key: string): string {
 	return value;
 }
 
-function modelFor(name: ToolName, args: JsonRecord, capability: MediaCapability): string {
+function modelFor(db: DatabaseSync, name: ToolName, args: JsonRecord, capability: MediaCapability): string {
 	const value = args.model ?? DEFAULT_MODELS[name];
 	if (typeof value !== "string") throw new Error("model must be a string");
-	const slash = value.indexOf("/");
-	if (slash <= 0 || !mediaCapabilities(value.slice(0, slash), value.slice(slash + 1)).includes(capability)) {
+	const parsed = parseModelName(value, db);
+	if (parsed === null || !mediaCapabilities(parsed.provider, parsed.model).includes(capability)) {
 		throw new Error(`${name} does not support model ${value}`);
 	}
 	return value;
@@ -144,6 +145,7 @@ const AUDIO_FORMATS: Readonly<Record<string, true>> = { wav: true, pcm: true, fl
 
 async function runTool(
 	pipeline: Pipeline,
+	db: DatabaseSync,
 	name: ToolName,
 	args: JsonRecord,
 	signal: AbortSignal,
@@ -161,7 +163,7 @@ async function runTool(
 			width: [64, 2048, true], height: [64, 2048, true], steps: [1, 50, true],
 			cfg_scale: [0, 30, false], seed: [0, Number.MAX_SAFE_INTEGER, true],
 		});
-		const result = await pipeline.handleMedia(pipelineInput(modelFor(name, args, "image-generation"), "image-generation", body, signal));
+		const result = await pipeline.handleMedia(pipelineInput(modelFor(db, name, args, "image-generation"), "image-generation", body, signal));
 		if (result.kind === "cancelled") throw new Error("request cancelled");
 		if (result.kind === "json") throw new Error(errorMessage(result.body));
 		const parsed = parseJson(result.body);
@@ -185,7 +187,7 @@ async function runTool(
 			sample_rate: 44100,
 		};
 		copyNumbers(args, body, { sample_rate: [8000, 48000, true] });
-		const result = await pipeline.handleMedia(pipelineInput(modelFor(name, args, "text-to-speech"), "text-to-speech", body, signal));
+		const result = await pipeline.handleMedia(pipelineInput(modelFor(db, name, args, "text-to-speech"), "text-to-speech", body, signal));
 		if (result.kind === "cancelled") throw new Error("request cancelled");
 		if (result.kind === "json") throw new Error(errorMessage(result.body));
 		return { content: [{ type: "audio", data: Buffer.from(result.body).toString("base64"), mimeType: result.contentType }] };
@@ -200,7 +202,7 @@ async function runTool(
 			language: args.language === undefined ? "en-US" : requiredText(args, "language"),
 		};
 		copyNumbers(args, body, { sample_rate: [8000, 48000, true] });
-		const result = await pipeline.handleMedia(pipelineInput(modelFor(name, args, "speech-to-text"), "speech-to-text", body, signal));
+		const result = await pipeline.handleMedia(pipelineInput(modelFor(db, name, args, "speech-to-text"), "speech-to-text", body, signal));
 		if (result.kind === "cancelled") throw new Error("request cancelled");
 		if (result.kind === "json") throw new Error(errorMessage(result.body));
 		const parsed = parseJson(result.body);
@@ -219,7 +221,7 @@ async function runTool(
 			],
 		}],
 	};
-	const result = await pipeline.handleJson(pipelineInput(modelFor(name, args, "image-to-text"), "image-to-text", body, signal));
+	const result = await pipeline.handleJson(pipelineInput(modelFor(db, name, args, "image-to-text"), "image-to-text", body, signal));
 	if (result.kind === "cancelled") throw new Error("request cancelled");
 	if (result.status < 200 || result.status >= 300) throw new Error(errorMessage(result.body));
 	if (!isRecord(result.body) || !Array.isArray(result.body.choices)) throw new Error("vision upstream returned no choices");
@@ -230,7 +232,7 @@ async function runTool(
 	return { content: [{ type: "text", text: choice.message.content }] };
 }
 
-export function mcpRoutes(pipeline: Pipeline): FastifyPluginAsync {
+export function mcpRoutes(pipeline: Pipeline, db: DatabaseSync): FastifyPluginAsync {
 	return async function plugin(app: FastifyInstance): Promise<void> {
 		app.post("/mcp", async (request: FastifyRequest, reply: FastifyReply) => {
 			const body: unknown = request.body;
@@ -265,7 +267,7 @@ export function mcpRoutes(pipeline: Pipeline): FastifyPluginAsync {
 			});
 			let result: ToolResult;
 			try {
-				result = await runTool(pipeline, body.params.name as ToolName, rawArgs, controller.signal);
+				result = await runTool(pipeline, db, body.params.name as ToolName, rawArgs, controller.signal);
 			} catch (error) {
 				result = toolError(error);
 			} finally {
