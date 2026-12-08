@@ -73,6 +73,11 @@ Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
 `GET /v1/models` lists enabled models. A request for an explicitly disabled
 model returns `404`, even if the client still has it in its local catalog.
+New API-key providers and endpoint/protocol edits take effect without a
+restart. After an edit, use **Sync models** to refresh the dashboard catalog;
+explicit model disables are preserved.
+In-flight upstream attempts may finish; a queued retry on the old endpoint
+returns `503` rather than sending another request with stale config.
 
 Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `tokens` and legacy exports with flat token fields. Switchyard uses a valid

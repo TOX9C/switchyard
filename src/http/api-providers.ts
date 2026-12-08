@@ -11,7 +11,8 @@ import type { SecretBox } from "../storage/secrets.ts";
 import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts";
 import { deleteProvider, getProvider, listProviderModels, listProviders, setProviderModelEnabled, setProviderModelsEnabled, syncProviderModels, updateProviderConfig, upsertProvider, type ProviderRecord } from "../storage/providers.ts";
 import { getSetting, putSetting } from "../storage/settings.ts";
-import { KNOWN_PROTOCOLS, isRecord } from "../pipeline/prepare.ts";
+import { isRecord } from "../pipeline/prepare.ts";
+import { effectiveProviderConfig, KNOWN_PROTOCOLS } from "../providers/config.ts";
 import { STRATEGIES, STRATEGY_NAMES } from "../routing/strategies.ts";
 import { CATALOG_PROVIDER_IDS } from "../providers/catalog-entries.ts";
 import { mediaCapabilities } from "../providers/media.ts";
@@ -38,32 +39,8 @@ const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const PROVIDER_ALIAS_PREFIX = "provider_alias.";
 const STRATEGY_PREFIX = "routing.strategy.";
 
-type ProviderSetting = { baseUrl?: unknown; protocol?: unknown };
-
 function sendError(reply: FastifyReply, status: number, message: string) {
 	return reply.code(status).send({ error: { code: status === 404 ? "NOT_FOUND" : "INVALID_REQUEST", message } });
-}
-
-// Custom OpenAI-compatible providers imported from the old Switchyard keep
-// their endpoint in the provider_config.<id> setting until the columns are
-// written; mirror main.ts effectiveProviderConfigs.
-function effectiveConfig(db: DatabaseSync, record: ProviderRecord): { baseUrl: string | null; defaultProtocol: string | null } {
-	if (record.baseUrl !== null) {
-		return { baseUrl: record.baseUrl, defaultProtocol: record.defaultProtocol };
-	}
-	const setting = getSetting<ProviderSetting>(db, `provider_config.${record.id}`);
-	if (setting === null || typeof setting !== "object") {
-		return { baseUrl: record.baseUrl, defaultProtocol: record.defaultProtocol };
-	}
-	const baseUrl =
-		typeof setting.baseUrl === "string" && setting.baseUrl.trim() !== ""
-			? setting.baseUrl
-			: record.baseUrl;
-	const protocol =
-		typeof setting.protocol === "string" && KNOWN_PROTOCOLS.has(setting.protocol)
-			? (setting.protocol as Protocol)
-			: record.defaultProtocol;
-	return { baseUrl, defaultProtocol: protocol };
 }
 
 function aliasesByProvider(db: DatabaseSync): Map<string, string[]> {
@@ -107,7 +84,7 @@ function accountCounts(db: DatabaseSync, provider: string, now: number): { total
 }
 
 function providerView(db: DatabaseSync, record: ProviderRecord, aliases: Map<string, string[]>, now: number) {
-	const config = effectiveConfig(db, record);
+	const config = effectiveProviderConfig(db, record);
 	return {
 		id: record.id,
 		label: record.label,
@@ -223,8 +200,13 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 					},
 				});
 			}
-			syncProviderModels(deps.db, record.id, discovered, now());
-			return { provider: providerView(deps.db, record, aliasesByProvider(deps.db), now()) };
+			const synced = syncProviderModels(deps.db, record.id, discovered, now(), record.configRevision);
+			const current = getProvider(deps.db, record.id);
+			if (current === null) return sendError(reply, 404, "provider not found");
+			if (synced === null || current.configRevision !== record.configRevision) {
+				return reply.code(409).send({ error: { code: "CONFIG_CHANGED", message: "Provider configuration changed during Sync; try again" } });
+			}
+			return { provider: providerView(deps.db, current, aliasesByProvider(deps.db), now()) };
 		});
 
 		app.patch<{ Params: { id: string } }>("/api/providers/:id/models", async (request, reply) => {
@@ -287,12 +269,12 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			}
 			const configPatch: { baseUrl?: string | null; defaultProtocol?: Protocol | null } = {};
 			if (body.base_url !== undefined || body.baseUrl !== undefined) {
-				const baseUrl = parseBaseUrl(body.base_url ?? body.baseUrl);
+				const baseUrl = parseBaseUrl(body.base_url !== undefined ? body.base_url : body.baseUrl);
 				if (baseUrl === undefined) return sendError(reply, 400, "base_url must be an http(s) URL or null");
 				configPatch.baseUrl = baseUrl;
 			}
 			if (body.default_protocol !== undefined || body.defaultProtocol !== undefined) {
-				const protocol = parseProtocol(body.default_protocol ?? body.defaultProtocol);
+				const protocol = parseProtocol(body.default_protocol !== undefined ? body.default_protocol : body.defaultProtocol);
 				if (protocol === undefined) {
 					return sendError(reply, 400, "default_protocol must be one of openai-chat, openai-responses, anthropic, gemini, or null");
 				}

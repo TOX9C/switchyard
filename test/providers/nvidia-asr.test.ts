@@ -6,6 +6,7 @@ import { modelId } from "../../src/domain/ids.ts";
 import { recognizeSpeech, type RivaClient, type RivaRequest } from "../../src/providers/nvidia-asr.ts";
 import { createExecutors } from "../../src/providers/registry.ts";
 import { NVIDIA_PROVIDER_ID } from "../../src/providers/nvidia.ts";
+import { openDb } from "../../src/storage/db.ts";
 import { readBody, testCall, testContext } from "./helpers.ts";
 
 function wav(sampleRate: number): Buffer {
@@ -122,7 +123,8 @@ test("NVIDIA ASR uses the selected local CONNECT proxy, not a direct gRPC connec
 	});
 	await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
 	t.after(() => new Promise<void>((resolve) => proxy.close(() => resolve())));
-	const executor = createExecutors([], [], {
+	using db = openDb(":memory:");
+	const executor = createExecutors(db, [], {
 		proxyFor: () => `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
 	}).get(NVIDIA_PROVIDER_ID)!;
 	const controller = new AbortController();

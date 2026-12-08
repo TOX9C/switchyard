@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Account } from "../domain/account.ts";
 import type { AccountId, ModelId, ProviderId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
-import type { Executor } from "../providers/types.ts";
+import type { ExecutorRegistry } from "../providers/registry.ts";
 import { latestQuotaSamples } from "../quota/store.ts";
 import { windowCovers } from "../quota/resets.ts";
 import type { BindingCache } from "../routing/bindings.ts";
@@ -46,7 +46,7 @@ const SOONEST_RESET_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "cl
 export type PipelineDeps = {
 	db: DatabaseSync;
 	secrets: SecretBox;
-	executors: ReadonlyMap<ProviderId, Executor>;
+	executors: ExecutorRegistry;
 	recorder: CallRecorder;
 	bindings: BindingCache;
 	// In-memory pick/finish signals for usage-aware strategies; the pipeline

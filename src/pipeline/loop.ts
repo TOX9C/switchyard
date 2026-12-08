@@ -10,7 +10,7 @@ import { InvalidGrantError, credentialFor } from "../credentials/store.ts";
 import { EgressUnavailableError } from "../net/egress.ts";
 import { defaultOAuthFetch } from "../oauth/http.ts";
 import { getAccount, loadAccountState, saveAccountState } from "../storage/accounts.ts";
-import { providerModelEnabled } from "../storage/providers.ts";
+import { getProvider, providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
 import type { Selector } from "../routing/selector.ts";
@@ -252,6 +252,9 @@ export async function runAttempts(options: {
 	let useInitialCandidates = true;
 	for (;;) {
 		if (input.signal.aborted || (budget === 0 ? attempts >= maxAttempts : retryNow() >= deadline)) break;
+		if (!useInitialCandidates && (getProvider(db, provider)?.configRevision ?? null) !== prepared.providerRevision) {
+			return failNow("no_account", 503, `provider ${provider} configuration changed; retry the request`, null, null, null);
+		}
 		let all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
 		if (!useInitialCandidates && all.length === 0 && !providerModelEnabled(db, provider, model)) {
 			if (artifactAttempts.length > 0) {
@@ -455,7 +458,9 @@ export async function runAttempts(options: {
 				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
 		// The queue is the model's, not the key's: do not bench the key.
 		const queueFull = isModelQueueFull(outcome);
-		const benched = terminalHttpError || queueFull || egressDown ? null : applyOutcome(outcome, account);
+		const benched = terminalHttpError || queueFull || egressDown
+			|| (getProvider(db, provider)?.configRevision ?? null) !== prepared.providerRevision
+			? null : applyOutcome(outcome, account);
 		artifactAttempts.push({
 			upstreamRequest: upstreamArtifact,
 			upstreamResponse: outcomeArtifact(outcome),

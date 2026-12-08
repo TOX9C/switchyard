@@ -15,13 +15,6 @@ import { getSetting } from "../storage/settings.ts";
 import type { PipelineDeps } from "./deps.ts";
 import type { MediaOperation } from "../providers/media.ts";
 
-export const KNOWN_PROTOCOLS: ReadonlySet<string> = new Set([
-	"openai-chat",
-	"openai-responses",
-	"anthropic",
-	"gemini",
-]);
-
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -130,6 +123,7 @@ export function makeCall(input: {
 export type Prepared = {
 	parsed: ParsedModel;
 	executor: Executor;
+	providerRevision: string | null;
 	upstreamProtocol: Protocol;
 	translator: Translator;
 	call: Call;
@@ -176,8 +170,9 @@ export function prepareRequest(
 	if (parsed === null) {
 		return { ok: false, error: { status: 400, message: "model must be in provider/model form" } };
 	}
-	const executor = deps.executors.get(parsed.provider);
-	if (executor === undefined || !providerEnabled(deps.db, parsed.provider)) {
+	const record = getProvider(deps.db, parsed.provider);
+	const executor = record?.enabled === false ? undefined : deps.executors.get(parsed.provider);
+	if (executor === undefined) {
 		return { ok: false, error: { status: 404, message: `unknown provider: ${parsed.provider}` } };
 	}
 	const upstreamProtocol = executor.protocolFor(parsed.model);
@@ -202,6 +197,7 @@ export function prepareRequest(
 		prepared: {
 			parsed,
 			executor,
+			providerRevision: record?.configRevision ?? null,
 			upstreamProtocol,
 			translator,
 			call,

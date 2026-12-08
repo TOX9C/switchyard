@@ -3,49 +3,50 @@ import { test } from "node:test";
 import { providerId } from "../../src/domain/ids.ts";
 import { createExecutors } from "../../src/providers/registry.ts";
 import type { Executor } from "../../src/providers/types.ts";
+import { openDb } from "../../src/storage/db.ts";
+import { upsertProvider, updateProviderConfig } from "../../src/storage/providers.ts";
 import { mid, streamResponse, stubFetch, testCall, testContext } from "./helpers.ts";
 
 const fetchStub = () => stubFetch(() => streamResponse("{}"));
 
 test("createExecutors always provides the api-key builtins", () => {
 	const { fetchFn } = fetchStub();
-	const executors = createExecutors([], [], { fetch: fetchFn });
-	assert.deepEqual(
-		[...executors.keys()].sort(),
-		["nvidia", "opencode-go", "opencode-zen"],
-	);
+	using db = openDb(":memory:");
+	const executors = createExecutors(db, [], { fetch: fetchFn });
+	for (const id of ["nvidia", "opencode-go", "opencode-zen"]) {
+		assert.equal(executors.get(providerId(id))?.protocolFor(mid("unmapped")), "openai-chat");
+	}
 });
 
 test("custom provider rows become compatible executors", async () => {
 	const { fetchFn, calls } = fetchStub();
-	const executors = createExecutors(
-		[
-			{ id: providerId("custom"), baseUrl: "https://custom.example.com/v1", defaultProtocol: "anthropic" },
-			{ id: providerId("local"), baseUrl: null, defaultProtocol: null },
-		],
-		[],
-		{ fetch: fetchFn },
-	);
-	assert.equal(executors.has(providerId("custom")), true);
-	// No base URL means no executor can be built.
-	assert.equal(executors.has(providerId("local")), false);
+	using db = openDb(":memory:");
+	upsertProvider(db, { id: "custom" });
+	upsertProvider(db, { id: "local" });
+	updateProviderConfig(db, "custom", { baseUrl: "https://custom.example.com/v1", defaultProtocol: "anthropic" });
+	const executors = createExecutors(db, [], { fetch: fetchFn });
+	assert.equal(executors.get(providerId("local")), undefined);
 	const custom = executors.get(providerId("custom"));
 	assert.ok(custom);
 	await custom.execute(testCall(), testContext());
 	assert.equal(calls[0].url, "https://custom.example.com/v1/messages");
 });
 
-test("provider row base_url overrides the builtin default", async () => {
+test("NVIDIA honors current row config without dropping provider-specific egress", async () => {
 	const { fetchFn, calls } = fetchStub();
-	const executors = createExecutors(
-		[{ id: providerId("nvidia"), baseUrl: "https://nim.example.com/v1", defaultProtocol: null }],
-		[],
-		{ fetch: fetchFn },
-	);
-	const nvidia = executors.get(providerId("nvidia"));
-	assert.ok(nvidia);
-	await nvidia.execute(testCall(), testContext());
-	assert.equal(calls[0].url, "https://nim.example.com/v1/chat/completions");
+	using db = openDb(":memory:");
+	upsertProvider(db, { id: "nvidia" });
+	const executors = createExecutors(db, [], { fetchFor: (id) => {
+		assert.equal(id, "nvidia");
+		return fetchFn;
+	} });
+	await executors.get(providerId("nvidia"))!.execute(testCall(), testContext());
+	updateProviderConfig(db, "nvidia", { baseUrl: "https://nim.example.com/v1" });
+	await executors.get(providerId("nvidia"))!.execute(testCall(), testContext());
+	assert.deepEqual(calls.map(({ url }) => url), [
+		"https://integrate.api.nvidia.com/v1/chat/completions",
+		"https://nim.example.com/v1/chat/completions",
+	]);
 });
 
 test("extra executors are added and win on id conflicts", () => {
@@ -56,9 +57,12 @@ test("extra executors are added and win on id conflicts", () => {
 		execute: async () => ({ status: 200, headers: new Headers(), body: null }),
 		listModels: async () => [mid("claude-x")],
 	};
-	const executors = createExecutors([], [fake], { fetch: fetchFn });
+	using db = openDb(":memory:");
+	upsertProvider(db, { id: "claude-code" });
+	updateProviderConfig(db, "claude-code", { baseUrl: "https://custom.example.com/v1", defaultProtocol: "gemini" });
+	const executors = createExecutors(db, [fake], { fetch: fetchFn });
 	assert.equal(executors.get(providerId("claude-code")), fake);
 	const clash: Executor = { ...fake, provider: providerId("nvidia") };
-	const withClash = createExecutors([], [clash], { fetch: fetchFn });
+	const withClash = createExecutors(db, [clash], { fetch: fetchFn });
 	assert.equal(withClash.get(providerId("nvidia")), clash);
 });

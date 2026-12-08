@@ -9,6 +9,7 @@ export type ProviderRecord = {
 	enabled: boolean;
 	baseUrl: string | null;
 	defaultProtocol: string | null;
+	configRevision: string;
 	createdAt: number;
 	updatedAt: number;
 };
@@ -33,6 +34,7 @@ function providerFromRow(row: Row): ProviderRecord {
 		enabled: booleanValue(row.enabled, "enabled"),
 		baseUrl: nullableStringValue(row.base_url, "base_url"),
 		defaultProtocol: nullableStringValue(row.default_protocol, "default_protocol"),
+		configRevision: stringValue(row.config_revision, "config_revision"),
 		createdAt: numberValue(row.created_at, "created_at"),
 		updatedAt: numberValue(row.updated_at, "updated_at"),
 	};
@@ -113,15 +115,23 @@ export function listProviderModels(db: DatabaseSync, id: string): ProviderModel[
 	}));
 }
 
-export function syncProviderModels(db: DatabaseSync, id: string, models: readonly ModelId[], now: number = Date.now()): ProviderModel[] {
+export function syncProviderModels(
+	db: DatabaseSync,
+	id: string,
+	models: readonly ModelId[],
+	now: number = Date.now(),
+	expectedRevision?: string,
+): ProviderModel[] | null {
 	const providerKey = providerId(id);
-	withTransaction(db, () => {
+	return withTransaction(db, () => {
+		if (expectedRevision !== undefined && getProvider(db, providerKey)?.configRevision !== expectedRevision) return null;
+
 		// Keep explicit disables even when discovery temporarily omits a model.
 		db.prepare("DELETE FROM provider_models WHERE provider_id = ? AND enabled = 1").run(providerKey);
 		const insert = db.prepare("INSERT OR IGNORE INTO provider_models (provider_id, model, enabled, updated_at) VALUES (?, ?, 1, ?)");
 		for (const model of new Set(models)) insert.run(providerKey, model, now);
+		return listProviderModels(db, providerKey);
 	});
-	return listProviderModels(db, providerKey);
 }
 
 export function setProviderModelEnabled(db: DatabaseSync, id: string, model: ModelId, enabled: boolean, now: number = Date.now()): boolean {
