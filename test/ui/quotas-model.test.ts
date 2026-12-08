@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	axisTicks,
+	chartWindow,
 	dateWindow,
+	hourWindow,
+	rangeLabel,
 	dayLabel,
 	dayTime,
 	DEFAULT_PREFS,
@@ -129,4 +133,33 @@ test("saved view settings fall back field by field", () => {
 		accounts: true,
 	});
 	assert.deepEqual(parsePrefs({ tab: 4, mode: "x", burnHours: 2, future: "all", accounts: "yes" }), DEFAULT_PREFS);
+});
+
+test("sub-day pools chart 24 hours with three-hourly ticks; longer pools keep 14 days", () => {
+	const now = new Date(2026, 11, 8, 14, 34).getTime();
+	const w = hourWindow(now, 0);
+	assert.equal(w.start, new Date(2026, 11, 8, 8).getTime());
+	assert.equal(w.end, new Date(2026, 11, 9, 8).getTime());
+	assert.equal(hourWindow(now, -1).start, new Date(2026, 11, 7, 8).getTime());
+
+	assert.deepEqual(chartWindow(5 * 3_600_000, now, 0), w);
+	assert.deepEqual(chartWindow(7 * 86_400_000, now, 0), dateWindow(now, 0));
+	assert.deepEqual(chartWindow(null, now, 0), dateWindow(now, 0));
+
+	const axis = axisTicks(w);
+	assert.equal(axis.centered, false);
+	assert.deepEqual(
+		axis.ticks.map((t) => t.label),
+		["9 AM", "12 PM", "3 PM", "6 PM", "9 PM", "Wed 9", "3 AM", "6 AM"],
+	);
+	assert.equal(axisTicks(dateWindow(now, 0)).centered, true);
+	assert.equal(axisTicks(dateWindow(now, 0)).ticks.length, 14);
+});
+
+test("each card names the span its chart covers", () => {
+	const now = new Date(2026, 11, 8, 14, 34).getTime();
+	assert.equal(rangeLabel(hourWindow(now, 0), now), "Today 8 AM → Tomorrow 8 AM · 24h");
+	assert.equal(rangeLabel(hourWindow(now, -1), now), "Yesterday 8 AM → Today 8 AM · 24h");
+	assert.equal(rangeLabel(hourWindow(now, 2), now), "Thu 10, 8 AM → Fri 11, 8 AM · 24h");
+	assert.equal(rangeLabel(dateWindow(now, 0), now), "Dec 5 – Dec 18 · 14 days");
 });

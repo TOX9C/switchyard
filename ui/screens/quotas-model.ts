@@ -171,8 +171,70 @@ export function windowDays(w: DateWindow): number[] {
 	return out;
 }
 
+// Pools that reset within a day (5-hour windows) get a 24-hour chart: a
+// 14-day axis squeezes dozens of reset cycles into an unreadable sawtooth.
+export const SHORT_POOL_MAX_MS = DAY;
+export const SHORT_HOURS_BEFORE = 6;
+export const SHORT_HOURS = 24;
+const HOUR_TICK_EVERY = 3;
+
+function startOfHour(ms: number): number {
+	const d = new Date(ms);
+	d.setMinutes(0, 0, 0);
+	return d.getTime();
+}
+
+// Six hours before the current hour through eighteen after, shifted by
+// `shift` days. `end` is exclusive.
+export function hourWindow(now: number, shift: number): DateWindow {
+	const start = startOfHour(now) - SHORT_HOURS_BEFORE * HOUR + shift * DAY;
+	return { start, end: start + SHORT_HOURS * HOUR };
+}
+
+// The window a pool's chart draws: 24 hours for sub-day pools, else the
+// shared 14-day window.
+export function chartWindow(periodMs: number | null, now: number, shift: number): DateWindow {
+	return periodMs !== null && periodMs <= SHORT_POOL_MAX_MS ? hourWindow(now, shift) : dateWindow(now, shift);
+}
+
+export type AxisTick = { readonly at: number; readonly label: string };
+// `centered`: each label names the span up to the next tick (days), rather
+// than the instant at the tick (hours).
+export type Axis = { readonly ticks: AxisTick[]; readonly centered: boolean };
+
+// Day columns for multi-day windows; every third local hour otherwise,
+// with midnight labelled by its day ("Tue 9") so the date change reads.
+export function axisTicks(w: DateWindow): Axis {
+	if (w.end - w.start > 2 * DAY) return { ticks: windowDays(w).map((at) => ({ at, label: dayLabel(at) })), centered: true };
+	const ticks: AxisTick[] = [];
+	for (let at = startOfHour(w.start); at < w.end; at += HOUR) {
+		const hour = new Date(at).getHours();
+		if (at < w.start || hour % HOUR_TICK_EVERY !== 0) continue;
+		ticks.push({ at, label: hour === 0 ? dayLabel(at) : hourLabel(at) });
+	}
+	return { ticks, centered: false };
+}
+
+// "Today 8 AM", "Tomorrow 8 AM", "Thu 10, 8 AM".
+function dayHour(ms: number, now: number): string {
+	const days = Math.round((startOfDay(ms) - startOfDay(now)) / DAY);
+	const relative = { [-1]: "Yesterday", 0: "Today", 1: "Tomorrow" }[days];
+	return relative === undefined ? `${dayLabel(ms)}, ${hourLabel(ms)}` : `${relative} ${hourLabel(ms)}`;
+}
+
+// What one card's chart covers: "Today 8 AM → Tomorrow 8 AM · 24h" or
+// "Dec 5 – Dec 18 · 14 days".
+export function rangeLabel(w: DateWindow, now: number): string {
+	const hours = Math.round((w.end - w.start) / HOUR);
+	if (hours <= 2 * 24) {
+		return `${dayHour(w.start, now)} → ${dayHour(w.end, now)} · ${hours}h`;
+	}
+	return `${SHORT_DATE.format(w.start)} – ${SHORT_DATE.format(w.end - 1)} · ${windowDays(w).length} days`;
+}
+
 const SHORT_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const DAY_LABEL = new Intl.DateTimeFormat("en-US", { weekday: "short", day: "numeric" });
+const HOUR_LABEL = new Intl.DateTimeFormat("en-US", { hour: "numeric" });
 const DAY_TIME = new Intl.DateTimeFormat("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
 
 // "Dec 5 to Dec 18"
@@ -189,6 +251,11 @@ export function dayLabel(ms: number): string {
 	const parts = DAY_LABEL.formatToParts(ms);
 	const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
 	return `${part("weekday")} ${part("day")}`;
+}
+
+// "3 PM"
+export function hourLabel(ms: number): string {
+	return HOUR_LABEL.format(ms);
 }
 
 // "Sun 4:40 PM"

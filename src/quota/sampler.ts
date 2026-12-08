@@ -15,6 +15,24 @@ import type { QuotaReader, QuotaWindow } from "./types.ts";
 export const QUOTA_SAMPLE_INTERVAL_MS = 30 * 60_000;
 
 const READ_TIMEOUT_MS = 30_000;
+// Accounts read at once. Each read waits on a token refresh and an upstream
+// round trip, so reading them one after another made "Sample now" take the
+// sum of every account's latency.
+const SAMPLE_CONCURRENCY = 6;
+
+// Runs fn over items with at most `limit` in flight; results keep item order.
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+	const results: R[] = new Array(items.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const i = next++;
+			results[i] = await fn(items[i]!);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+	return results;
+}
 
 type ReaderEntry = { reader: QuotaReader } | { opencode: true };
 
@@ -87,33 +105,37 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 	let inFlight: Promise<QuotaTickResult> | null = null;
 	let lastPrune = 0;
 
-	const sample = async (): Promise<QuotaTickResult> => {
-		const result: QuotaTickResult = { status: "completed", accounts: 0, windows: 0, errors: [] };
+	// One account: refresh its credential, read its windows, store them.
+	const sampleAccount = async (account: Account): Promise<{ windows: number } | QuotaSampleError> => {
+		let category: QuotaSampleError["category"] = "credential";
+		let signal: AbortSignal | undefined;
 		try {
-			for (const account of quotaAccounts(deps.db)) {
-				result.accounts += 1;
-				let category: QuotaSampleError["category"] = "credential";
-				let signal: AbortSignal | undefined;
-				try {
-					const credential = await credentialFor(credentialDeps, account)();
-					const reader = readerFor(account.provider);
-					if (reader === null) continue;
-					category = "read";
-					signal = AbortSignal.timeout(READ_TIMEOUT_MS);
-					const windows = await reader({ account, credential, fetch: fetchFor(account.provider), signal });
-					category = "store";
-					insertQuotaSamples(deps.db, account.provider, account.id, now(), windows);
-					result.windows += windows.length;
-				} catch {
-					if (category === "read" && signal?.aborted) category = "timeout";
-					result.errors.push({ providerId: account.provider, accountId: account.id, category, error: "Quota read failed" });
-				}
-			}
-			lastPrune = pruneQuotaSamplesIfDue(deps.db, now(), lastPrune);
+			const credential = await credentialFor(credentialDeps, account)();
+			const reader = readerFor(account.provider);
+			if (reader === null) return { windows: 0 };
+			category = "read";
+			signal = AbortSignal.timeout(READ_TIMEOUT_MS);
+			const windows = await reader({ account, credential, fetch: fetchFor(account.provider), signal });
+			category = "store";
+			insertQuotaSamples(deps.db, account.provider, account.id, now(), windows);
+			return { windows: windows.length };
 		} catch {
-			result.status = "failed";
+			if (category === "read" && signal?.aborted) category = "timeout";
+			return { providerId: account.provider, accountId: account.id, category, error: "Quota read failed" };
 		}
-		return result;
+	};
+
+	const sample = async (): Promise<QuotaTickResult> => {
+		try {
+			const accounts = quotaAccounts(deps.db);
+			const outcomes = await mapLimit(accounts, SAMPLE_CONCURRENCY, sampleAccount);
+			const errors = outcomes.filter((o): o is QuotaSampleError => "error" in o);
+			const windows = outcomes.reduce((n, o) => n + ("windows" in o ? o.windows : 0), 0);
+			lastPrune = pruneQuotaSamplesIfDue(deps.db, now(), lastPrune);
+			return { status: "completed", accounts: accounts.length, windows, errors };
+		} catch {
+			return { status: "failed", accounts: 0, windows: 0, errors: [] };
+		}
 	};
 
 	const tick: QuotaSampler["tick"] = async (source) => {

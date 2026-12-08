@@ -185,3 +185,34 @@ test("sampler tick is idempotent for repeated samples at the same instant", asyn
 	assert.equal(rows.n, 1);
 	db.close();
 });
+
+test("sampler reads accounts concurrently instead of one after another", async () => {
+	const db = openDb(":memory:");
+	upsertProviderForTest(db, "claude-code");
+	for (const name of ["a", "b", "c"]) {
+		upsertAccount(db, {
+			id: `claude-code--${name}--oauth`,
+			provider: "claude-code",
+			label: name,
+			secret: JSON.stringify({ kind: "oauth", accessToken: `tok-${name}`, refreshToken: null, expiresAt: null, meta: {} }),
+		});
+	}
+	let inFlight = 0;
+	let peak = 0;
+	let release: () => void = () => {};
+	const allStarted = new Promise<void>((resolve) => (release = resolve));
+	const fetch: UpstreamFetch = async () => {
+		inFlight += 1;
+		peak = Math.max(peak, inFlight);
+		if (inFlight === 3) release();
+		// Each read waits for the others; a serial sampler would hang here.
+		await Promise.race([allStarted, setImmediate().then(() => setImmediate())]);
+		inFlight -= 1;
+		return { status: 200, headers: new Headers(), body: null, text: async () => JSON.stringify({ five_hour: { utilization: 10 } }) };
+	};
+	const result = await createQuotaSampler({ db, secrets, fetch, now: () => 1_800_000_000_000 }).tick();
+	assert.equal(peak, 3);
+	assert.equal(result.accounts, 3);
+	assert.deepEqual(result.errors, []);
+	db.close();
+});
