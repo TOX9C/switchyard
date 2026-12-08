@@ -139,6 +139,12 @@ test("GET /api/overview reports benches, failures, exhausted pools and totals", 
 		{ pool: "five-hour", model: null, usedFraction: 0.99, remaining: null, limit: null, resetAt: NOW + 3_600_000 },
 		{ pool: "weekly", model: null, usedFraction: 0.4, remaining: null, limit: null, resetAt: null },
 	]);
+	insertQuotaSamples(db, "nvidia", broken.id, NOW - 3 * 3_600_000, [
+		{ pool: "stale", model: null, usedFraction: 1, remaining: null, limit: null, resetAt: null },
+	]);
+	insertQuotaSamples(db, "nvidia", broken.id, NOW - 5000, [
+		{ pool: "elapsed-reset", model: null, usedFraction: 1, remaining: null, limit: null, resetAt: NOW - 1 },
+	]);
 
 	// Today's usage row.
 	const day = localDay(NOW);

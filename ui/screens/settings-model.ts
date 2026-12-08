@@ -80,7 +80,7 @@ export const RETENTION_FIELDS: readonly FieldSpec[] = [
 		kind: "int",
 		key: "logs.retentionBytes",
 		label: "Storage cap",
-		help: "Oldest calls are pruned first once logs pass this size.",
+		help: "Evicts the oldest eligible payload files first. Call records follow the age limits above.",
 		unit: "bytes",
 		min: 0,
 		max: 1_099_511_627_776,

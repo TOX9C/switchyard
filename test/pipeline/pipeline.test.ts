@@ -308,6 +308,15 @@ test("no enabled accounts returns 503", async (t) => {
 	assert.equal(res.status, 503);
 });
 
+test("an already cancelled request with no enabled accounts is not recorded as a routing rejection", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia", enabled: false });
+	const result = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), {}, AbortSignal.abort()));
+	assert.equal(result.kind, "cancelled");
+	assert.deepEqual(h.db.prepare("SELECT state FROM calls").all().map((row) => row.state), ["cancelled"]);
+});
+
 test("a disabled provider model skips every account without affecting other models", async (t) => {
 	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
 	const h = makeHarness(t, [executor]);
@@ -479,6 +488,7 @@ test("per-key concurrency queues a request only when every key is full", async (
 		return jsonUpstream(chatCompletion());
 	});
 	const h = makeHarness(t, [executor]);
+	h.deps.retryBudgetMs = 60_000;
 	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
@@ -512,6 +522,7 @@ test("a client disconnect cancels a request waiting for a key slot", async (t) =
 		return jsonUpstream(chatCompletion());
 	});
 	const h = makeHarness(t, [executor]);
+	h.deps.retryBudgetMs = 60_000;
 	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 

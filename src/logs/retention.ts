@@ -95,8 +95,8 @@ function totalArtifactBytes(db: DatabaseSync): number {
 	return row.total;
 }
 
-// Oldest-first under the byte budget. Failed calls stay protected until their
-// own (longer) window has passed, matching the age pass.
+// Evict payload files oldest-first, independently of call and attempt retention.
+// Failed payloads remain protected by their longer age window.
 function enforceByteBudget(
 	db: DatabaseSync,
 	dataDir: string,
@@ -106,33 +106,31 @@ function enforceByteBudget(
 ): void {
 	if (settings.bytes <= 0) return;
 	const failedCutoff = now - settings.failedDays * DAY_MS;
-	for (;;) {
-		const total = totalArtifactBytes(db);
-		if (total <= settings.bytes) return;
-		const excess = total - settings.bytes;
-		const rows = db
-			.prepare(
-				`SELECT id, started_at, state, artifact_path, artifact_bytes
-				 FROM calls
-				 WHERE artifact_path IS NOT NULL AND (state <> 'failed' OR started_at < ?)
-				 ORDER BY started_at ASC LIMIT ?`,
-			)
-			.all(failedCutoff, DELETE_BATCH) as CallAgeRow[];
-		if (rows.length === 0) return;
-		// Delete only the oldest prefix needed to cover the excess; the rest of
-		// the batch stays.
-		const ids: string[] = [];
-		let freed = 0;
+	let excess = totalArtifactBytes(db) - settings.bytes;
+	if (excess <= 0) return;
+	let afterTime = Number.MIN_SAFE_INTEGER;
+	let afterId = "";
+	const next = db.prepare(`
+		SELECT id, started_at, artifact_path, artifact_bytes FROM calls
+		WHERE artifact_path IS NOT NULL AND (state <> 'failed' OR started_at < ?)
+		  AND (started_at, id) > (?, ?)
+		ORDER BY started_at, id LIMIT ?
+	`);
+	const clear = db.prepare("UPDATE calls SET artifact_path = NULL, artifact_bytes = NULL, artifact_sha256 = NULL WHERE id = ?");
+	while (excess > 0) {
+		const rows = next.all(failedCutoff, afterTime, afterId, DELETE_BATCH) as CallAgeRow[];
 		for (const row of rows) {
-			ids.push(row.id);
-			freed += row.artifact_bytes ?? 0;
-			if (freed >= excess) break;
+			afterTime = row.started_at;
+			afterId = row.id;
+			if (deleteArtifactFile(dataDir, row.artifact_path) === 0) continue;
+			clear.run(row.id);
+			const bytes = row.artifact_bytes ?? 0;
+			result.deletedArtifacts += 1;
+			result.freedArtifactBytes += bytes;
+			excess -= bytes;
+			if (excess <= 0) return;
 		}
-		const deleted = deleteCallRows(db, dataDir, ids);
-		result.deletedCalls += deleted.calls;
-		result.deletedArtifacts += deleted.artifacts;
-		result.freedArtifactBytes += deleted.bytes;
-		result.deletedIds.push(...ids);
+		if (rows.length < DELETE_BATCH) return;
 	}
 }
 

@@ -38,63 +38,46 @@ function point(at: string): UsageSeriesPoint {
 	return { at, requests: 0, failures: 0, inputTokens: 0, outputTokens: 0 };
 }
 
-// Hourly buckets for today (hours so far) and 24h (the last 24 local hour
-// buckets ending at the current hour). hourly_usage has no per-model split,
-// which is fine for a total series.
-export function hourlySeries(
-	db: DatabaseSync,
-	now: number,
-	timeZone: string | undefined,
-	range: UsageRange,
-): UsageSeriesPoint[] {
+export function hourLabel(at: number, timeZone: string | undefined): string {
+	return `${localDay(at, timeZone)}T${String(localHour(at, timeZone)).padStart(2, "0")}:00`;
+}
+
+// Include both partial boundary hours. Repeated local hours (DST fall-back)
+// share a label and their counts are combined.
+export function rollingHours(from: number, to: number, timeZone: string | undefined) {
 	const points = new Map<string, UsageSeriesPoint>();
-	const ensure = (day: string, hour: number): UsageSeriesPoint => {
-		const key = `${day}|${hour}`;
-		let p = points.get(key);
+	const ensure = (label: string): UsageSeriesPoint => {
+		let p = points.get(label);
 		if (p === undefined) {
-			p = point(`${day}T${String(hour).padStart(2, "0")}:00`);
-			points.set(key, p);
+			p = point(label);
+			points.set(label, p);
 		}
 		return p;
 	};
-	const add = (day: string, hour: number, row: Row): void => {
-		const p = ensure(day, hour);
-		p.requests += num(row.requests);
-		p.failures += num(row.failures);
-		p.inputTokens += num(row.input_total);
-		p.outputTokens += num(row.output_total);
-	};
+	for (let at = from; at < to; at += HOUR_MS) ensure(hourLabel(at, timeZone));
+	ensure(hourLabel(to - 1, timeZone));
+	return { ensure, series: () => [...points.values()].sort((a, b) => a.at.localeCompare(b.at)) };
+}
 
-	if (range === "today") {
-		const day = localDay(now, timeZone);
-		for (let h = 0; h <= localHour(now, timeZone); h++) ensure(day, h);
-		const rows = db
-			.prepare("SELECT hour, requests, failures, input_total, output_total FROM hourly_usage WHERE day = ?")
-			.all(day) as Row[];
-		for (const row of rows) add(day, num(row.hour), row);
-		return [...points.values()].sort((a, b) => a.at.localeCompare(b.at));
+// Today retains the historical hourly rollup.
+export function hourlySeries(db: DatabaseSync, now: number, timeZone: string | undefined): UsageSeriesPoint[] {
+	const day = localDay(now, timeZone);
+	const points = new Map<number, UsageSeriesPoint>();
+	for (let h = 0; h <= localHour(now, timeZone); h++) {
+		points.set(h, point(`${day}T${String(h).padStart(2, "0")}:00`));
 	}
-
-	// 24h: the last 24 local hour buckets ending at the current hour.
-	const wanted = new Map<string, { day: string; hour: number }>();
-	for (let i = 23; i >= 0; i--) {
-		const t = now - i * HOUR_MS;
-		const day = localDay(t, timeZone);
-		const hour = localHour(t, timeZone);
-		wanted.set(`${day}|${hour}`, { day, hour });
-	}
-	const days = [...new Set([...wanted.values()].map((w) => w.day))];
-	const marks = days.map(() => "?").join(",");
-	const rows = db
-		.prepare(`SELECT day, hour, requests, failures, input_total, output_total FROM hourly_usage WHERE day IN (${marks})`)
-		.all(...days) as Row[];
+	const rows = db.prepare("SELECT hour, requests, failures, input_total, output_total FROM hourly_usage WHERE day = ?").all(day) as Row[];
 	for (const row of rows) {
-		const w = wanted.get(`${String(row.day)}|${num(row.hour)}`);
-		if (w !== undefined) add(w.day, w.hour, row);
+		const h = num(row.hour);
+		points.set(h, {
+			at: `${day}T${String(h).padStart(2, "0")}:00`,
+			requests: num(row.requests),
+			failures: num(row.failures),
+			inputTokens: num(row.input_total),
+			outputTokens: num(row.output_total),
+		});
 	}
-	return [...wanted.values()]
-		.map((w) => points.get(`${w.day}|${w.hour}`) ?? ensure(w.day, w.hour))
-		.sort((a, b) => a.at.localeCompare(b.at));
+	return [...points.values()].sort((a, b) => a.at.localeCompare(b.at));
 }
 
 // Day series from request-grain rows only (callers pass per-day merged

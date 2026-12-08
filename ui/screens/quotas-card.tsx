@@ -20,9 +20,6 @@ import { AccountRows, burnText } from "./quotas-rows.tsx";
 const HOUR = 3_600_000;
 // The series endpoint keeps 30 days.
 const MAX_SERIES_HOURS = 24 * 30;
-// The sampler runs every 30 minutes; older than this, the upstream stopped
-// reporting the pool and its numbers are history, not the current state.
-const STALE_MS = 2 * HOUR;
 // Recorded rises below this many accounts are sampling noise, not resets.
 const MIN_RISE = 0.05;
 
@@ -58,7 +55,7 @@ function chartData(mode: ChartMode, series: readonly PoolSharePoint[], accountCo
 		tick: pct,
 		jumps: [...recordedRises(points, MIN_RISE), ...(forecast === null ? [] : groupResets(forecast.resets))],
 		emptyAt: forecast?.poolEmptyAt ?? null,
-		nowValue: projected[0]?.v ?? recorded.at(-1)?.v ?? null,
+		nowValue: projected[0]?.v ?? null,
 	};
 }
 
@@ -129,11 +126,12 @@ export function PoolCard(props: {
 	const { pool, now, window: w, prefs } = props;
 	const providerName = providerLabel(pool.providerId);
 	const title = poolTitle(pool.pool, pool.providerId, providerName);
+	const stale = now >= pool.staleAt;
 	const hours = Math.min(MAX_SERIES_HOURS, Math.ceil((now - w.start) / HOUR));
 	const series = useSeries(pool, hours);
 	const forecast = useMemo(
 		() =>
-			forecastPool({
+			stale ? null : forecastPool({
 				now,
 				endAt: props.horizon,
 				periodMs: pool.periodMs,
@@ -142,11 +140,11 @@ export function PoolCard(props: {
 					a.usedFraction === null ? [] : [{ accountId: a.accountId, used: a.usedFraction, burnPerHour: a.burnPerHour, resetAt: a.resetAt }],
 				),
 			}),
-		[pool, now, props.horizon, prefs.future],
+		[pool, now, props.horizon, prefs.future, stale],
 	);
 	const data = useMemo(
-		() => chartData(prefs.mode, series.points, pool.accountCount, w.end > now ? forecast : null, w),
-		[prefs.mode, series.points, pool.accountCount, forecast, w, now],
+		() => chartData(prefs.mode, stale ? series.points.filter((p) => p.at <= pool.latestAt) : series.points, pool.accountCount, w.end > now ? forecast : null, w),
+		[prefs.mode, series.points, pool.accountCount, pool.latestAt, forecast, w, now, stale],
 	);
 	const what = prefs.mode === "drain" ? "drain rate per hour" : "remaining quota";
 
@@ -157,23 +155,25 @@ export function PoolCard(props: {
 					<ProviderLogo id={pool.providerId} size={14} />
 					<h3 title={pool.pool}>{title}</h3>
 					<span class="q-card-sub">{pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</span>
-					{now - pool.latestAt > STALE_MS && <span class="q-card-stale">Last sampled {formatRelative(pool.latestAt, now)}</span>}
+					{stale && <span class="q-card-stale">Stale snapshot · last sampled {formatRelative(pool.latestAt, now)}</span>}
 				</header>
 				<div class="q-card-top">
 					<p class="q-big">
-						{pct(pool.remainingFraction)}
-						<span> of {pct(pool.accountCount)}</span>
+						{stale ? UNKNOWN : pct(pool.remainingFraction)}
+						{!stale && <span> of {pct(pool.accountCount)}</span>}
 					</p>
-					<Stats pool={pool} forecast={forecast} labels={props.labels} now={now} horizon={props.horizon} burnHours={prefs.burnHours} />
+					{forecast === null
+						? <p class="q-card-sub">Current quota unknown until the next sample.</p>
+						: <Stats pool={pool} forecast={forecast} labels={props.labels} now={now} horizon={props.horizon} burnHours={prefs.burnHours} />}
 				</div>
-				<QuotaChart data={data} window={w} now={now} label={`${title}: ${what}, recorded and projected`} />
+				<QuotaChart data={data} window={w} now={now} label={`${title}: ${what}, ${stale ? "recorded only" : "recorded and projected"}`} />
 				<div class="q-legend">
 					<span class="q-legend-title">Pool</span>
 					<span><i class="q-k" />Recorded</span>
-					<span><i class="q-k q-k-proj" />Projected</span>
+					{!stale && <span><i class="q-k q-k-proj" />Projected</span>}
 					{series.failed && <span class="q-legend-note">History unavailable</span>}
 				</div>
-				{prefs.accounts && <AccountRows accounts={pool.accounts} labels={props.labels} now={now} />}
+				{prefs.accounts && !stale && <AccountRows accounts={pool.accounts} labels={props.labels} now={now} />}
 			</div>
 		</Card>
 	);

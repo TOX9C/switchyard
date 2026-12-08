@@ -19,12 +19,16 @@ both MIT.
   resets soonest, then the one used least recently. Empty accounts go last.
 - **Account health.** Broken accounts are switched off automatically, you get
   a notification, and they come back on their own once they work again.
-- **Quota management.** Quota is sampled every 30 minutes and kept for 30
-  days. Each pool gets a chart of recorded and projected quota, with when it
-  runs out, the next reset and the burn rate.
-- **Usage.** Requests and tokens by provider, model and account for today,
-  this month or all time, with tokens per second, time to first token and
-  request time.
+- **Quota management.** Startup, the 30-minute schedule, and manual refresh
+  share one sampler; a manual refresh joins a running batch. History is kept
+  for 30 days. Windows older than two hours or past their reported reset are
+  stale; missing or stale snapshots are not reported as current exhaustion.
+- **Usage.** Requests and tokens by provider, model, and account. The rolling
+  24-hour report uses finished calls by start time; it excludes cancellations
+  and lists pre-account routing rejections separately from account failures.
+  Log payload eviction does not remove the call rows used by this report.
+- **Retries.** Temporary failures can rotate keys for up to ten minutes.
+  The budget caps waits and new attempts, not a generation already underway.
 
 ## Running it
 

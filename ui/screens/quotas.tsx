@@ -40,13 +40,14 @@ function useNow(ms: number): number {
 	return now;
 }
 
-function Summary(props: { pools: readonly PoolProjection[] }): JSX.Element {
-	const c = healthCounts(props.pools);
+function Summary(props: { pools: readonly PoolProjection[]; now: number }): JSX.Element {
+	const c = healthCounts(props.pools, props.now);
 	return (
 		<div class="q-summary" aria-label="Pool health">
 			<Chip tone="ok">{c.healthy} healthy</Chip>
 			{c.low > 0 && <Chip tone="warn">{c.low} low</Chip>}
 			{c.exhausted > 0 && <Chip tone="bad">{c.exhausted} exhausted</Chip>}
+			{c.stale > 0 && <Chip tone="warn">{c.stale} stale</Chip>}
 		</div>
 	);
 }
@@ -100,9 +101,11 @@ export function QuotasScreen(): JSX.Element {
 	const tabs = useMemo(() => providerTabs(allPools, allAccounts, providerLabel), [snapshot]);
 	const tab = tabs.some((t) => t.providerId === prefs.tab) ? prefs.tab : "";
 	const pools = allPools.filter((p) => tab === "" || p.providerId === tab).sort(byDisplayName);
-	const accountCount = allAccounts.filter((a) => tab === "" || a.providerId === tab).length;
+	const accounts = allAccounts.filter((a) => tab === "" || a.providerId === tab);
+	const accountCount = accounts.length;
+	const missing = accounts.filter((a) => a.latestAt === null).length;
 	const labels = useMemo(() => new Map(allAccounts.map((a) => [a.accountId, a.label ?? a.accountId])), [snapshot]);
-	const latest = allAccounts.reduce((m, a) => Math.max(m, a.latestAt), 0);
+	const latest = accounts.reduce((m, a) => Math.max(m, a.latestAt ?? 0), 0);
 	const range = useMemo(() => dateWindow(now, shift), [now, shift]);
 	// Stats look at least as far ahead as the default window, so paging back
 	// does not shorten "Pool empty" and friends.
@@ -114,8 +117,10 @@ export function QuotasScreen(): JSX.Element {
 			const res = await refreshQuota(prefs.burnHours);
 			setSnapshot(res);
 			setError(null);
-			const base = `Sampled ${res.accountsSampled} accounts, ${res.windows} windows`;
-			if (res.errors.length > 0) toast(`${base}. ${res.errors.length} failed: ${res.errors[0]!.error}`, "bad");
+			const base = `${res.joined ? "Shared sample completed. " : ""}Sampled ${res.accountsSampled} accounts, ${res.windows} windows`;
+			if (res.status === "busy") toast("Quota sampling is already running.");
+			else if (res.status === "failed") toast("Quota sampling failed. Showing the last recorded data.", "bad");
+			else if (res.errors.length > 0) toast(`${base}. ${res.errors.length} failed: ${res.errors[0]!.error}`, "bad");
 			else toast(base);
 		} catch (e) {
 			toast(e instanceof Error ? `Sampling failed: ${e.message}` : "Sampling failed", "bad");
@@ -133,7 +138,7 @@ export function QuotasScreen(): JSX.Element {
 		<Page
 			title="Quotas"
 			subtitle={subtitle}
-			accessory={snapshot !== null && pools.length > 0 ? <Summary pools={pools} /> : undefined}
+			accessory={snapshot !== null && pools.length > 0 ? <Summary pools={pools} now={now} /> : undefined}
 			actions={
 				<Button variant="primary" size="sm" onClick={() => void onRefresh()} disabled={refreshing} title="Sample every account's quota now">
 					<Icon name="refresh" size={12} /> {refreshing ? "Sampling…" : "Sample now"}
@@ -144,6 +149,9 @@ export function QuotasScreen(): JSX.Element {
 				<Banner tone="bad" action={<Button size="sm" onClick={() => setNonce((n) => n + 1)}>Retry</Button>}>
 					Couldn't load quotas. {error}
 				</Banner>
+			)}
+			{missing > 0 && (
+				<Banner tone="warn">No quota snapshot for {missing} {missing === 1 ? "account" : "accounts"} yet.</Banner>
 			)}
 
 			{snapshot === null && error === null && <LoadingState />}
