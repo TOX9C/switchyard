@@ -106,9 +106,14 @@ async function handleRequest(
 
 	reply.hijack();
 	const sink = createSink(reply.raw);
-	const result = await pipeline.handleStream(input, sink);
+	const result = await pipeline.handleStream(input, sink).catch((error: unknown) => {
+		// The upstream turn may already be complete. Don't retry or append a
+		// second terminal frame after a failed local write.
+		console.error("[http] SSE request failed:", error instanceof Error ? error.message : "unknown error");
+		return { kind: "error" as const, status: 500, message: "Internal server error", retryAfterSeconds: null };
+	});
 	finished = true;
-	if (result.kind === "error" && !sink.committed) {
+	if (result.kind === "error" && !sink.committed && !reply.raw.destroyed) {
 		const err = clientError(protocol, result.status, result.message, result.retryAfterSeconds);
 		const headers: Record<string, string> = { "content-type": "application/json; charset=utf-8" };
 		if (err.retryAfterSeconds !== null) headers["retry-after"] = String(err.retryAfterSeconds);

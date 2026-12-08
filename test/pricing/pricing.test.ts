@@ -201,7 +201,7 @@ test("refresh removes disappeared feed rows and rolls back replacement on a writ
 	db.exec(`INSERT INTO daily_usage(day, provider_id, account_id, model, client_protocol, requests)
 		VALUES('2026-01-15','p','a','llama-3','openai-chat',1),('2026-01-15','p','a','disappeared','openai-chat',1);
 		INSERT INTO calls(id, state, started_at, client, client_protocol, stream, provider, model)
-		VALUES('same-model','done',1,'test','openai-chat',0,'p','p/llama-3');
+		VALUES('call_m0_1_m70d3lxx','done',1,'test','openai-chat',0,'p','p/llama-3');
 		INSERT INTO pricing_overrides(model, input, source, updated_at)
 		VALUES('disappeared',7,'refresh',1),('manual-other',8,'manual',1);
 		CREATE TRIGGER reject_price BEFORE INSERT ON pricing_overrides WHEN new.source = 'refresh'
@@ -216,4 +216,33 @@ test("refresh removes disappeared feed rows and rolls back replacement on a writ
 	assert.deepEqual(result.models, ["p/llama-3"]);
 	assert.equal(resolvePrice(db, "disappeared", BOOK), null);
 	assert.equal(resolvePrice(db, "manual-other", BOOK)?.price.input, 8);
+});
+
+test("refresh rejects feeds with no usable rates but accepts a priced feed with no local matches", async () => {
+	using db = openDb(":memory:");
+	db.exec(`INSERT INTO daily_usage(day, provider_id, account_id, model, client_protocol, requests)
+		VALUES('2026-01-15','p','a','disappeared','openai-chat',1);
+		INSERT INTO pricing_overrides(model, input, source, updated_at)
+		VALUES('p/disappeared',7,'refresh',1)`);
+	for (const feed of [{}, { p: {} }, { p: { models: {} } }, { p: { models: {
+		disappeared: { cost: { input: -1, output: "bad" } }, missing: {},
+	} } }]) {
+		await assert.rejects(refreshPrices(db, stubFetch(feed), NOW), /Invalid models.dev price feed/);
+		assert.equal(resolvePrice(db, "p/disappeared", BOOK)?.price.input, 7);
+	}
+	const result = await refreshPrices(db, stubFetch({ p: { models: { unrelated: { cost: { input: 0 } } } } }), NOW);
+	assert.equal(result.unpriced, 1);
+	assert.equal(resolvePrice(db, "p/disappeared", BOOK), null);
+});
+
+test("refresh scopes imported upstream model IDs separately from identically spelled live names", async () => {
+	using db = openDb(":memory:");
+	db.exec(`INSERT INTO calls(id, state, started_at, client, client_protocol, stream, provider, model)
+		VALUES('92e40ad2-625a-4fd3-b0b2-a17c59cb970f','done',1,'test','openai-chat',0,'p','p/llama-3'),
+		      ('call_m0_1_m70d3lxx','done',2,'test','openai-chat',0,'p','p/llama-3')`);
+	await refreshPrices(db, stubFetch({ p: { models: {
+		"p/llama-3": { cost: { input: 7 } }, "llama-3": { cost: { input: 3 } },
+	} } }), NOW);
+	assert.equal(resolvePrice(db, "p/p/llama-3", BOOK)?.price.input, 7);
+	assert.equal(resolvePrice(db, "p/llama-3", BOOK)?.price.input, 3);
 });

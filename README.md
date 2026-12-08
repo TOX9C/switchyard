@@ -24,6 +24,7 @@ both MIT.
   for 30 days, including samples from disabled or deleted accounts. Current
   capacity, forecasts, and routing signals use enabled providers/accounts and
   windows sampled within two hours that have not reached their reported reset.
+  A pool without current contributors remains visible as history, with unknown live capacity.
 - **Usage.** Requests and tokens by provider, model, and account. The rolling
   24-hour report uses finished calls by start time; it excludes cancellations
   and lists pre-account routing rejections separately from account failures.
@@ -31,6 +32,8 @@ both MIT.
   does not remove the call rows used by this report. USD figures are estimates
   at current configured rates, not billed spend; unknown token rates are omitted
   and surfaced as unpriced.
+  A pricing refresh needs at least one usable feed rate before replacing stored feed prices.
+  A terminal write failure closes an already-started stream without replaying the upstream request.
 - **Retries.** Temporary failures can rotate keys for up to ten minutes.
   The budget caps waits and new attempts, not a generation already underway.
 

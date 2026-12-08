@@ -67,7 +67,7 @@ export function insertQuotaSamples(
 }
 
 // Latest observation as of now per window, only for enabled accounts on
-// enabled providers. Expired observations can still identify history-only pools.
+// enabled providers. Use only these samples to compute live capacity.
 export function latestQuotaSamples(db: DatabaseSync, now: number, accountId?: string): QuotaSample[] {
 	const scope = accountId === undefined ? "" : "AND a.id = ?";
 	const rows = db.prepare(`
@@ -82,6 +82,15 @@ export function latestQuotaSamples(db: DatabaseSync, now: number, accountId?: st
 		ORDER BY q.provider_id, q.account_id, q.pool, q.model
 	`).all(now, ...(accountId === undefined ? [] : [accountId]));
 	return rows.map(sampleFromRow);
+}
+
+// Pool discovery for history includes samples detached from current accounts.
+export function recordedQuotaPools(db: DatabaseSync, now: number): Array<{ providerId: string; pool: string; latestAt: number }> {
+	return db.prepare(`
+		SELECT provider_id AS providerId, pool, MAX(at) AS latestAt FROM quota_samples
+		WHERE at BETWEEN ? AND ? AND (used_fraction IS NOT NULL OR remaining IS NOT NULL)
+		GROUP BY provider_id, pool
+	`).all(now - QUOTA_RETENTION_MS, now) as Array<{ providerId: string; pool: string; latestAt: number }>;
 }
 
 // All samples for one pool of one provider since `fromAt`, oldest first.

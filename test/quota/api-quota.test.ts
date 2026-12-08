@@ -115,6 +115,38 @@ test("current quota ignores disabled, deleted, mismatched and stale windows but 
 	assert.ok(series.points.some((p: { accountCount: number; share: number }) => p.accountCount === 5 && p.share === 0));
 });
 
+test("pools stay visible as history after their last live contributors are removed", async (t) => {
+	const { app, db } = buildApp();
+	t.after(async () => { await app.close(); db.close(); });
+	const pool = "recorded";
+	const samples = (usedFraction: number) => [{ pool, model: null, usedFraction, remaining: null, limit: null, resetAt: NOW + 3_600_000 }];
+	const sampleAt = NOW - 10 * 60_000;
+	insertQuotaSamples(db, "claude-code", "claude-code--main--oauth", sampleAt, samples(0.75));
+	insertQuotaSamples(db, "claude-code", "deleted", sampleAt, samples(0.25));
+	insertQuotaSamples(db, "claude-code", "out-of-range", NOW - 31 * 24 * 3_600_000, [{ ...samples(0.5)[0]!, pool: "expired-history" }]);
+	insertQuotaSamples(db, "claude-code", "future", NOW + 1, [{ ...samples(0.5)[0]!, pool: "future-history" }]);
+	const before = (await app.inject("/api/quota")).json();
+	assert.equal(before.pools.find((p: { pool: string }) => p.pool === pool).accountCount, 1);
+	db.exec("UPDATE accounts SET enabled = 0");
+	const after = (await app.inject("/api/quota")).json();
+	assert.deepEqual(after.accounts, []);
+	assert.deepEqual(after.pools.map((p: { pool: string }) => p.pool), ["claude-code:5-hour", "claude-code:7-day", "recorded"]);
+	const history = after.pools.find((p: { pool: string }) => p.pool === pool);
+	assert.ok(history, "a pool with retained samples must still be discoverable");
+	assert.equal(history.accountCount, 0);
+	assert.equal(history.latestAt, sampleAt);
+	assert.ok(history.staleAt <= NOW);
+	assert.equal(history.burnPerHour, null);
+	assert.equal(history.emptyAt, null);
+	assert.equal(history.nextResetAt, null);
+	assert.deepEqual(history.accounts, []);
+	const { points } = (await app.inject(`/api/quota/series?providerId=claude-code&pool=${pool}&hours=1`)).json();
+	assert.deepEqual(points.at(-1), { at: NOW, share: 0.5, accountCount: 2 });
+	db.exec("DELETE FROM providers WHERE id = 'claude-code'");
+	const removed = (await app.inject("/api/quota")).json();
+	assert.deepEqual(removed.pools, after.pools);
+});
+
 test("POST /api/quota/refresh runs the sampler and returns fresh data", async () => {
 	let ticks = 0;
 	const sampler = {

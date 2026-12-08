@@ -3,7 +3,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Account } from "../domain/account.ts";
 import type { Call } from "../domain/call.ts";
-import { modelId, providerId, qualifiedModelName, type AccountId, type ModelId, type ProviderId } from "../domain/ids.ts";
+import { LIVE_CALL_ID_PREFIX, modelId, providerId, qualifiedModelName, type AccountId, type ModelId, type ProviderId } from "../domain/ids.ts";
 import type { ClientProtocol, Protocol, Translator } from "../protocols/types.ts";
 import { translatorFor } from "../protocols/registry.ts";
 import type { CodexSocketSession, Executor } from "../providers/types.ts";
@@ -93,7 +93,7 @@ let callCounter = 0;
 
 export function newCallId(): string {
 	callCounter = (callCounter + 1) % Number.MAX_SAFE_INTEGER;
-	return `call_${Date.now().toString(36)}_${callCounter.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+	return `${LIVE_CALL_ID_PREFIX}${Date.now().toString(36)}_${callCounter.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function makeCall(input: {

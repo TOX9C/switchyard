@@ -2,7 +2,7 @@
 // Manual overrides are never overwritten; refresh rows are replaced wholesale
 // so dropped upstream prices disappear on the next refresh.
 import type { DatabaseSync } from "node:sqlite";
-import { qualifiedModelName, upstreamModelFromCall } from "../domain/ids.ts";
+import { LIVE_CALL_ID_PREFIX, qualifiedModelName, upstreamModelFromCall } from "../domain/ids.ts";
 import { withTransaction } from "../storage/db.ts";
 import { priceKeys, type ModelPrice } from "./pricing.ts";
 
@@ -88,14 +88,19 @@ function feedDocument(raw: unknown): ModelsDevDoc {
 
 function docIndex(doc: ModelsDevDoc): Map<string, Array<{ provider: string; model: string }>> {
 	const index = new Map<string, Array<{ provider: string; model: string }>>();
+	let hasPrice = false;
 	for (const [provider, entry] of Object.entries(doc)) {
-		for (const model of Object.keys(entry.models ?? {})) {
+		if (provider.trim() === "") continue;
+		for (const [model, info] of Object.entries(entry.models ?? {})) {
+			if (model.trim() === "") continue;
+			hasPrice ||= costToPrice(info.cost) !== null;
 			const key = model.toLowerCase();
 			const list = index.get(key) ?? [];
 			list.push({ provider, model });
 			index.set(key, list);
 		}
 	}
+	if (!hasPrice) throw new Error("Invalid models.dev price feed: no usable rates");
 	return index;
 }
 
@@ -139,12 +144,12 @@ function modelsInUse(db: DatabaseSync): Map<string, { provider: string; model: s
 	const rows = db.prepare(`
 		SELECT DISTINCT provider_id AS provider, model, 0 AS qualified FROM daily_usage WHERE model <> ''
 		UNION ALL
-		SELECT DISTINCT provider, model, 1 AS qualified FROM calls WHERE model <> ''
-	`).iterate();
+		SELECT DISTINCT provider, model, instr(id, ?) = 1 AS qualified FROM calls WHERE model <> ''
+	`).iterate(LIVE_CALL_ID_PREFIX);
 	const models = new Map<string, { provider: string; model: string }>();
 	for (const row of rows) {
 		const provider = String(row.provider);
-		const model = row.qualified === 1 ? upstreamModelFromCall(provider, String(row.model)) : String(row.model);
+		const model = upstreamModelFromCall(provider, String(row.model), row.qualified === 1);
 		if (model !== "") models.set(qualifiedModelName(provider, model), { provider, model });
 	}
 	return models;

@@ -23,6 +23,9 @@ import {
 	stubExecutor,
 	jsonUpstream,
 	chatCompletion,
+	openAIChunk,
+	sseUpstream,
+	SSE_DONE,
 } from "../pipeline/helpers.ts";
 import type { Executor } from "../../src/providers/types.ts";
 import { modelId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
@@ -188,6 +191,34 @@ test("api usage route is mounted", async (t) => {
 	});
 	const res = await app.inject({ method: "GET", url: "/api/usage?range=today" });
 	assert.equal(res.statusCode, 200);
+});
+
+test("real HTTP SSE reaches EOF without replay or durable success when metering rolls back", async (t) => {
+	const executor = stubExecutor("nvidia", () => sseUpstream(`${openAIChunk("delivered once")}data: ${JSON.stringify({
+		usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 },
+	})}\n\n${SSE_DONE}`));
+	const { app, db, secrets } = await makeApp(t, [executor]);
+	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(db, secrets, { id: "acct-b", provider: "nvidia" });
+	db.exec(`CREATE TRIGGER reject_hourly BEFORE INSERT ON hourly_usage
+		BEGIN SELECT RAISE(ABORT, 'synthetic rollup failure'); END`);
+	const address = await app.listen({ host: "127.0.0.1", port: 0 });
+	const res = await fetch(`${address}/v1/chat/completions`, {
+		method: "POST", headers: { "content-type": "application/json" },
+		body: JSON.stringify({ model: "nvidia/test-model", stream: true, messages: [{ role: "user", content: "hi" }] }),
+		signal: AbortSignal.timeout(2_000),
+	});
+	assert.equal(res.status, 200);
+	assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/);
+	const text = await res.text();
+	assert.equal(text.match(/delivered once/g)?.length, 1);
+	assert.ok(text.endsWith(SSE_DONE), "already-forwarded protocol frames are left intact, with no extra terminal frame");
+	assert.doesNotMatch(text, /synthetic rollup failure/);
+	assert.equal(executor.calls.length, 1);
+	const row = db.prepare("SELECT ended_at, tokens_total, artifact_path FROM calls").get();
+	assert.deepEqual({ ...row }, { ended_at: null, tokens_total: null, artifact_path: null });
+	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM daily_usage").get()?.n, 0);
+	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM hourly_usage").get()?.n, 0);
 });
 
 // End-to-end: real HTTP server as the upstream, real compatible executor,

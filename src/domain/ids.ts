@@ -27,8 +27,12 @@ export function qualifiedModelName(provider: string, model: string): string {
 	return `${provider}/${model}`;
 }
 
-// Calls store the client-facing router name; daily usage stores the upstream ID.
-export function upstreamModelFromCall(provider: string, model: string): string {
+export const LIVE_CALL_ID_PREFIX = "call_";
+
+// Live calls store qualified names; the legacy importer copies UUIDs and
+// upstream model IDs verbatim. A matching provider prefix alone proves nothing.
+export function upstreamModelFromCall(provider: string, model: string, qualified: boolean): string {
+	if (!qualified) return model;
 	const prefix = `${provider}/`;
 	return model.startsWith(prefix) ? model.slice(prefix.length) : model;
 }

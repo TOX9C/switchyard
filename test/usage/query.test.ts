@@ -205,7 +205,7 @@ test("24h totals, groups and series use exactly the same calls and separate rout
 test("rolling and historical grains use the same scoped price and preserve the upstream model namespace", () => {
 	const db = setup();
 	insertCallRow(db, NOW - 1);
-	db.exec(`UPDATE calls SET model = 'nvidia/vendor/llama';
+	db.exec(`UPDATE calls SET id = 'call_m0_1_m70d3lxx', model = 'nvidia/vendor/llama';
 		INSERT INTO daily_usage(day, provider_id, account_id, model, client_protocol, requests,
 			input_uncached, cache_read, output_non_reasoning, reasoning)
 		VALUES('2026-01-15','nvidia','nvidia--main--key-a','vendor/llama','openai-chat',1,6,4,1,5);
@@ -221,6 +221,28 @@ test("rolling and historical grains use the same scoped price and preserve the u
 	}
 	assert.equal(db.prepare("SELECT model FROM daily_usage").get()?.model, "vendor/llama");
 	db.close();
+});
+
+test("an imported upstream ID and a live qualified name with the same spelling remain distinct", () => {
+	using db = setup();
+	insertCallRow(db, NOW - 2);
+	insertCallRow(db, NOW - 1);
+	db.prepare("UPDATE calls SET id = ?, model = 'nvidia/llama' WHERE started_at = ?")
+		.run("92e40ad2-625a-4fd3-b0b2-a17c59cb970f", NOW - 2);
+	db.prepare("UPDATE calls SET id = ?, model = 'nvidia/llama' WHERE started_at = ?")
+		.run("call_m0_1_m70d3lxx", NOW - 1);
+	for (const model of ["nvidia/llama", "llama"]) {
+		recordCall(db, call({ model }), { timeZone: "UTC" });
+	}
+	db.exec(`INSERT INTO pricing_overrides(model, input, output, source, updated_at)
+		VALUES ('nvidia/nvidia/llama', 5, 7, 'manual', 1), ('nvidia/llama', 2, 3, 'manual', 1)`);
+	for (const range of ["24h", "today"] as const) {
+		const report = queryUsage(db, range, { now: NOW, timeZone: "UTC", priceBook: BOOK, sort: "name", dir: "asc" });
+		assert.deepEqual(report.groups[0]?.children.map(({ key, requests, cost }) => [key, requests, cost.usd]), [
+			["nvidia/llama", 1, 38 / 1_000_000], ["nvidia/nvidia/llama", 1, 92 / 1_000_000],
+		], range);
+		assert.equal(report.totals.input.total, 20);
+	}
 });
 
 test("cost math prices cache buckets and flags unpriced models", () => {

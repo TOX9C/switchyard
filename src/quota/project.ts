@@ -3,7 +3,7 @@
 // the previous pools.ts (linear burn at the recent rate, quota restored at
 // each reset, repeating each period) re-implemented for the sample schema.
 import type { DatabaseSync } from "node:sqlite";
-import { latestQuotaSamples, quotaSamplesForPool, QUOTA_RETENTION_MS, type QuotaSample } from "./store.ts";
+import { latestQuotaSamples, quotaSamplesForPool, QUOTA_RETENTION_MS, recordedQuotaPools, type QuotaSample } from "./store.ts";
 import { isFreshQuotaWindow, quotaStaleAt } from "./types.ts";
 
 const MIN = 60_000;
@@ -36,7 +36,7 @@ export type PoolProjection = {
 	periodMs: number | null;
 	// Newest contributing observation, or the last observation for history-only cards.
 	latestAt: number;
-	// Earliest expiry among current contributors, or the last expiry if all are stale.
+	// Earliest expiry among current contributors; at or before now for history-only cards.
 	staleAt: number;
 	accounts: PoolAccountProjection[];
 };
@@ -152,17 +152,15 @@ export function projectPools(
 	burnMs: number = BURN_WINDOW_MS,
 	latest: readonly QuotaSample[] = latestQuotaSamples(db, now),
 ): PoolProjection[] {
-	const pools = new Map<string, QuotaSample[]>();
+	const pools = new Map<string, { providerId: string; pool: string; latestAt: number; windows: QuotaSample[] }>();
+	for (const history of recordedQuotaPools(db, now)) {
+		pools.set(JSON.stringify([history.providerId, history.pool]), { ...history, windows: [] });
+	}
 	for (const s of latest) {
-		if (s.at < now - QUOTA_RETENTION_MS) continue;
-		const key = JSON.stringify([s.providerId, s.pool]);
-		let group = pools.get(key);
-		if (group === undefined) pools.set(key, group = []);
-		group.push(s);
+		pools.get(JSON.stringify([s.providerId, s.pool]))?.windows.push(s);
 	}
 	const projections: PoolProjection[] = [];
-	for (const windows of pools.values()) {
-		const { providerId, pool } = windows[0]!;
+	for (const { providerId, pool, latestAt: lastRecordedAt, windows } of pools.values()) {
 		const current = new Map<string, Map<string, QuotaSample>>();
 		for (const window of windows) {
 			if (!isFreshQuotaWindow(window, now) || (window.usedFraction === null && window.remaining === null)) continue;
@@ -218,6 +216,11 @@ export function projectPools(
 			});
 		}
 		const stale = sim.length === 0;
+		if (stale) {
+			latestAt = lastRecordedAt;
+			staleAt = windows.length === 0 ? now : Math.min(now,
+				windows.reduce((m, s) => Math.max(m, quotaStaleAt(s.at, s.resetAt)), -Infinity));
+		}
 		projections.push({
 			providerId,
 			pool,
@@ -228,8 +231,8 @@ export function projectPools(
 			emptyAt: stale ? null : simulateEmptyAt(sim, now),
 			nextResetAt,
 			periodMs,
-			latestAt: stale ? windows.reduce((m, s) => Math.max(m, s.at), 0) : latestAt,
-			staleAt: stale ? Math.min(now, windows.reduce((m, s) => Math.max(m, quotaStaleAt(s.at, s.resetAt)), -Infinity)) : staleAt,
+			latestAt,
+			staleAt,
 			accounts: accountProjections.sort((a, b) => a.accountId.localeCompare(b.accountId)),
 		});
 	}

@@ -2,7 +2,7 @@
 // token/request/timing counters; the report tree merges grains per
 // provider → model → account node.
 import type { DatabaseSync } from "node:sqlite";
-import { qualifiedModelName, upstreamModelFromCall } from "../domain/ids.ts";
+import { LIVE_CALL_ID_PREFIX, qualifiedModelName, upstreamModelFromCall } from "../domain/ids.ts";
 import {
 	estimateCost,
 	resolvePrice,
@@ -103,7 +103,7 @@ function grainFromDaily(row: Row): Grain {
 	return g;
 }
 
-const CALL_COLUMNS = `provider, account_id, model, client_protocol, started_at, state,
+const CALL_COLUMNS = `id, provider, account_id, model, client_protocol, started_at, state,
 	tokens_input_uncached, tokens_input_cache_read, tokens_input_cache_write,
 	tokens_output_non_reasoning, tokens_output_reasoning, tokens_unclassified,
 	tokens_quality`;
@@ -177,11 +177,12 @@ export function callRows(db: DatabaseSync, fromMs: number, toMs: number, timeZon
 			routingRejections += 1;
 			continue;
 		}
-		const key = JSON.stringify([row.provider, row.account_id, row.model, row.client_protocol]);
+		const provider = String(row.provider);
+		const model = upstreamModelFromCall(provider, String(row.model), String(row.id).startsWith(LIVE_CALL_ID_PREFIX));
+		const key = JSON.stringify([provider, row.account_id, model, row.client_protocol]);
 		let g = grains.get(key);
 		if (g === undefined) {
-			const provider = String(row.provider);
-			g = grain(provider, String(row.account_id), upstreamModelFromCall(provider, String(row.model)), null);
+			g = grain(provider, String(row.account_id), model, null);
 			g.clientProtocol = String(row.client_protocol);
 			grains.set(key, g);
 		}
