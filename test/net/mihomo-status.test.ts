@@ -29,7 +29,7 @@ const provider = {
 test("reads the group's current node and each node's last probe delay", async () => {
 	const { get } = controller({
 		"/proxies/switchyard": { now: "🇺🇸 a", all: ["🇺🇸 a", "🇺🇸 b"] },
-		"/providers/proxies/subscription": provider,
+		"/providers/proxies": { providers: { subscription: provider } },
 	});
 	assert.deepEqual(await readNodes(get), {
 		current: "🇺🇸 a",
@@ -44,7 +44,7 @@ test("reads the group's current node and each node's last probe delay", async ()
 test("a placeholder pick with every node down reads as no current node", async () => {
 	const { get } = controller({
 		"/proxies/switchyard": { now: "COMPATIBLE", all: ["🇺🇸 a"] },
-		"/providers/proxies/subscription": provider,
+		"/providers/proxies": { providers: { subscription: provider } },
 	});
 	assert.equal((await readNodes(get)).current, null);
 });
@@ -52,7 +52,7 @@ test("a placeholder pick with every node down reads as no current node", async (
 test("aggregate health does not admit a node without an NVIDIA probe", async () => {
 	const { get } = controller({
 		"/proxies/switchyard": { now: "node", all: ["node"] },
-		"/providers/proxies/subscription": { proxies: [{ name: "node", alive: true, history: [{ delay: 2 }] }] },
+		"/providers/proxies": { providers: { subscription: { proxies: [{ name: "node", alive: true, history: [{ delay: 2 }] }] } } },
 	});
 	assert.equal((await readNodes(get)).current, null);
 });
@@ -61,7 +61,7 @@ test("testing nodes probes the group and survives an all-timeout answer", async 
 	const { get, paths } = controller({
 		"/group/switchyard/delay": new MihomoControllerError(504),
 		"/proxies/switchyard": { now: "🇺🇸 a", all: ["🇺🇸 a"] },
-		"/providers/proxies/subscription": provider,
+		"/providers/proxies": { providers: { subscription: provider } },
 	});
 	const view = await testNodes(get);
 	assert.equal(view.current, "🇺🇸 a");

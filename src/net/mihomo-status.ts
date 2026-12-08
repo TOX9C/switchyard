@@ -1,7 +1,7 @@
 // Reads the nodes view from mihomo's controller: the url-test group's pick
 // and each subscription node's last probe delay. Controller JSON is external
 // data, so every field is checked before use.
-import { NODES_GROUP, PROBE_STATUS, PROBE_URL, SUBSCRIPTION_PROVIDER } from "./mihomo-config.ts";
+import { NODES_GROUP, PROBE_STATUS, PROBE_URL, SECONDARY_SUBSCRIPTION_PROVIDER, SUBSCRIPTION_PROVIDER } from "./mihomo-config.ts";
 
 export type ControllerGet = (path: string, timeoutMs?: number) => Promise<unknown>;
 
@@ -50,18 +50,29 @@ function nodeView(raw: unknown): NodeView | null {
 }
 
 export async function readNodes(get: ControllerGet): Promise<NodesView> {
-	const [group, provider] = await Promise.all([
+	const [group, response] = await Promise.all([
 		get(`/proxies/${encodeURIComponent(NODES_GROUP)}`),
-		get(`/providers/proxies/${encodeURIComponent(SUBSCRIPTION_PROVIDER)}`),
+		get("/providers/proxies"),
 	]);
 	const members = isObject(group) && Array.isArray(group.all) ? group.all : [];
 	const now = isObject(group) && typeof group.now === "string" ? group.now : null;
-	const proxies = isObject(provider) && Array.isArray(provider.proxies) ? provider.proxies : [];
-	const nodes = proxies.map(nodeView).filter((n): n is NodeView => n !== null);
+	const providers = isObject(response) && isObject(response.providers) ? response.providers : {};
+	const nodes: NodeView[] = [];
+	let updatedAt: string | null = null;
+	for (const id of [SUBSCRIPTION_PROVIDER, SECONDARY_SUBSCRIPTION_PROVIDER]) {
+		const provider = providers[id];
+		if (!isObject(provider)) continue;
+		if (typeof provider.updatedAt === "string" && (updatedAt === null || Date.parse(provider.updatedAt) > Date.parse(updatedAt))) updatedAt = provider.updatedAt;
+		if (!Array.isArray(provider.proxies)) continue;
+		for (const proxy of provider.proxies) {
+			const node = nodeView(proxy);
+			if (node !== null) nodes.push(node);
+		}
+	}
 	return {
 		current: now !== null && members.includes(now) && nodes.some((node) => node.name === now && node.alive && node.delayMs !== null) ? now : null,
 		nodes,
-		updatedAt: isObject(provider) && typeof provider.updatedAt === "string" ? provider.updatedAt : null,
+		updatedAt,
 	};
 }
 

@@ -61,16 +61,17 @@ Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 
 ### Settings → Network
 
-Network can route NVIDIA upstream traffic through nodes from one trusted Clash
-subscription. Docker includes the official mihomo v1.19.32 binary. For native
-runs, use mihomo v1.19.32 or newer via `PATH` or `SWITCHYARD_MIHOMO_BIN`.
+Network can route NVIDIA upstream traffic through a shared pool from up to
+two trusted Clash subscriptions. Docker includes the official mihomo v1.19.32
+binary. For native runs, use v1.19.32 or newer via `PATH` or `SWITCHYARD_MIHOMO_BIN`.
 
-- The HTTPS subscription URL is sealed in SQLite. Settings shows only its
-  hostname. The engine needs the URL at runtime in a private config file.
+- Each HTTPS URL is sealed in SQLite and independently replaceable or clearable.
+  Settings shows only their hostnames. Mihomo uses a private runtime config.
   Use only subscriptions and nodes you trust with NVIDIA request traffic.
 - Include and exclude filters are regular expressions matched against node
   names. The include filter defaults to `🇺🇸` for US nodes; an empty include
   filter admits all names. Plain-HTTP and direct entries are always excluded.
+  When both feeds are set, `[1]` and `[2]` identify their nodes in the shared pool.
 - Only NVIDIA has a node-egress toggle; every other provider stays direct.
   Changes are saved and applied immediately, without restarting Switchyard.
 - NVIDIA node routing fails closed: if mihomo, the subscription, or all

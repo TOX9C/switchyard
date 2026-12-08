@@ -40,7 +40,7 @@ async function freePort(): Promise<number> {
 	return port;
 }
 
-test("real mihomo loads the subscription through the filters and its controller answers", { skip: BIN === undefined ? "no mihomo binary" : false }, async (t) => {
+test("real mihomo combines both subscriptions without dropping duplicate names", { skip: BIN === undefined ? "no mihomo binary" : false }, async (t) => {
 	const dataDir = mkdtempSync(join(tmpdir(), "switchyard-mihomo-real-"));
 	t.after(() => rmSync(dataDir, { recursive: true, force: true }));
 	const sub = createHttpServer((_req, res) => res.end(SUBSCRIPTION));
@@ -57,6 +57,7 @@ test("real mihomo loads the subscription through the filters and its controller 
 
 	await sup.apply({
 		subscriptionUrl: `http://127.0.0.1:${(sub.address() as AddressInfo).port}/sub`,
+		secondarySubscriptionUrl: `http://127.0.0.1:${(sub.address() as AddressInfo).port}/second`,
 		filter: "🇺🇸",
 		excludeFilter: "48e0fb8c",
 	});
@@ -64,11 +65,13 @@ test("real mihomo loads the subscription through the filters and its controller 
 
 	let view = await readNodes(sup.controller);
 	const deadline = Date.now() + READY_LIMIT_MS;
-	while (view.nodes.length === 0 && Date.now() < deadline) {
+	while (view.nodes.length < 2 && Date.now() < deadline) {
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		view = await readNodes(sup.controller);
 	}
-	assert.deepEqual(view.nodes.map((n) => n.name), ["🇺🇸 dead-a"]);
+	assert.deepEqual(view.nodes.map((n) => n.name).sort(), ["[1] 🇺🇸 dead-a", "[2] 🇺🇸 dead-a"]);
+	const group = await sup.controller("/proxies/switchyard") as { all: string[] };
+	assert.deepEqual(group.all.sort(), ["[1] 🇺🇸 dead-a", "[2] 🇺🇸 dead-a"]);
 	assert.equal(view.current, null);
 });
 

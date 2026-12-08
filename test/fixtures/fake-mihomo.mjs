@@ -21,9 +21,9 @@ const server = createServer((req, res) => {
 	res.setHeader("content-type", "application/json");
 	if (req.url === "/configs") return res.end(JSON.stringify({ port: mixedPort }));
 	if (req.url === "/proxies/switchyard") return res.end(JSON.stringify({ all: ["test-node"], now: "test-node", emptyFallback: "REJECT" }));
-	if (req.url === "/providers/proxies/subscription") return res.end(JSON.stringify({ proxies: [
+	if (req.url === "/providers/proxies") return res.end(JSON.stringify({ providers: { subscription: { proxies: [
 		{ name: "test-node", alive: true, extra: { [probe]: { alive: true, history: [{ delay: 25 }] } } },
-	] }));
+	] } } }));
 	res.end(JSON.stringify({ version: "fake", path: req.url }));
 });
 server.listen(port, "127.0.0.1");

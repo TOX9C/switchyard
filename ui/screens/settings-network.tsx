@@ -8,6 +8,7 @@ const ENDPOINT = "/api/egress";
 
 type NetworkView = {
 	subscriptionHost: string | null;
+	secondarySubscriptionHost: string | null;
 	filter: string;
 	excludeFilter: string;
 	nvidia: boolean;
@@ -17,7 +18,7 @@ type NetworkView = {
 	updatedAt: string | null;
 	statusError: string | null;
 };
-type NetworkDraft = Partial<Pick<NetworkView, "filter" | "excludeFilter" | "nvidia"> & { subscriptionUrl: string | null }>;
+type NetworkDraft = Partial<Pick<NetworkView, "filter" | "excludeFilter" | "nvidia"> & { subscriptionUrl: string | null; secondarySubscriptionUrl: string | null }>;
 
 export function NetworkGroup(): JSX.Element {
 	const [view, setView] = useState<NetworkView | null>(null);
@@ -76,7 +77,9 @@ export function NetworkGroup(): JSX.Element {
 		: state.status === "starting" ? "Starting mihomo…" : selected === undefined ? "Running, no healthy NVIDIA node" : `Running · ${selected.name} · ${selected.delayMs} ms`;
 	const pending = Object.keys(draft).length !== 0;
 	const clearing = draft.subscriptionUrl === null;
+	const secondaryClearing = draft.secondarySubscriptionUrl === null;
 	const retryCleanup = view.subscriptionHost === null && state.status === "failed";
+	const retrySecondaryCleanup = view.secondarySubscriptionHost === null && state.status === "failed";
 	return (
 		<Group title="Network" foot="Only NVIDIA can use subscription nodes. All other providers connect directly.">
 			{loadError && <Banner message="Couldn't refresh node status. Retrying…" />}
@@ -90,6 +93,15 @@ export function NetworkGroup(): JSX.Element {
 							setDraft(({ subscriptionUrl: _, ...rest }) => value === "" ? rest : { ...rest, subscriptionUrl: value });
 						}} />
 					{(view.subscriptionHost !== null || retryCleanup) && <Button size="sm" disabled={clearing || busy !== null} onClick={() => setDraft((previous) => ({ ...previous, subscriptionUrl: null }))}>{retryCleanup ? "Retry cleanup" : "Clear"}</Button>}
+				</Row>
+				<Row label="Second Clash subscription" htmlFor="network-secondary-subscription" help={secondaryClearing ? "This subscription will be removed on save." : view.secondarySubscriptionHost ?? "Use a trusted HTTPS subscription. Its URL is never shown after saving."}>
+					<input class="input network-input" id="network-secondary-subscription" type="password" inputMode="url" autoComplete="new-password" spellcheck={false}
+						aria-describedby="network-secondary-subscription-help" placeholder={view.secondarySubscriptionHost === null ? "https://…" : "Paste a new URL to replace"}
+						value={draft.secondarySubscriptionUrl ?? ""} disabled={busy !== null} onInput={(event) => {
+							const value = event.currentTarget.value.trim();
+							setDraft(({ secondarySubscriptionUrl: _, ...rest }) => value === "" ? rest : { ...rest, secondarySubscriptionUrl: value });
+						}} />
+					{(view.secondarySubscriptionHost !== null || retrySecondaryCleanup) && <Button size="sm" disabled={secondaryClearing || busy !== null} onClick={() => setDraft((previous) => ({ ...previous, secondarySubscriptionUrl: null }))}>{retrySecondaryCleanup ? "Retry cleanup" : "Clear"}</Button>}
 				</Row>
 				<Row label="Include filter" htmlFor="network-include" help="Match node names with a regular expression. Leave blank to include all names.">
 					<input class="input network-input" id="network-include" aria-describedby="network-include-help" spellcheck={false} maxLength={512} value={draft.filter ?? view.filter} disabled={busy !== null} onInput={(event) => {

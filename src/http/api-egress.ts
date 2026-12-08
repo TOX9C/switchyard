@@ -13,13 +13,16 @@ const DIRECT_ROUTES: EgressRoutes = new Map();
 const NVIDIA_NODES: EgressRoutes = new Map([[NVIDIA_PROVIDER_ID, { kind: "nodes" }]]);
 const EMPTY_VIEW: NodesView = { current: null, nodes: [], updatedAt: null };
 
-type StoredSettings = { subscription: string | null; filter: string; excludeFilter: string; nvidia: boolean };
-type NetworkPatch = Partial<Omit<StoredSettings, "subscription"> & { subscriptionUrl: string | null }>;
+type StoredSettings = { subscription: string | null; secondarySubscription?: string | null; filter: string; excludeFilter: string; nvidia: boolean };
+type NetworkPatch = Partial<Pick<StoredSettings, "filter" | "excludeFilter" | "nvidia"> & {
+	subscriptionUrl: string | null;
+	secondarySubscriptionUrl: string | null;
+}>;
 export type EgressSettings = {
 	routes(): EgressRoutes;
-	apply(): Promise<void>;
-	view(): Omit<StoredSettings, "subscription"> & { subscriptionHost: string | null };
-	update(patch: NetworkPatch): Promise<void>;
+	apply(): Promise<boolean>;
+	view(): Pick<StoredSettings, "filter" | "excludeFilter" | "nvidia"> & { subscriptionHost: string | null; secondarySubscriptionHost: string | null };
+	update(patch: NetworkPatch): Promise<boolean>;
 };
 const DEFAULTS: StoredSettings = { subscription: null, filter: "🇺🇸", excludeFilter: "", nvidia: false };
 
@@ -28,13 +31,14 @@ function parsePatch(body: unknown): NetworkPatch | string {
 	const patch: NetworkPatch = {};
 	for (const [key, value] of Object.entries(body)) {
 		switch (key) {
-			case "subscriptionUrl": {
-				if (value === null) { patch.subscriptionUrl = null; break; }
+			case "subscriptionUrl":
+			case "secondarySubscriptionUrl": {
+				if (value === null) { patch[key] = null; break; }
 				const url = typeof value === "string" && value.length <= 8_192 ? URL.parse(value.trim()) : null;
 				if (url === null || url.protocol !== "https:" || url.username || url.password || url.hash) {
 					return "Subscription must be an HTTPS URL with no user info or fragment.";
 				}
-				patch.subscriptionUrl = url.href;
+				patch[key] = url.href;
 				break;
 			}
 			case "filter":
@@ -59,8 +63,10 @@ export function createEgressSettings(deps: { db: DatabaseSync; secrets: SecretBo
 	const { db, secrets, supervisor } = deps;
 	let settings = getSetting<StoredSettings>(db, KEY) ?? DEFAULTS;
 	let subscriptionUrl = settings.subscription === null ? null : secrets.open(settings.subscription);
-	const apply = () => supervisor.apply(subscriptionUrl === null ? null : {
+	let secondaryUrl = settings.secondarySubscription == null ? null : secrets.open(settings.secondarySubscription);
+	const apply = () => supervisor.apply(subscriptionUrl === null && secondaryUrl === null ? null : {
 		subscriptionUrl,
+		secondarySubscriptionUrl: secondaryUrl,
 		filter: settings.filter,
 		excludeFilter: settings.excludeFilter,
 	});
@@ -69,24 +75,33 @@ export function createEgressSettings(deps: { db: DatabaseSync; secrets: SecretBo
 		apply,
 		view: () => ({
 			subscriptionHost: subscriptionUrl === null ? null : new URL(subscriptionUrl).hostname,
+			secondarySubscriptionHost: secondaryUrl === null ? null : new URL(secondaryUrl).hostname,
 			filter: settings.filter,
 			excludeFilter: settings.excludeFilter,
 			nvidia: settings.nvidia,
 		}),
-		async update({ subscriptionUrl: supplied, ...fields }: NetworkPatch) {
+		async update({ subscriptionUrl: supplied, secondarySubscriptionUrl: suppliedSecondary, ...fields }: NetworkPatch) {
 			const nextUrl = supplied === undefined ? subscriptionUrl : supplied;
+			const nextSecondary = suppliedSecondary === undefined ? secondaryUrl : suppliedSecondary;
 			const next = { ...settings, ...fields };
 			const changedUrl = nextUrl !== subscriptionUrl;
-			if (!changedUrl && next.filter === settings.filter && next.excludeFilter === settings.excludeFilter && next.nvidia === settings.nvidia) {
-				if (supplied === null || (supplied !== undefined && supervisor.state().status === "failed")) await apply();
-				return;
+			const changedSecondary = nextSecondary !== secondaryUrl;
+			const changedFilters = next.filter !== settings.filter || next.excludeFilter !== settings.excludeFilter;
+			const suppliedUrl = supplied !== undefined || suppliedSecondary !== undefined;
+			const clear = supplied === null || suppliedSecondary === null;
+			const reload = clear || changedUrl || changedSecondary ||
+				(changedFilters && (nextUrl !== null || nextSecondary !== null)) ||
+				(suppliedUrl && supervisor.state().status === "failed");
+			if (!changedUrl && !changedSecondary && !changedFilters && next.nvidia === settings.nvidia) {
+				return reload ? apply() : true;
 			}
 			if (changedUrl) next.subscription = nextUrl === null ? null : secrets.seal(nextUrl);
-			const reload = supplied === null || changedUrl || (nextUrl !== null && (next.filter !== settings.filter || next.excludeFilter !== settings.excludeFilter));
+			if (changedSecondary) next.secondarySubscription = nextSecondary === null ? null : secrets.seal(nextSecondary);
 			putSetting(db, KEY, next);
 			settings = next;
 			subscriptionUrl = nextUrl;
-			if (reload) await apply();
+			secondaryUrl = nextSecondary;
+			return reload ? apply() : true;
 		},
 	};
 }
@@ -115,13 +130,12 @@ export function egressRoutes(settings: EgressSettings, supervisor: MihomoSupervi
 	let testing = false;
 	return async function routes(app: FastifyInstance): Promise<void> {
 		app.get("/api/egress", async () => view());
-		app.patch("/api/egress", { bodyLimit: 16_384 }, async (request, reply) => {
+		app.patch("/api/egress", { bodyLimit: 128 * 1024 }, async (request, reply) => {
 			const patch = parsePatch(request.body);
 			if (typeof patch === "string") return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: patch } });
-			await settings.update(patch);
-			const state = supervisor.state();
-			if (patch.subscriptionUrl === null && settings.view().subscriptionHost === null && state.status === "failed") {
-				return reply.code(500).send({ error: { code: "EGRESS_CLEANUP_FAILED", message: state.error } });
+			const applied = await settings.update(patch);
+			if (!applied && (patch.subscriptionUrl === null || patch.secondarySubscriptionUrl === null)) {
+				return reply.code(500).send({ error: { code: "EGRESS_CLEANUP_FAILED", message: "Cannot update the private mihomo config directory." } });
 			}
 			return view();
 		});

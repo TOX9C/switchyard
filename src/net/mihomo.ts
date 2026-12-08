@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Agent, fetch as localFetch } from "undici";
 import type { NodesEndpoint } from "./egress.ts";
-import { buildMihomoConfig, NODES_GROUP } from "./mihomo-config.ts";
+import { buildMihomoConfig, NODES_GROUP, SECONDARY_SUBSCRIPTION_PROVIDER, SUBSCRIPTION_PROVIDER } from "./mihomo-config.ts";
 import { MihomoControllerError, readNodes, testNodes, type NodesView } from "./mihomo-status.ts";
 
 export type MihomoState =
@@ -18,7 +18,7 @@ export type MihomoState =
 	| { status: "failed"; error: string; at: number };
 
 // What mihomo needs from Settings; null turns it off.
-export type MihomoSettings = { subscriptionUrl: string; filter: string; excludeFilter: string };
+export type MihomoSettings = { subscriptionUrl: string | null; secondarySubscriptionUrl?: string | null; filter: string; excludeFilter: string };
 
 export type MihomoSupervisorDeps = {
 	dataDir: string;
@@ -34,7 +34,7 @@ export type MihomoSupervisorDeps = {
 export type MihomoSupervisor = {
 	state(): MihomoState;
 	nodes(): NodesEndpoint;
-	apply(settings: MihomoSettings | null): Promise<void>;
+	apply(settings: MihomoSettings | null): Promise<boolean>;
 	stop(): Promise<void>;
 	readNodes(probe?: boolean): Promise<NodesView>;
 	// GET on mihomo's loopback controller; throws unless running.
@@ -213,41 +213,48 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 	};
 
 	// The cached subscription belongs to one URL; drop it when the URL changes.
-	const resetCacheOnNewUrl = (url: string): void => {
-		const marker = join(dir, "subscription.url-sha256");
+	const resetCacheOnNewUrl = (id: string, url: string | null): void => {
+		const marker = join(dir, `${id}.url-sha256`);
+		if (url === null) {
+			rmSync(join(dir, `${id}.yaml`), { force: true });
+			rmSync(marker, { force: true });
+			return;
+		}
 		const digest = createHash("sha256").update(url).digest("hex");
 		const previous = existsSync(marker) ? readFileSync(marker, "utf8") : null;
 		if (previous === digest) return;
-		rmSync(join(dir, "subscription.yaml"), { force: true });
+		rmSync(join(dir, `${id}.yaml`), { force: true });
 		writePrivate(marker, digest);
 	};
 
-	const enqueue = (run: () => Promise<void>): Promise<void> => {
+	const enqueue = <T>(run: () => Promise<T>): Promise<T> => {
 		const result = pending.then(run);
-		pending = result.catch(() => {});
+		pending = result.then(() => {}, () => {});
 		return result;
 	};
-	const applyConfig = async (settings: MihomoSettings | null): Promise<void> => {
+	const applyConfig = async (settings: MihomoSettings | null): Promise<boolean> => {
 		state = { status: "starting" };
 		await halt();
 		failures = 0;
 		try {
-			if (settings === null) {
-				for (const path of [configPath, join(dir, "subscription.yaml"), join(dir, "subscription.url-sha256")]) {
-					rmSync(path, { force: true });
-				}
-				state = { status: "off", reason: NO_SUBSCRIPTION };
-				return;
+			rmSync(configPath, { force: true });
+			if (settings !== null) {
+				mkdirSync(dir, { recursive: true, mode: 0o700 });
+				chmodSync(dir, 0o700);
 			}
-			mkdirSync(dir, { recursive: true, mode: 0o700 });
-			chmodSync(dir, 0o700);
-			resetCacheOnNewUrl(settings.subscriptionUrl);
+			resetCacheOnNewUrl(SUBSCRIPTION_PROVIDER, settings?.subscriptionUrl ?? null);
+			resetCacheOnNewUrl(SECONDARY_SUBSCRIPTION_PROVIDER, settings?.secondarySubscriptionUrl ?? null);
+			if (settings === null) {
+				state = { status: "off", reason: NO_SUBSCRIPTION };
+				return true;
+			}
 			writePrivate(configPath, buildMihomoConfig({ mixedPort, controllerPort, secret, ...settings }));
 		} catch {
 			fail("Cannot update the private mihomo config directory.");
-			return;
+			return false;
 		}
 		start(generation);
+		return true;
 	};
 
 	return {
