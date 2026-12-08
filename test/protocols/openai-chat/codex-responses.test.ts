@@ -179,6 +179,14 @@ test("chat stream emits reasoning, text and a tool call, then [DONE] on response
 	assert.deepEqual(end.events, [{ event: null, data: "[DONE]" }]);
 });
 
+test("chat stream ends on response.failed with the upstream error only", () => {
+	const stream = translator.stream({ model: "gpt-5.5", stream: true, clientRequest: {} });
+	stream.push(sse({ type: "response.output_text.delta", delta: "partial" }));
+	const out = stream.push(sse({ type: "response.failed", response: { error: { message: "boom", code: "server_error" } } }));
+	assert.deepEqual(JSON.parse(String(out.at(-1)!.data)), { error: { message: "boom", type: "server_error", code: "server_error" } });
+	assert.equal(stream.finish().terminated, true);
+});
+
 test("chat stream without response.completed is not terminated", () => {
 	const stream = translator.stream({ model: "gpt-5.5", stream: true, clientRequest: {} });
 	stream.push(sse({ type: "response.output_text.delta", delta: "partial" }));

@@ -154,6 +154,9 @@ class CodexChatStream implements StreamTranslator {
 				return this.terminal(type, event);
 			case "response.failed":
 			case "error":
+				// Terminal, as in the Responses passthrough: the client already has
+				// the upstream error, so the pipeline must not add a truncation one.
+				this.s.terminated = true;
 				return failedError(event);
 			case "response.output_item.added":
 				return this.itemAdded(event);
