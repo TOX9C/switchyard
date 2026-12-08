@@ -2,6 +2,7 @@
 // fraction, health levels, reset countdowns, provider tabs and accents, the
 // chart's date window and the saved view settings.
 import type { PoolProjection, QuotaAccountView } from "../api/types.ts";
+import { UNKNOWN } from "../format.ts";
 import type { FutureUsage } from "./quotas-projection.ts";
 
 const MINUTE = 60_000;
@@ -135,6 +136,84 @@ export function providerTabs(
 	return [...ids]
 		.map((providerId) => ({ providerId, accounts: accounts.filter((a) => a.providerId === providerId).length }))
 		.sort((a, b) => label(a.providerId).localeCompare(label(b.providerId)));
+}
+
+// ---- per-account table ----
+
+export type AccountCell = { readonly used: number; readonly resetAt: number | null };
+export type AccountColumn = { readonly pool: string; readonly name: string };
+// `cells` lines up with the group's columns; null where the account has no
+// window in that pool. An unsampled account has every cell null.
+export type AccountRow = {
+	readonly accountId: string;
+	readonly label: string;
+	readonly sampled: boolean;
+	readonly cells: readonly (AccountCell | null)[];
+};
+export type AccountGroup = { readonly providerId: string; readonly columns: readonly AccountColumn[]; readonly rows: readonly AccountRow[] };
+
+const PERIOD_WORDS: Readonly<Record<string, number>> = { hourly: HOUR, daily: DAY, weekly: 7 * DAY, monthly: 30 * DAY };
+const PERIOD_UNITS: Readonly<Record<string, number>> = { m: MINUTE, h: HOUR, d: DAY, w: 7 * DAY };
+
+// Length of the pool's window from its last segment ("5h", "weekly"), or
+// Infinity when the pool name carries no period.
+function poolPeriod(pool: string): number {
+	const last = pool.split(":").at(-1) ?? "";
+	const m = /^(\d+)([mhdw])$/.exec(last);
+	if (m !== null) return Number(m[1]) * PERIOD_UNITS[m[2]!]!;
+	return PERIOD_WORDS[last] ?? Infinity;
+}
+
+// "Codex 5-hour" under Codex reads as just "5-hour".
+function columnName(pool: string, providerId: string, providerName: string): string {
+	const name = poolName(pool, providerId);
+	const prefix = `${providerName} `;
+	return name.toLowerCase().startsWith(prefix.toLowerCase()) ? name.slice(prefix.length) : name;
+}
+
+// The window that binds the account in a pool: highest used, ties to the
+// soonest reset. Same reduction the server's pool projection applies.
+function bindingCell(account: QuotaAccountView, pool: string): AccountCell | null {
+	let best: AccountCell | null = null;
+	for (const w of account.windows) {
+		if (w.pool !== pool) continue;
+		const used = w.usedFraction ?? (w.remaining === null ? null : 1 - w.remaining);
+		if (used === null) continue;
+		const soonest = (w.resetAt ?? Infinity) < (best?.resetAt ?? Infinity);
+		if (best === null || used > best.used || (used === best.used && soonest)) best = { used, resetAt: w.resetAt };
+	}
+	return best;
+}
+
+// One table per provider (only `tab`'s when set, "" for all), ordered by
+// display name; rows by account label.
+export function accountGroups(accounts: readonly QuotaAccountView[], tab: string, label: (providerId: string) => string): AccountGroup[] {
+	const shown = accounts.filter((a) => tab === "" || a.providerId === tab);
+	const providers = [...new Set(shown.map((a) => a.providerId))].sort((a, b) => label(a).localeCompare(label(b)));
+	return providers.map((providerId) => {
+		const members = shown.filter((a) => a.providerId === providerId);
+		const columns = [...new Set(members.flatMap((a) => a.windows.map((w) => w.pool)))]
+			.map((pool) => ({ pool, name: columnName(pool, providerId, label(providerId)) }))
+			.sort((a, b) => poolPeriod(a.pool) - poolPeriod(b.pool) || a.name.localeCompare(b.name));
+		const rows = members
+			.map((a) => ({
+				accountId: a.accountId,
+				label: a.label ?? a.accountId,
+				sampled: a.latestAt !== null,
+				cells: columns.map((c) => bindingCell(a, c.pool)),
+			}))
+			.sort((a, b) => a.label.localeCompare(b.label));
+		return { providerId, columns, rows };
+	});
+}
+
+const CLOCK = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
+
+// "resets in 2h 14m · 5:31 PM"; over a day away "resets Fri 12 · 9:00 AM".
+export function resetDetail(resetAt: number | null, now: number): string {
+	if (resetAt === null || resetAt <= now) return UNKNOWN;
+	const clock = CLOCK.format(resetAt);
+	return resetAt - now > DAY ? `resets ${dayLabel(resetAt)} · ${clock}` : `resets in ${formatCountdown(resetAt - now)} · ${clock}`;
 }
 
 // ---- chart date window ----
