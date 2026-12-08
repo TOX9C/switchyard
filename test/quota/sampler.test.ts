@@ -216,3 +216,52 @@ test("sampler reads accounts concurrently instead of one after another", async (
 	assert.deepEqual(result.errors, []);
 	db.close();
 });
+
+function claudeAndCodexDb() {
+	const db = claudeDb();
+	upsertProviderForTest(db, "codex");
+	upsertAccount(db, {
+		id: "codex--work--oauth",
+		provider: "codex",
+		label: "Work",
+		secret: JSON.stringify({ kind: "oauth", accessToken: "tok", refreshToken: null, expiresAt: null, meta: {} }),
+	});
+	return db;
+}
+
+test("a manual tick for one provider samples only that provider's accounts", async (t) => {
+	const db = claudeAndCodexDb();
+	t.after(() => db.close());
+	const { fetch, calls } = jsonFetch({});
+	const sampler = createQuotaSampler({ db, secrets, fetch });
+	const result = await sampler.tick(undefined, "codex");
+	assert.equal(result.accounts, 1);
+	assert.equal(calls.length, 1);
+	assert.match(calls[0]!, /wham\/usage/);
+});
+
+test("a provider tick waits out a sample of another provider instead of joining it", async (t) => {
+	const db = claudeAndCodexDb();
+	t.after(() => db.close());
+	const gate = Promise.withResolvers<void>();
+	const calls: string[] = [];
+	const fetch: UpstreamFetch = async (url) => {
+		calls.push(url);
+		await gate.promise;
+		return { status: 200, headers: new Headers(), body: null, text: async () => "{}" };
+	};
+	const sampler = createQuotaSampler({ db, secrets, fetch });
+	const claude = sampler.tick(undefined, "claude-code");
+	const codex = sampler.tick(undefined, "codex");
+	const claudeAgain = sampler.tick(undefined, "claude-code");
+	await setImmediate();
+	assert.equal(calls.length, 1);
+	gate.resolve();
+	const [first, second, joined] = await Promise.all([claude, codex, claudeAgain]);
+	assert.equal(first.accounts, 1);
+	assert.equal(second.accounts, 1);
+	assert.equal(second.joined, undefined);
+	assert.equal(joined.joined, true);
+	assert.equal(calls.length, 2);
+	assert.match(calls[1]!, /wham\/usage/);
+});

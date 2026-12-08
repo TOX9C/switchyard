@@ -16,7 +16,7 @@ const secrets: SecretBox = {
 
 const NOW = 1_800_000_000_000;
 
-function buildApp(sampler?: { tick(): Promise<QuotaTickResult> }) {
+function buildApp(sampler?: { tick(source?: "scheduled", providerId?: string): Promise<QuotaTickResult> }) {
 	const db = openDb(":memory:");
 	upsertProviderForTest(db, "claude-code");
 	upsertAccount(db, {
@@ -107,6 +107,21 @@ test("POST /api/quota/refresh runs the sampler and returns fresh data", async ()
 	assert.equal(body.windows, 5);
 	assert.deepEqual(body.errors, []);
 	assert.ok(Array.isArray(body.pools));
+	await app.close();
+});
+
+test("POST /api/quota/refresh passes the selected provider to the sampler", async () => {
+	const seen: Array<string | undefined> = [];
+	const { app } = buildApp({
+		tick: async (_source, providerId) => {
+			seen.push(providerId);
+			return { status: "completed", accounts: 1, windows: 2, errors: [] };
+		},
+	});
+	await app.inject({ method: "POST", url: "/api/quota/refresh?providerId=codex" });
+	await app.inject({ method: "POST", url: "/api/quota/refresh?providerId=" });
+	await app.inject({ method: "POST", url: "/api/quota/refresh" });
+	assert.deepEqual(seen, ["codex", undefined, undefined]);
 	await app.close();
 });
 

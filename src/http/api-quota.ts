@@ -72,6 +72,12 @@ function accountViews(samples: QuotaSample[], db: DatabaseSync): QuotaAccountVie
 const BURN_HOURS = [1, 3, 6] as const;
 const DEFAULT_BURN_HOURS = 3;
 
+// `?providerId=` limits a refresh to one provider; empty or absent means all.
+function providerFilter(query: unknown): string | undefined {
+	const raw = typeof query === "object" && query !== null ? (query as Record<string, unknown>).providerId : undefined;
+	return typeof raw === "string" && raw !== "" ? raw : undefined;
+}
+
 // The burn-rate window from `?burnHours=`; anything but 1, 3 or 6 reads as 3.
 function burnWindowMs(query: unknown): number {
 	const raw = typeof query === "object" && query !== null ? (query as Record<string, unknown>).burnHours : undefined;
@@ -122,7 +128,7 @@ export function quotaApi(deps: QuotaApiDeps): (app: FastifyInstance) => Promise<
 			return { points: poolShareSeries(deps.db, providerId, pool, fromAt, stepMs, now), stepMs };
 		});
 		app.post("/api/quota/refresh", async (request) => {
-			const result = await getSampler().tick();
+			const result = await getSampler().tick(undefined, providerFilter(request.query));
 			return {
 				...snapshot(deps, burnWindowMs(request.query)),
 				status: result.status,
