@@ -9,6 +9,7 @@ import type { AccountId } from "../domain/ids.ts";
 import { InvalidGrantError, credentialFor } from "../credentials/store.ts";
 import { EgressUnavailableError } from "../net/egress.ts";
 import { loadAccountState, saveAccountState } from "../storage/accounts.ts";
+import { providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
 import type { Selector } from "../routing/selector.ts";
@@ -29,7 +30,7 @@ import {
 	type Prepared,
 } from "./prepare.ts";
 import { isModelQueueFull, RETRY_BUDGET_MS, retryDelayMs, waitForRetry } from "./retry-wait.ts";
-import { readAllText } from "./stream.ts";
+import { KEEP_ALIVE_MS, readAllText } from "./stream.ts";
 import {
 	benchDelta,
 	message,
@@ -86,6 +87,18 @@ export async function runAttempts(options: {
 	const { call, parsed, executor, upstreamProtocol, translator, sessionId, stream, body } = prepared;
 	const provider = parsed.provider;
 	const model = parsed.model;
+	const rejectDisabled = (firstByteAt: number | null): LoopResult => {
+		const message = `model ${provider}/${model} is disabled`;
+		finishCall(deps, prepared, "failed", { status: 404, failure: "unknown_model", errorSummary: message, firstByteAt }, null, { raw: null, account: null, firstByteAt });
+		return {
+			kind: "error", status: 404, message, retryAfterSeconds: null,
+			failure: "unknown_model", wroteClientEvent: firstByteAt !== null,
+		};
+	};
+	if (!providerModelEnabled(db, provider, model)) {
+		deps.recorder.begin(call);
+		return rejectDisabled(null);
+	}
 
 	let upstreamBody: unknown;
 	try {
@@ -105,6 +118,10 @@ export async function runAttempts(options: {
 	const artifactBody = prepared.operation === undefined ? body : withoutMediaBytes(body);
 	const upstreamArtifact = prepared.operation === undefined ? upstreamBody : withoutMediaBytes(upstreamBody);
 	deps.recorder.begin(call);
+	if (input.signal.aborted) {
+		finishCall(deps, prepared, "cancelled", {}, null, { raw: null, account: null, firstByteAt: null });
+		return { kind: "cancelled" };
+	}
 	const initialCandidates = loadCandidates(db, provider, model);
 	const maxAttempts = Math.min(enabledAccountCount(initialCandidates), MAX_ATTEMPTS);
 	if (maxAttempts === 0) {
@@ -196,14 +213,16 @@ export async function runAttempts(options: {
 		return benchDelta(prev, next, model, at);
 	};
 
-	// Temporary failures keep the request going until the retry budget runs
-	// out (see retry-wait.ts): the first round still tries up to maxAttempts
-	// keys, then the request rotates keys and waits out benches until the
-	// deadline instead of failing.
-	const deadline = now() + (deps.retryBudgetMs ?? RETRY_BUDGET_MS);
+	// The retry budget gates admission and waits, never an active attempt.
+	// Zero is the test helper's immediate first sweep, with no waits.
+	const budget = deps.retryBudgetMs ?? RETRY_BUDGET_MS;
+	const retryNow = deps.now ?? monotonicNow;
+	const deadline = retryNow() + budget;
 	const delayFor = deps.retryDelayMs ?? ((retry: number) => retryDelayMs(retry));
 	let pauses = 0;
 	let attempts = 0;
+	let blockedRetryAfterMs: number | null = null;
+	let slotKeepAliveAt: number | undefined;
 	const cancelled = (account: Account | null): LoopResult => {
 		finishCall(
 			deps,
@@ -215,24 +234,31 @@ export async function runAttempts(options: {
 		);
 		return { kind: "cancelled" };
 	};
-	// Pauses ms when the budget covers it; "over" when it does not.
 	const pause = async (ms: number): Promise<"resumed" | "over" | "cancelled"> => {
-		if (now() + ms >= deadline) return "over";
+		if (input.signal.aborted) return "cancelled";
+		if (budget === 0 || ms >= deadline - retryNow()) return "over";
 		pauses += 1;
 		await waitForRetry(ms, input.signal, stream ? options.keepAlive : undefined, options.keepAliveMs);
-		return input.signal.aborted ? "cancelled" : "resumed";
+		return input.signal.aborted ? "cancelled" : retryNow() >= deadline ? "over" : "resumed";
 	};
 
 	let useInitialCandidates = true;
 	for (;;) {
+		if (input.signal.aborted || (budget === 0 ? attempts >= maxAttempts : retryNow() >= deadline)) break;
 		const all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
+		if (!useInitialCandidates && all.length === 0 && !providerModelEnabled(db, provider, model)) {
+			if (artifactAttempts.length > 0) {
+				return failNow("unknown_model", 404, `model ${provider}/${model} is disabled`, null, null, null);
+			}
+			return rejectDisabled(firstByteAt);
+		}
 		useInitialCandidates = false;
 		const untried = all.filter((c) => !attempted.has(c.account.id));
 		const candidates = withFreeSlot(untried);
 		const at = now();
 		let accountToTry: AccountId | null = null;
 		let tag: StickyTag | null = null;
-		let blockedRetryAfterMs: number | null = null;
+		blockedRetryAfterMs = null;
 		if (sessionId === null) {
 			const pick = selector.pick(provider, model, candidates, at);
 			if (pick.kind === "picked") accountToTry = pick.account.id;
@@ -253,20 +279,39 @@ export async function runAttempts(options: {
 			blockedRetryAfterMs = res.retryAfterMs;
 		}
 
-		if (accountToTry === null && usage !== undefined && candidates.length < untried.length) {
-			await usage.waitForFinish(input.signal);
-			if (input.signal.aborted) {
-				finishCall(deps, prepared, "cancelled", { sticky, firstByteAt }, null, { raw: null, account: null, firstByteAt });
-				return { kind: "cancelled" };
+		const benchWait = blockedRetryAfterMs !== null && blockedRetryAfterMs > 0 ? blockedRetryAfterMs : null;
+		if (accountToTry === null && usage !== undefined && candidates.length < untried.length && budget > 0) {
+			const waitingAt = retryNow();
+			const remaining = deadline - waitingAt;
+			if (remaining <= 0) break;
+			let wait = Math.min(remaining, benchWait ?? remaining);
+			if (stream && options.keepAlive !== undefined) {
+				const interval = options.keepAliveMs ?? KEEP_ALIVE_MS;
+				slotKeepAliveAt ??= waitingAt + interval;
+				if (waitingAt >= slotKeepAliveAt) {
+					try { options.keepAlive(); } catch { /* best effort, as in attempt.ts */ }
+					slotKeepAliveAt = waitingAt + interval;
+				}
+				wait = Math.min(wait, slotKeepAliveAt - waitingAt);
+			}
+			const stop = new AbortController();
+			const signal = AbortSignal.any([input.signal, stop.signal]);
+			try {
+				await Promise.race([
+					usage.waitForFinish(signal),
+					waitForRetry(Math.ceil(wait), signal),
+				]);
+			} finally {
+				stop.abort();
 			}
 			continue;
 		}
+		slotKeepAliveAt = undefined;
 
 		if (accountToTry === null && all.length > 0) {
 			// Every key was tried this round, or every key is benched: wait
 			// (for the earliest bench to lift, or a backoff step) and go again.
 			const everyoneTried = untried.length === 0;
-			const benchWait = blockedRetryAfterMs !== null && blockedRetryAfterMs > 0 ? blockedRetryAfterMs : null;
 			if (everyoneTried || benchWait !== null) {
 				const waited = await pause(everyoneTried ? delayFor(pauses) : (benchWait ?? 0));
 				if (waited === "cancelled") return cancelled(lastAccount);
@@ -277,34 +322,13 @@ export async function runAttempts(options: {
 			}
 		}
 
-		if (accountToTry === null) {
-			if (lastFailure !== null) {
-				return failNow(
-					lastFailure.failure,
-					lastFailure.status,
-					lastFailure.message,
-					lastFailure.retryAfterSeconds,
-					lastFailure.account ?? lastAccount,
-					null,
-				);
-			}
-			const retryAfterSeconds =
-				blockedRetryAfterMs !== null && blockedRetryAfterMs > 0
-					? Math.ceil(blockedRetryAfterMs / 1000)
-					: null;
-			return failNow(
-				"all_blocked",
-				429,
-				`all accounts for ${provider}/${model} are blocked`,
-				retryAfterSeconds,
-				null,
-				null,
-			);
-		}
+		if (accountToTry === null) break;
 
 		sticky ??= tag;
 		const account = findAccount(candidates, accountToTry);
 		if (account === null) break;
+		if (input.signal.aborted) return cancelled(lastAccount);
+		if (budget > 0 && retryNow() >= deadline) break;
 		attempted.add(account.id);
 		lastAccount = account;
 		options.usage?.notePick(account.id, at);
@@ -494,8 +518,8 @@ export async function runAttempts(options: {
 				continue;
 			}
 		}
-		if (attempts >= maxAttempts && now() >= deadline) break;
 	}
+	if (input.signal.aborted) return cancelled(lastAccount);
 
 	if (lastFailure !== null) {
 		return failNow(
@@ -507,5 +531,8 @@ export async function runAttempts(options: {
 			null,
 		);
 	}
-	return failNow("all_blocked", 429, `all accounts for ${provider}/${model} are blocked`, null, null, null);
+	const retryAfterSeconds = blockedRetryAfterMs !== null && blockedRetryAfterMs > 0 ? Math.ceil(blockedRetryAfterMs / 1000) : null;
+	return failNow("all_blocked", 429, `all accounts for ${provider}/${model} are blocked`, retryAfterSeconds, null, null);
 }
+
+const monotonicNow = performance.now.bind(performance);

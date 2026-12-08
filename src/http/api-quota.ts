@@ -5,7 +5,7 @@ import type { SecretBox } from "../storage/secrets.ts";
 import type { UpstreamFetch } from "../net/egress.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
 import { poolShareSeries, projectPools, type PoolProjection } from "../quota/project.ts";
-import { createQuotaSampler, type QuotaSamplerDeps, type QuotaTickResult } from "../quota/sampler.ts";
+import { createQuotaSampler, quotaAccounts, type QuotaSampler, type QuotaSamplerDeps } from "../quota/sampler.ts";
 import { latestQuotaSamples, type QuotaSample } from "../quota/store.ts";
 
 export type QuotaApiDeps = {
@@ -15,14 +15,14 @@ export type QuotaApiDeps = {
 	oauthFetch?: OAuthFetch;
 	now?: () => number;
 	// Injectable sampler for tests; defaults to createQuotaSampler(deps).
-	sampler?: { tick(): Promise<QuotaTickResult> };
+	sampler?: Pick<QuotaSampler, "tick">;
 };
 
 export type QuotaAccountView = {
 	accountId: string;
 	providerId: string;
 	label: string | null;
-	latestAt: number;
+	latestAt: number | null;
 	windows: Array<{
 		pool: string;
 		model: string | null;
@@ -61,6 +61,10 @@ function accountViews(samples: QuotaSample[], db: DatabaseSync): QuotaAccountVie
 				}))
 				.sort((a, b) => a.pool.localeCompare(b.pool) || (a.model ?? "").localeCompare(b.model ?? "")),
 		});
+	}
+	for (const account of quotaAccounts(db)) {
+		if (byAccount.has(account.id)) continue;
+		views.push({ accountId: account.id, providerId: account.provider, label: account.label, latestAt: null, windows: [] });
 	}
 	return views.sort((a, b) => a.accountId.localeCompare(b.accountId));
 }
@@ -119,7 +123,15 @@ export function quotaApi(deps: QuotaApiDeps): (app: FastifyInstance) => Promise<
 		});
 		app.post("/api/quota/refresh", async (request) => {
 			const result = await getSampler().tick();
-			return { ...snapshot(deps, burnWindowMs(request.query)), ok: result.errors.length === 0, windows: result.windows, errors: result.errors, accountsSampled: result.accounts };
+			return {
+				...snapshot(deps, burnWindowMs(request.query)),
+				status: result.status,
+				joined: result.joined === true,
+				ok: result.status === "completed" && result.errors.length === 0,
+				windows: result.windows,
+				errors: result.errors,
+				accountsSampled: result.accounts,
+			};
 		});
 	};
 }

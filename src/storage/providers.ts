@@ -116,11 +116,10 @@ export function listProviderModels(db: DatabaseSync, id: string): ProviderModel[
 export function syncProviderModels(db: DatabaseSync, id: string, models: readonly ModelId[], now: number = Date.now()): ProviderModel[] {
 	const providerKey = providerId(id);
 	withTransaction(db, () => {
-		const enabled = new Map(listProviderModels(db, providerKey).map((entry) => [entry.model, entry.enabled]));
-		db.prepare("DELETE FROM provider_models WHERE provider_id = ?").run(providerKey);
-		const insert = db.prepare("INSERT INTO provider_models (provider_id, model, enabled, updated_at) VALUES (?, ?, ?, ?)");
-		const unique = [...new Set(models)].sort((a, b) => a.localeCompare(b));
-		for (const model of unique) insert.run(providerKey, model, enabled.get(model) === false ? 0 : 1, now);
+		// Keep explicit disables even when discovery temporarily omits a model.
+		db.prepare("DELETE FROM provider_models WHERE provider_id = ? AND enabled = 1").run(providerKey);
+		const insert = db.prepare("INSERT OR IGNORE INTO provider_models (provider_id, model, enabled, updated_at) VALUES (?, ?, 1, ?)");
+		for (const model of new Set(models)) insert.run(providerKey, model, now);
 	});
 	return listProviderModels(db, providerKey);
 }

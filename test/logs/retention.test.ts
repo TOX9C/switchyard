@@ -6,6 +6,8 @@ import { test, type TestContext } from "node:test";
 import type { DatabaseSync } from "node:sqlite";
 import { insertCall, setArtifact } from "../../src/logs/rows.ts";
 import { runRetention } from "../../src/logs/retention.ts";
+import { queryUsage } from "../../src/usage/query.ts";
+import { accountId } from "../../src/domain/ids.ts";
 import { openDb } from "../../src/storage/db.ts";
 import { makeCall } from "./helpers.ts";
 import type { CallState } from "../../src/domain/call.ts";
@@ -21,7 +23,7 @@ function seed(
 	state: CallState,
 	artifactBytes = 0,
 ) {
-	insertCall(db, makeCall({ id, startedAt, state, endedAt: state === "done" || state === "failed" ? startedAt + 10 : null }));
+	insertCall(db, makeCall({ id, startedAt, state, endedAt: state === "done" || state === "failed" ? startedAt + 10 : null, accountId: accountId("fixture") }));
 	if (artifactBytes > 0) {
 		const rel = `calls/2026-01-01/${id}.json.zst`;
 		const abs = join(dataDir, rel);
@@ -52,7 +54,7 @@ test("age retention deletes old calls, keeps failed calls longer", (t) => {
 	db.close();
 });
 
-test("byte budget deletes oldest artifact-carrying calls first", (t) => {
+test("byte budget removes oldest payloads without deleting call rows", (t) => {
 	const { db, dataDir } = tempSeed(t);
 	seed(db, dataDir, "a-oldest", NOW - 5 * DAY, "done", 300);
 	seed(db, dataDir, "b-mid", NOW - 4 * DAY, "done", 300);
@@ -60,10 +62,10 @@ test("byte budget deletes oldest artifact-carrying calls first", (t) => {
 	seed(db, dataDir, "d-no-artifact", NOW - 6 * DAY, "done", 0);
 
 	const result = runRetention(db, dataDir, { days: 7, bytes: 400, failedDays: 30 }, NOW);
-	// total 900 > 400: delete a (300) -> 600 > 400: delete b (300) -> 300 <= 400.
-	// The artifact-less oldest row d is untouched by the budget pass.
-	assert.deepEqual(result.deletedIds.sort(), ["a-oldest", "b-mid"]);
-	assert.equal(count(db), 2);
+	// Total 900 > 400: the first two payloads are enough to get under the cap.
+	assert.deepEqual(result.deletedIds, []);
+	assert.equal(count(db), 4);
+	assert.equal(result.freedArtifactBytes, 600);
 	assert.equal(existsSync(join(dataDir, "calls/2026-01-01/a-oldest.json.zst")), false);
 	assert.equal(existsSync(join(dataDir, "calls/2026-01-01/b-mid.json.zst")), false);
 	assert.equal(existsSync(join(dataDir, "calls/2026-01-01/c-new.json.zst")), true);
@@ -76,10 +78,30 @@ test("budget keeps failed calls until their longer window", (t) => {
 	seed(db, dataDir, "new-done", NOW - DAY, "done", 100);
 
 	// Budget 50 < 600 total. Oldest is the failed call, but it is inside its
-	// 30-day window, so only the done call is eligible and removed.
+	// 30-day window, so only the done call's artifact is eligible.
 	const result = runRetention(db, dataDir, { days: 7, bytes: 50, failedDays: 30 }, NOW);
-	assert.deepEqual(result.deletedIds, ["new-done"]);
-	assert.equal(count(db), 1);
+	assert.deepEqual(result.deletedIds, []);
+	assert.equal(count(db), 2);
+	assert.equal(result.freedArtifactBytes, 100);
+	assert.equal(existsSync(join(dataDir, "calls/2026-01-01/new-done.json.zst")), false);
+	assert.equal(existsSync(join(dataDir, "calls/2026-01-01/old-failed.json.zst")), true);
+	assert.equal(queryUsage(db, "24h", { now: NOW }).totals.requests, 1);
+	assert.equal(db.prepare("SELECT artifact_path FROM calls WHERE id = 'new-done'").get()?.artifact_path, null);
+	db.close();
+});
+
+test("byte budget leaves metadata intact when removing the payload fails", (t) => {
+	const { db, dataDir } = tempSeed(t);
+	seed(db, dataDir, "unremovable", NOW - 2 * DAY, "done", 100);
+	seed(db, dataDir, "other", NOW - DAY, "done", 100);
+	const path = join(dataDir, "calls/2026-01-01/unremovable.json.zst");
+	rmSync(path);
+	mkdirSync(path);
+	writeFileSync(join(path, "child"), "fixture");
+	const result = runRetention(db, dataDir, { bytes: 50 }, NOW);
+	assert.equal(result.freedArtifactBytes, 100);
+	assert.equal(db.prepare("SELECT artifact_bytes FROM calls WHERE id = 'unremovable'").get()?.artifact_bytes, 100);
+	assert.equal(db.prepare("SELECT artifact_bytes FROM calls WHERE id = 'other'").get()?.artifact_bytes, null);
 	db.close();
 });
 

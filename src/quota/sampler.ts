@@ -43,9 +43,21 @@ export type QuotaSamplerDeps = {
 	intervalMs?: number;
 };
 
-export type QuotaSampleError = { accountId: string; error: string };
+export type QuotaSampler = {
+	tick(source?: "scheduled"): Promise<QuotaTickResult>;
+	start(): () => void;
+};
+
+export type QuotaSampleError = {
+	providerId: string;
+	accountId: string;
+	category: "credential" | "timeout" | "read" | "store";
+	error: string;
+};
 
 export type QuotaTickResult = {
+	status: "completed" | "busy" | "failed";
+	joined?: true;
 	accounts: number;
 	windows: number;
 	errors: QuotaSampleError[];
@@ -58,14 +70,11 @@ function readerFor(provider: string): ((ctx: Parameters<QuotaReader>[0]) => Prom
 	return (ctx) => readOpencodeQuota(ctx, provider);
 }
 
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+export function quotaAccounts(db: DatabaseSync): Account[] {
+	return Object.keys(READERS).flatMap((provider) => listAccountsByProvider(db, provider).filter((account) => account.enabled));
 }
 
-export function createQuotaSampler(deps: QuotaSamplerDeps): {
-	tick(): Promise<QuotaTickResult>;
-	start(): () => void;
-} {
+export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 	const now = deps.now ?? (() => Date.now());
 	const injected = deps.fetch;
 	const fetchFor = injected !== undefined ? () => injected : (deps.fetchFor ?? (() => directFetch));
@@ -75,41 +84,56 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): {
 		fetch: deps.oauthFetch ?? defaultOAuthFetch,
 		now,
 	};
-	let running = false;
+	let inFlight: Promise<QuotaTickResult> | null = null;
 	let lastPrune = 0;
 
-	const sampleAccount = async (account: Account): Promise<{ windows: number; error: string | null }> => {
-		const getCredential = credentialFor(credentialDeps, account);
-		const credential = await getCredential();
-		const reader = readerFor(account.provider);
-		if (reader === null) return { windows: 0, error: null };
-		const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
-		const windows = await reader({ account, credential, fetch: fetchFor(account.provider), signal });
-		const at = now();
-		insertQuotaSamples(deps.db, account.provider, account.id, at, windows);
-		return { windows: windows.length, error: null };
-	};
-
-	const tick = async (): Promise<QuotaTickResult> => {
-		const result: QuotaTickResult = { accounts: 0, windows: 0, errors: [] };
-		if (running) return result;
-		running = true;
+	const sample = async (): Promise<QuotaTickResult> => {
+		const result: QuotaTickResult = { status: "completed", accounts: 0, windows: 0, errors: [] };
 		try {
-			for (const provider of Object.keys(READERS)) {
-				for (const account of listAccountsByProvider(deps.db, provider)) {
-					if (!account.enabled) continue;
-					result.accounts += 1;
-					try {
-						const sampled = await sampleAccount(account);
-						result.windows += sampled.windows;
-					} catch (error) {
-						result.errors.push({ accountId: account.id, error: errorMessage(error) });
-					}
+			for (const account of quotaAccounts(deps.db)) {
+				result.accounts += 1;
+				let category: QuotaSampleError["category"] = "credential";
+				let signal: AbortSignal | undefined;
+				try {
+					const credential = await credentialFor(credentialDeps, account)();
+					const reader = readerFor(account.provider);
+					if (reader === null) continue;
+					category = "read";
+					signal = AbortSignal.timeout(READ_TIMEOUT_MS);
+					const windows = await reader({ account, credential, fetch: fetchFor(account.provider), signal });
+					category = "store";
+					insertQuotaSamples(deps.db, account.provider, account.id, now(), windows);
+					result.windows += windows.length;
+				} catch {
+					if (category === "read" && signal?.aborted) category = "timeout";
+					result.errors.push({ providerId: account.provider, accountId: account.id, category, error: "Quota read failed" });
 				}
 			}
 			lastPrune = pruneQuotaSamplesIfDue(deps.db, now(), lastPrune);
-		} finally {
-			running = false;
+		} catch {
+			result.status = "failed";
+		}
+		return result;
+	};
+
+	const tick: QuotaSampler["tick"] = async (source) => {
+		if (inFlight !== null && source !== "scheduled") return { ...await inFlight, joined: true };
+		let result: QuotaTickResult;
+		if (inFlight !== null) {
+			result = { status: "busy", accounts: 0, windows: 0, errors: [] };
+		} else {
+			inFlight = sample();
+			try {
+				result = await inFlight;
+			} finally {
+				inFlight = null;
+			}
+		}
+		if (source === "scheduled" || result.status === "failed") {
+			console.info(JSON.stringify({
+				event: "quota_sample", status: result.status, accounts: result.accounts,
+				windows: result.windows, failures: result.errors,
+			}));
 		}
 		return result;
 	};
@@ -117,7 +141,7 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): {
 	return {
 		tick,
 		start() {
-			const id = setInterval(() => void tick(), deps.intervalMs ?? QUOTA_SAMPLE_INTERVAL_MS);
+			const id = setInterval(() => void tick("scheduled"), deps.intervalMs ?? QUOTA_SAMPLE_INTERVAL_MS);
 			id.unref?.();
 			return () => clearInterval(id);
 		},

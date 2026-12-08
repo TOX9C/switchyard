@@ -56,12 +56,37 @@ test("GET /api/quota returns latest windows per account plus pool projections", 
 	db.close();
 });
 
+test("quota snapshots distinguish stale pools from enabled accounts with no samples", async () => {
+	const { app, db } = buildApp();
+	upsertAccount(db, { id: "missing", provider: "claude-code", label: "Not sampled", secret: "sealed" });
+	upsertAccount(db, { id: "off", provider: "claude-code", label: "Disabled", secret: "sealed", enabled: false });
+	insertQuotaSamples(db, "claude-code", "claude-code--main--oauth", NOW - 3 * 3_600_000, [
+		{ pool: "old", model: null, usedFraction: 1, remaining: null, limit: null, resetAt: null },
+	]);
+	insertQuotaSamples(db, "claude-code", "claude-code--main--oauth", NOW - 1, [
+		{ pool: "reset", model: null, usedFraction: 1, remaining: null, limit: null, resetAt: NOW },
+	]);
+	const res = await app.inject({ method: "GET", url: "/api/quota" });
+	const body = res.json();
+	assert.deepEqual(body.accounts.find((a: { accountId: string }) => a.accountId === "missing"), {
+		accountId: "missing", providerId: "claude-code", label: "Not sampled", latestAt: null, windows: [],
+	});
+	assert.ok(!body.accounts.some((a: { accountId: string }) => a.accountId === "off"));
+	for (const pool of body.pools) {
+		const stale = pool.pool === "old" || pool.pool === "reset";
+		assert.equal(NOW >= pool.staleAt, stale);
+		if (stale) assert.equal(pool.emptyAt, null);
+	}
+	await app.close();
+	db.close();
+});
+
 test("POST /api/quota/refresh runs the sampler and returns fresh data", async () => {
 	let ticks = 0;
 	const sampler = {
 		tick: async (): Promise<QuotaTickResult> => {
 			ticks += 1;
-			return { accounts: 2, windows: 5, errors: [] };
+			return { status: "completed", accounts: 2, windows: 5, errors: [] };
 		},
 	};
 	const { app } = buildApp(sampler);
@@ -69,6 +94,7 @@ test("POST /api/quota/refresh runs the sampler and returns fresh data", async ()
 	assert.equal(res.statusCode, 200);
 	const body = res.json() as {
 		ok: boolean;
+		status: string;
 		accountsSampled: number;
 		windows: number;
 		errors: unknown[];
@@ -76,6 +102,7 @@ test("POST /api/quota/refresh runs the sampler and returns fresh data", async ()
 	};
 	assert.equal(ticks, 1);
 	assert.equal(body.ok, true);
+	assert.equal(body.status, "completed");
 	assert.equal(body.accountsSampled, 2);
 	assert.equal(body.windows, 5);
 	assert.deepEqual(body.errors, []);
@@ -86,9 +113,10 @@ test("POST /api/quota/refresh runs the sampler and returns fresh data", async ()
 test("POST /api/quota/refresh reports sampler errors", async () => {
 	const sampler = {
 		tick: async (): Promise<QuotaTickResult> => ({
+			status: "completed",
 			accounts: 1,
 			windows: 0,
-			errors: [{ accountId: "a", error: "HTTP 500" }],
+			errors: [{ providerId: "claude-code", accountId: "a", category: "read", error: "Quota read failed" }],
 		}),
 	};
 	const { app } = buildApp(sampler);
@@ -97,6 +125,34 @@ test("POST /api/quota/refresh reports sampler errors", async () => {
 	assert.equal(body.ok, false);
 	assert.equal(body.errors.length, 1);
 	await app.close();
+});
+
+test("POST /api/quota/refresh distinguishes a concurrent refresh from success", async () => {
+	const { app, db } = buildApp({ tick: async () => ({ status: "busy", accounts: 0, windows: 0, errors: [] }) });
+	const res = await app.inject({ method: "POST", url: "/api/quota/refresh" });
+	assert.equal(res.statusCode, 200);
+	assert.equal(res.json().ok, false);
+	assert.equal(res.json().status, "busy");
+	await app.close();
+	db.close();
+});
+
+test("POST /api/quota/refresh waits for a joined batch before reading the snapshot", async () => {
+	const started = Promise.withResolvers<void>();
+	const complete = Promise.withResolvers<QuotaTickResult>();
+	const { app, db } = buildApp({ tick: () => { started.resolve(); return complete.promise; } });
+	const pending = app.inject({ method: "POST", url: "/api/quota/refresh" }).then((res) => res.json());
+	await started.promise;
+	insertQuotaSamples(db, "claude-code", "claude-code--main--oauth", NOW, [
+		{ pool: "joined", model: null, usedFraction: 0.4, remaining: 0.6, limit: null, resetAt: null },
+	]);
+	complete.resolve({ status: "completed", joined: true, accounts: 1, windows: 1, errors: [] });
+	const body = await pending;
+	assert.equal(body.joined, true);
+	assert.equal(body.ok, true);
+	assert.ok(body.pools.some((p: { pool: string }) => p.pool === "joined"));
+	await app.close();
+	db.close();
 });
 
 test("GET /api/quota measures burn over the burnHours window and falls back to 3h", async () => {

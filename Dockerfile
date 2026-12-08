@@ -5,6 +5,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY tsconfig.json ./
 COPY ui ./ui
+COPY src/quota/types.ts ./src/quota/types.ts
 COPY scripts/build-ui.ts ./scripts/build-ui.ts
 RUN node scripts/build-ui.ts
 

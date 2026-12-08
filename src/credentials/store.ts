@@ -82,7 +82,7 @@ function needsRefresh(credential: Credential, now: number): boolean {
 	return (
 		credential.kind === "oauth" &&
 		credential.expiresAt !== null &&
-		credential.expiresAt - now < REFRESH_WINDOW_MS
+		(credential.expiresAt <= now || (!!credential.refreshToken && credential.expiresAt - now < REFRESH_WINDOW_MS))
 	);
 }
 

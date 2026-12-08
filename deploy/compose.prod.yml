@@ -13,7 +13,10 @@ services:
     container_name: switchyard
     ports:
       - "127.0.0.1:20128:20128"
+      - "127.0.0.1:1455:1455"
     environment:
+      # Bind inside the container for Docker forwarding; the host publish stays loopback-only.
+      SWITCHYARD_CODEX_CALLBACK_HOST: 0.0.0.0
       TZ: Asia/Baghdad
       SWITCHYARD_TAILSCALE_HOST: apollos.tailb76b8b.ts.net
     volumes:

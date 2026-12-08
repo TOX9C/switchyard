@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { openDb } from "../../src/storage/db.ts";
 import { upsertAccount, upsertProviderForTest } from "./helpers.ts";
 import { createQuotaSampler } from "../../src/quota/sampler.ts";
@@ -105,8 +106,52 @@ test("sampler records per-account errors without failing the tick", async () => 
 	assert.equal(result.accounts, 1);
 	assert.equal(result.errors.length, 1);
 	assert.equal(result.errors[0]!.accountId, "claude-code--main--oauth");
-	assert.match(result.errors[0]!.error, /HTTP 500/);
+	assert.equal(result.errors[0]!.error, "Quota read failed");
 	db.close();
+});
+
+test("manual quota refresh joins a scheduled sample and diagnostics omit upstream text", async (t) => {
+	const db = claudeDb();
+	t.after(() => db.close());
+	const logs = t.mock.method(console, "info", (_entry: string) => {});
+	const gate = Promise.withResolvers<void>();
+	let reads = 0;
+	const fetch: UpstreamFetch = async () => {
+		reads += 1;
+		await gate.promise;
+		throw new Error("upstream text with fixture-token");
+	};
+	const sampler = createQuotaSampler({ db, secrets, fetch });
+	const scheduled = sampler.tick("scheduled");
+	const manual = sampler.tick();
+	const overlappingSchedule = await sampler.tick("scheduled");
+	gate.resolve();
+	const complete = await scheduled;
+	const joined = await manual;
+	assert.equal(overlappingSchedule.status, "busy");
+	assert.deepEqual(joined, { ...complete, joined: true });
+	assert.equal(reads, 1);
+	assert.equal(complete.status, "completed");
+	assert.equal(complete.errors.length, 1);
+	assert.doesNotMatch(JSON.stringify(complete), /fixture-token/);
+	const entries = logs.mock.calls.map((call) => JSON.parse(call.arguments[0]));
+	assert.deepEqual(entries.find((entry) => entry.status === "completed")?.failures, [
+		{ providerId: "claude-code", accountId: "claude-code--main--oauth", category: "read", error: "Quota read failed" },
+	]);
+	assert.doesNotMatch(JSON.stringify(entries), /fixture-token/);
+});
+
+test("scheduled quota sampling catches a batch failure outside account reads", async (t) => {
+	const db = openDb(":memory:");
+	const sampler = createQuotaSampler({ db, secrets, intervalMs: 10 });
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const logs = t.mock.method(console, "info", (_entry: string) => {});
+	const stop = sampler.start();
+	t.after(stop);
+	db.close();
+	t.mock.timers.tick(10);
+	await setImmediate();
+	assert.equal(JSON.parse(logs.mock.calls[0]!.arguments[0]).status, "failed");
 });
 
 test("retention prunes samples older than 30 days", async () => {

@@ -33,6 +33,11 @@ export type ParsedModel = {
 	displayModel: string;
 };
 
+export function resolveProviderName(db: DatabaseSync, segment: string): ProviderId {
+	const alias = getSetting<unknown>(db, `provider_alias.${segment}`);
+	return providerId(typeof alias === "string" && alias.trim() !== "" ? alias : segment);
+}
+
 // `provider/model` — the first segment is the provider id or a
 // provider_alias.<alias> setting; the rest (slashes allowed) is the model.
 export function parseModelName(raw: unknown, db: DatabaseSync): ParsedModel | null {
@@ -41,10 +46,9 @@ export function parseModelName(raw: unknown, db: DatabaseSync): ParsedModel | nu
 	if (slash <= 0 || slash === raw.length - 1) return null;
 	const segment = raw.slice(0, slash);
 	const rest = raw.slice(slash + 1);
-	const alias = getSetting<unknown>(db, `provider_alias.${segment}`);
-	const provider = typeof alias === "string" && alias.trim() !== "" ? alias.trim() : segment;
+	const provider = resolveProviderName(db, segment);
 	return {
-		provider: providerId(provider),
+		provider,
 		model: modelId(rest),
 		displayModel: `${provider}/${rest}`,
 	};
