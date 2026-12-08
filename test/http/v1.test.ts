@@ -163,6 +163,19 @@ test("catalog uses switches changed while another provider is discovering models
 	assert.deepEqual(result.data.map(({ id }) => id), ["other/two"]);
 });
 
+test("catalog does not advertise a provider name shadowed by an alias", async (t) => {
+	const source = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()), { models: ["one", "two"] });
+	const shadowed = stubExecutor("gemini", () => jsonUpstream(chatCompletion()), { models: ["one"] });
+	const { app, db, secrets } = await makeApp(t, [source, shadowed]);
+	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(db, secrets, { id: "acct-b", provider: "gemini" });
+	putSetting(db, "provider_alias.gemini", "nvidia");
+	syncProviderModels(db, "nvidia", [modelId("one")]);
+	setProviderModelEnabled(db, "nvidia", modelId("one"), false);
+	const listing = (await app.inject({ method: "GET", url: "/v1/models" })).json<{ data: { id: string }[] }>();
+	assert.deepEqual(listing.data.map(({ id }) => id), ["nvidia/two"]);
+});
+
 test("api usage route is mounted", async (t) => {
 	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
 	const { app, db, secrets } = await makeApp(t, [executor]);

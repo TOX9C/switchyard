@@ -16,6 +16,7 @@ import {
 import {
 	loadCandidates,
 	prepareRequest,
+	resolveProviderName,
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
@@ -373,6 +374,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			// change while a later provider's upstream catalog is loading.
 			const out: ModelListEntry[] = [];
 			for (const [provider, entries] of discovered) {
+				if (resolveProviderName(db, provider) !== provider) continue;
 				if (getProvider(db, provider)?.enabled === false) continue;
 				const disabled = new Set<string>();
 				for (const { model, enabled } of listProviderModels(db, provider)) {

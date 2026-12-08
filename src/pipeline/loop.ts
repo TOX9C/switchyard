@@ -239,6 +239,9 @@ export async function runAttempts(options: {
 	for (;;) {
 		const all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
 		if (!useInitialCandidates && all.length === 0 && !providerModelEnabled(db, provider, model)) {
+			if (artifactAttempts.length > 0) {
+				return failNow("unknown_model", 404, `model ${provider}/${model} is disabled`, null, null, null);
+			}
 			return rejectDisabled(firstByteAt);
 		}
 		useInitialCandidates = false;
