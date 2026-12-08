@@ -12,20 +12,12 @@
 	box-shadow: var(--edge);
 }
 
-.uq-banner-warn {
-	background: color-mix(in srgb, var(--orange) 10%, var(--surface));
-}
-
 .uq-banner-bad {
 	background: color-mix(in srgb, var(--red) 10%, var(--surface));
 }
 
 .uq-banner-ic {
 	flex: 0 0 auto;
-}
-
-.uq-banner-warn .uq-banner-ic {
-	color: var(--orange-text);
 }
 
 .uq-banner-bad .uq-banner-ic {

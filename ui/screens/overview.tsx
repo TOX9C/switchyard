@@ -6,11 +6,11 @@ import { getQuota } from "../api/quota.ts";
 import { getUsage } from "../api/usage.ts";
 import { clearAccountBench, clearAllAccountBenches, clearModelBench } from "../api/providers.ts";
 import type { Call, CallListItem, OverviewResponse, QuotaSnapshot, UsageReport } from "../api/types.ts";
-import { Button, Chip, Icon, Page, toast } from "../components.tsx";
+import { Button, Chip, ChipButton, Icon, Page, StatusDot, toast } from "../components.tsx";
 import { formatCount, formatTokens, UNKNOWN } from "../format.ts";
 import { accountHealth, attentionItems, dismissAttentionNotices, poolHealth, pruneDismissedNotices } from "./overview-model.ts";
 import type { AttentionItem } from "./overview-model.ts";
-import { AttentionBanner, InlineError, QuotaHealth, RecentCalls, StatTile } from "./overview-parts.tsx";
+import { AttentionSheet, attentionLabel, InlineError, QuotaHealth, RecentCalls, StatTile } from "./overview-parts.tsx";
 
 const RECENT_CALLS = 8;
 const REFRESH_MS = 60_000;
@@ -23,6 +23,11 @@ function formatUsd(usd: number | null): string {
 	if (usd === null || !Number.isFinite(usd)) return UNKNOWN;
 	if (usd !== 0 && Math.abs(usd) < 0.01) return "<$0.01";
 	return `$${usd.toFixed(2)}`;
+}
+
+function benchText(accounts: number, models: number): string {
+	const parts = [accounts > 0 || models === 0 ? `${accounts} account${accounts === 1 ? "" : "s"}` : "", models > 0 ? `${models} model${models === 1 ? "" : "s"}` : ""];
+	return `${parts.filter(Boolean).join(" · ")} benched`;
 }
 
 function isLive(c: Call): boolean {
@@ -44,6 +49,7 @@ export function OverviewScreen(): JSX.Element {
 	const [now, setNow] = useState(() => Date.now());
 	const [clearing, setClearing] = useState<string | null>(null);
 	const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
+	const [sheetOpen, setSheetOpen] = useState(false);
 
 	const fail = (key: keyof Errors, fallback: string) => (e: unknown) =>
 		setErrors((prev) => ({ ...prev, [key]: message(e, fallback) }));
@@ -131,6 +137,10 @@ export function OverviewScreen(): JSX.Element {
 		});
 	}, [allAttention]);
 
+	useEffect(() => {
+		if (attention.length === 0) setSheetOpen(false);
+	}, [attention.length]);
+
 	const pools = useMemo(() => (quota === null ? null : poolHealth(quota.pools, now)), [quota, now]);
 	const accounts = useMemo(() => (quota === null ? null : accountHealth(quota.accounts, now)), [quota, now]);
 
@@ -167,6 +177,8 @@ export function OverviewScreen(): JSX.Element {
 	const today = overview?.today ?? null;
 	const cost = usageToday?.totals.cost ?? null;
 	const benched = overview === null ? 0 : overview.accounts.benched.length;
+	const modelsBenched = overview === null ? 0 : overview.accounts.modelBenches.length;
+	const attentionTone = attention.some((i) => i.tone === "bad") ? "bad" : "warn";
 	const failedLastHour = overview?.failedCalls.lastHour ?? null;
 
 	return (
@@ -174,9 +186,15 @@ export function OverviewScreen(): JSX.Element {
 			title="Overview"
 			subtitle={new Date(now).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
 			accessory={
-				overview !== null && attention.length === 0 ? (
+				overview === null ? undefined : attention.length === 0 ? (
 					<Chip>All systems normal</Chip>
-				) : undefined
+				) : (
+					<ChipButton tone={attentionTone} expanded={sheetOpen} onClick={() => setSheetOpen(true)}>
+						<StatusDot tone={attentionTone} />
+						{attentionLabel(attention.length)}
+						<Icon name="chevronRight" size={11} />
+					</ChipButton>
+				)
 			}
 			actions={
 				<Button variant="primary" href="#/providers?add=1">
@@ -186,9 +204,6 @@ export function OverviewScreen(): JSX.Element {
 			}
 		>
 			{errors.overview !== null && <InlineError message={errors.overview} onRetry={load} />}
-			{attention.length > 0 && (
-				<AttentionBanner items={attention} busy={clearing} onClear={(i) => void clearBench(i)} onClearAll={() => void clearAll()} />
-			)}
 
 			<div class="ov-stats">
 				<StatTile
@@ -213,7 +228,17 @@ export function OverviewScreen(): JSX.Element {
 					label="Failures, last hour"
 					value={failedLastHour === null ? null : formatCount(failedLastHour)}
 					tone={failedLastHour !== null && failedLastHour > 0 ? "bad" : undefined}
-					detail={overview === null ? "" : benched === 1 ? "1 account benched" : `${benched} accounts benched`}
+					detail={
+						overview === null ? (
+							""
+						) : benched + modelsBenched === 0 ? (
+							benchText(0, 0)
+						) : (
+							<button type="button" class="ov-stat-link" aria-haspopup="dialog" aria-expanded={sheetOpen} onClick={() => setSheetOpen(true)}>
+								{benchText(benched, modelsBenched)} ›
+							</button>
+						)
+					}
 					spark={series.map((p) => p.failures)}
 					sparkColor="var(--red)"
 				/>
@@ -223,6 +248,14 @@ export function OverviewScreen(): JSX.Element {
 				<RecentCalls calls={rows} streaming={streaming} now={now} error={errors.calls} onRetry={load} />
 				<QuotaHealth pools={pools} accounts={accounts} now={now} error={errors.quota} onRetry={load} />
 			</div>
+			<AttentionSheet
+				open={sheetOpen}
+				onClose={() => setSheetOpen(false)}
+				items={attention}
+				busy={clearing}
+				onClear={(i) => void clearBench(i)}
+				onClearAll={() => void clearAll()}
+			/>
 		</Page>
 	);
 }

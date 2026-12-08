@@ -84,7 +84,6 @@ kbd {
 	flex: 1;
 }
 
-.num,
-.tabular {
+.num {
 	font-variant-numeric: tabular-nums;
 }
