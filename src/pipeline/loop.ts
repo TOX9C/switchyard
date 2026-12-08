@@ -7,13 +7,15 @@ import type { Account } from "../domain/account.ts";
 import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
 import type { AccountId } from "../domain/ids.ts";
 import { InvalidGrantError, credentialFor } from "../credentials/store.ts";
-import { loadAccountState, saveAccountState } from "../storage/accounts.ts";
+import { defaultOAuthFetch } from "../oauth/http.ts";
+import { getAccount, loadAccountState, saveAccountState } from "../storage/accounts.ts";
 import { providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
 import type { Selector } from "../routing/selector.ts";
 import type { UpstreamCall } from "../providers/types.ts";
 import { classify } from "../accounts/classify.ts";
+import { blockReason } from "../accounts/blocked.ts";
 import { createAttemptScope } from "./attempt.ts";
 import { withTruncationNote } from "./continuation.ts";
 import { withoutRepeatedAssistantText } from "./repetition.ts";
@@ -85,6 +87,7 @@ export async function runAttempts(options: {
 	const { db } = deps;
 	const { call, parsed, executor, upstreamProtocol, translator, sessionId, stream, body } = prepared;
 	const provider = parsed.provider;
+	const socket = input.codexSocket;
 	const model = parsed.model;
 	const rejectDisabled = (firstByteAt: number | null): LoopResult => {
 		const message = `model ${provider}/${model} is disabled`;
@@ -244,7 +247,7 @@ export async function runAttempts(options: {
 	let useInitialCandidates = true;
 	for (;;) {
 		if (input.signal.aborted || (budget === 0 ? attempts >= maxAttempts : retryNow() >= deadline)) break;
-		const all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
+		let all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
 		if (!useInitialCandidates && all.length === 0 && !providerModelEnabled(db, provider, model)) {
 			if (artifactAttempts.length > 0) {
 				return failNow("unknown_model", 404, `model ${provider}/${model} is disabled`, null, null, null);
@@ -252,13 +255,18 @@ export async function runAttempts(options: {
 			return rejectDisabled(firstByteAt);
 		}
 		useInitialCandidates = false;
+		if (socket?.accountId != null) {
+			const pinned = all.find((candidate) => candidate.account.id === socket.accountId);
+			if (pinned === undefined || pinned.account.secret !== socket.accountSecret || blockReason(pinned.account, pinned.state, model, now()) !== null) break;
+			all = [pinned];
+		}
 		const untried = all.filter((c) => !attempted.has(c.account.id));
 		const candidates = withFreeSlot(untried);
 		const at = now();
 		let accountToTry: AccountId | null = null;
 		let tag: StickyTag | null = null;
 		blockedRetryAfterMs = null;
-		if (sessionId === null) {
+		if (sessionId === null || socket?.accountId != null) {
 			const pick = selector.pick(provider, model, candidates, at);
 			if (pick.kind === "picked") accountToTry = pick.account.id;
 			else blockedRetryAfterMs = pick.retryAfterMs;
@@ -339,6 +347,7 @@ export async function runAttempts(options: {
 			stream,
 			sessionId,
 			operation: prepared.operation,
+			codexSocket: socket,
 		};
 		// Per-attempt abort scope: client signal + first-byte timeout, with
 		// SSE keep-alives while execute() waits on upstream headers.
@@ -351,8 +360,10 @@ export async function runAttempts(options: {
 		});
 		const ctx = {
 			account,
+			...(socket === undefined ? {} : { currentAccount: () => getAccount(db, account.id) }),
 			credential: credentialFor(
-				{ db, secrets: deps.secrets, fetch: deps.oauthFetch, now },
+				{ db, secrets: deps.secrets, now, fetch: socket === undefined ? deps.oauthFetch : (url, init) =>
+					(deps.oauthFetch ?? defaultOAuthFetch)(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, scope.signal]) : scope.signal }) },
 				account,
 			),
 			signal: scope.signal,
@@ -390,9 +401,9 @@ export async function runAttempts(options: {
 			if (input.signal.aborted) {
 				outcome = { kind: "cancelled" };
 			} else if (error instanceof InvalidGrantError) {
-				outcome = { kind: "invalid_grant", summary: message(error) };
+				outcome = { kind: "invalid_grant", summary: socket === undefined ? message(error) : "Codex credential refresh rejected" };
 			} else {
-				outcome = { kind: "network", message: message(error) };
+				outcome = { kind: "network", message: socket === undefined ? message(error) : "Codex WebSocket connection failed" };
 			}
 		}
 		scope.markFirstByte();
@@ -499,6 +510,7 @@ export async function runAttempts(options: {
 		lastFailure = { ...clientErr, account };
 		attempts += 1;
 
+		if (socket?.accountId != null) break;
 		if (queueFull) {
 			// The key is not at fault, so it may be picked again after a pause.
 			const waited = await pause(delayFor(pauses));

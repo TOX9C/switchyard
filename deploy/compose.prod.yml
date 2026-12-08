@@ -17,6 +17,7 @@ services:
     environment:
       # Bind inside the container for Docker forwarding; the host publish stays loopback-only.
       SWITCHYARD_CODEX_CALLBACK_HOST: 0.0.0.0
+      SWITCHYARD_CODEX_WEBSOCKETS: ${SWITCHYARD_CODEX_WEBSOCKETS:-0}
       TZ: Asia/Baghdad
       SWITCHYARD_TAILSCALE_HOST: apollos.tailb76b8b.ts.net
     volumes:

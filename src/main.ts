@@ -80,6 +80,7 @@ export async function main(): Promise<void> {
 		allowedHosts: config.allowedHosts,
 		quotaSampler: sampler,
 		codexCallback,
+		codexWebSockets: process.env.SWITCHYARD_CODEX_WEBSOCKETS === "1",
 	});
 	const stopSampler = sampler.start();
 	await app.listen({ host: config.host, port: config.port });

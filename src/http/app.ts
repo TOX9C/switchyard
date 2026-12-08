@@ -22,6 +22,8 @@ import { staticPlugin } from "./static.ts";
 import { v1Routes } from "./v1.ts";
 import { mcpRoutes } from "./mcp.ts";
 import { buildServer } from "./server.ts";
+import { installCodexWebSockets } from "./codex-websocket.ts";
+import type { CodexSocketFactory } from "../providers/codex-socket.ts";
 
 export type AppDeps = PipelineDeps & {
 	dataDir: string;
@@ -34,6 +36,8 @@ export type AppDeps = PipelineDeps & {
 	// Sign-in flow registry override for tests; defaults to SIGN_IN_FLOWS.
 	flows?: readonly SignInFlow[];
 	codexCallback?: Server;
+	codexWebSockets?: boolean;
+	codexSocket?: CodexSocketFactory;
 	// Dashboard bundle directory; defaults to <repo>/ui/dist.
 	uiDir?: string;
 };
@@ -41,6 +45,7 @@ export type AppDeps = PipelineDeps & {
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	const app = buildServer({ allowedHosts: deps.allowedHosts ?? [] });
 	const pipeline = deps.pipeline ?? createPipeline(deps);
+	if (deps.codexWebSockets === true) installCodexWebSockets(app, deps.db, pipeline, deps.allowedHosts ?? [], deps.codexSocket);
 	await app.register(v1Routes(pipeline));
 	await app.register(mcpRoutes(pipeline, deps.db));
 	await app.register(usageRoutes(deps.db));
