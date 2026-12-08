@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { providerId } from "../../src/domain/ids.ts";
 import { createAccount, type Account } from "../../src/domain/account.ts";
 import type { Credential } from "../../src/providers/types.ts";
-import { openDb, withTransaction } from "../../src/storage/db.ts";
+import { openDb } from "../../src/storage/db.ts";
 import { getAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { getProvider, upsertProvider } from "../../src/storage/providers.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
@@ -164,12 +164,12 @@ export type ImportCounts = {
 	logs: LogImportCounts;
 };
 
-export function runImport(options: {
+export async function runImport(options: {
 	fromDb: string;
 	toDir: string;
 	fromLogs?: string;
 	env?: NodeJS.ProcessEnv;
-}): ImportCounts {
+}): Promise<ImportCounts> {
 	const env = options.env ?? process.env;
 	const oldBox = loadOldBox(env);
 	const newBox = loadSecretBox(env);
@@ -209,7 +209,8 @@ export function runImport(options: {
 			)
 			.all() as unknown as OldCredentialRow[];
 
-		withTransaction(newDb, () => {
+		newDb.exec("BEGIN IMMEDIATE");
+		try {
 			for (const p of providers) {
 				counts.providers.total += 1;
 				if (DROPPED_PROVIDERS.has(p.id)) {
@@ -275,9 +276,13 @@ export function runImport(options: {
 			counts.quota = importQuotaHistory(oldDb, newDb);
 			counts.usage = importUsage(oldDb, newDb);
 			if (logsDb !== null) {
-				counts.logs = importLogs({ oldDb, newDb, logsDb, dataDir: options.toDir });
+				counts.logs = await importLogs({ oldDb, newDb, logsDb, dataDir: options.toDir });
 			}
-		});
+			newDb.exec("COMMIT");
+		} catch (error) {
+			newDb.exec("ROLLBACK");
+			throw error;
+		}
 	} finally {
 		oldDb.close();
 		logsDb?.close();
@@ -335,7 +340,7 @@ const invoked = process.argv[1] !== undefined
 if (invoked) {
 	try {
 		const { fromDb, toDir, fromLogs } = parseArgs(process.argv.slice(2));
-		printSummary(runImport({ fromDb, toDir, fromLogs }));
+		printSummary(await runImport({ fromDb, toDir, fromLogs }));
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : error);
 		process.exitCode = 1;

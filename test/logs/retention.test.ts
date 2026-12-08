@@ -37,7 +37,7 @@ function count(db: DatabaseSync): number {
 	return (db.prepare("SELECT COUNT(*) AS n FROM calls").get() as { n: number }).n;
 }
 
-test("age retention deletes old calls, keeps failed calls longer", (t) => {
+test("age retention deletes old calls, keeps failed calls longer", async (t) => {
 	const { db, dataDir } = tempSeed(t);
 	// 10 days old: done -> deleted (window 7d), failed -> kept (window 30d)
 	seed(db, dataDir, "old-done", NOW - 10 * DAY, "done", 100);
@@ -45,7 +45,7 @@ test("age retention deletes old calls, keeps failed calls longer", (t) => {
 	seed(db, dataDir, "very-old-failed", NOW - 40 * DAY, "failed", 100);
 	seed(db, dataDir, "fresh", NOW - DAY, "done", 100);
 
-	const result = runRetention(db, dataDir, { days: 7, bytes: 1 << 30, failedDays: 30 }, NOW);
+	const result = await runRetention(db, dataDir, { days: 7, bytes: 1 << 30, failedDays: 30 }, NOW);
 	assert.deepEqual(result.deletedIds.sort(), ["old-done", "very-old-failed"]);
 	assert.equal(count(db), 2);
 	assert.equal(existsSync(join(dataDir, "calls/2026-01-01/old-done.json.zst")), false);
@@ -54,14 +54,14 @@ test("age retention deletes old calls, keeps failed calls longer", (t) => {
 	db.close();
 });
 
-test("byte budget removes oldest payloads without deleting call rows", (t) => {
+test("byte budget removes oldest payloads without deleting call rows", async (t) => {
 	const { db, dataDir } = tempSeed(t);
 	seed(db, dataDir, "a-oldest", NOW - 5 * DAY, "done", 300);
 	seed(db, dataDir, "b-mid", NOW - 4 * DAY, "done", 300);
 	seed(db, dataDir, "c-new", NOW - 3 * DAY, "done", 300);
 	seed(db, dataDir, "d-no-artifact", NOW - 6 * DAY, "done", 0);
 
-	const result = runRetention(db, dataDir, { days: 7, bytes: 400, failedDays: 30 }, NOW);
+	const result = await runRetention(db, dataDir, { days: 7, bytes: 400, failedDays: 30 }, NOW);
 	// Total 900 > 400: the first two payloads are enough to get under the cap.
 	assert.deepEqual(result.deletedIds, []);
 	assert.equal(count(db), 4);
@@ -72,25 +72,25 @@ test("byte budget removes oldest payloads without deleting call rows", (t) => {
 	db.close();
 });
 
-test("budget keeps failed calls until their longer window", (t) => {
+test("hard byte cap evicts even recent failures without deleting their metadata", async (t) => {
 	const { db, dataDir } = tempSeed(t);
 	seed(db, dataDir, "old-failed", NOW - 10 * DAY, "failed", 500);
+	seed(db, dataDir, "new-failed", NOW - DAY, "failed", 100);
 	seed(db, dataDir, "new-done", NOW - DAY, "done", 100);
 
-	// Budget 50 < 600 total. Oldest is the failed call, but it is inside its
-	// 30-day window, so only the done call's artifact is eligible.
-	const result = runRetention(db, dataDir, { days: 7, bytes: 50, failedDays: 30 }, NOW);
+	const result = await runRetention(db, dataDir, { days: 7, bytes: 50, failedDays: 30 }, NOW);
 	assert.deepEqual(result.deletedIds, []);
-	assert.equal(count(db), 2);
-	assert.equal(result.freedArtifactBytes, 100);
-	assert.equal(existsSync(join(dataDir, "calls/2026-01-01/new-done.json.zst")), false);
-	assert.equal(existsSync(join(dataDir, "calls/2026-01-01/old-failed.json.zst")), true);
-	assert.equal(queryUsage(db, "24h", { now: NOW }).totals.requests, 1);
-	assert.equal(db.prepare("SELECT artifact_path FROM calls WHERE id = 'new-done'").get()?.artifact_path, null);
+	assert.equal(count(db), 3);
+	assert.equal(result.freedArtifactBytes, 700);
+	assert.deepEqual(db.prepare("SELECT id FROM calls WHERE artifact_path IS NOT NULL").all(), []);
+	for (const id of ["old-failed", "new-failed", "new-done"]) {
+		assert.equal(existsSync(join(dataDir, `calls/2026-01-01/${id}.json.zst`)), false);
+	}
+	assert.equal(queryUsage(db, "24h", { now: NOW }).totals.requests, 2);
 	db.close();
 });
 
-test("byte budget leaves metadata intact when removing the payload fails", (t) => {
+test("byte budget leaves metadata intact when removing the payload fails", async (t) => {
 	const { db, dataDir } = tempSeed(t);
 	seed(db, dataDir, "unremovable", NOW - 2 * DAY, "done", 100);
 	seed(db, dataDir, "other", NOW - DAY, "done", 100);
@@ -98,10 +98,22 @@ test("byte budget leaves metadata intact when removing the payload fails", (t) =
 	rmSync(path);
 	mkdirSync(path);
 	writeFileSync(join(path, "child"), "fixture");
-	const result = runRetention(db, dataDir, { bytes: 50 }, NOW);
+	const result = await runRetention(db, dataDir, { bytes: 50 }, NOW);
 	assert.equal(result.freedArtifactBytes, 100);
 	assert.equal(db.prepare("SELECT artifact_bytes FROM calls WHERE id = 'unremovable'").get()?.artifact_bytes, 100);
 	assert.equal(db.prepare("SELECT artifact_bytes FROM calls WHERE id = 'other'").get()?.artifact_bytes, null);
+	db.close();
+});
+
+test("recent orphan files count against the hard ceiling, including a zero cap", async (t) => {
+	const { db, dataDir } = tempSeed(t);
+	seed(db, dataDir, "failure", NOW - DAY, "failed", 20);
+	const orphan = join(dataDir, "calls/2026-01-01/orphan.json.zst");
+	writeFileSync(orphan, Buffer.alloc(10));
+	await runRetention(db, dataDir, { bytes: 0 }, NOW);
+	assert.equal(existsSync(orphan), false);
+	assert.equal(existsSync(join(dataDir, "calls/2026-01-01/failure.json.zst")), false);
+	assert.equal(db.prepare("SELECT state FROM calls WHERE id = 'failure'").get()?.state, "failed");
 	db.close();
 });
 

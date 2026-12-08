@@ -217,7 +217,7 @@ function buildLogsDb(path: string): void {
 	db.close();
 }
 
-test("imports request_logs into calls, attempts and artifacts", () => {
+test("imports request_logs into calls, attempts and artifacts", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-logs-import-"));
 	try {
 		const oldDb = join(dir, "old.db");
@@ -226,7 +226,7 @@ test("imports request_logs into calls, attempts and artifacts", () => {
 		buildOldDb(oldDb);
 		buildLogsDb(logsDb);
 
-		const counts = runImport({ fromDb: oldDb, fromLogs: logsDb, toDir, env: env() });
+		const counts = await runImport({ fromDb: oldDb, fromLogs: logsDb, toDir, env: env() });
 		assert.deepEqual(counts.logs, {
 			total: 4,
 			inserted: 3,
@@ -282,7 +282,7 @@ test("imports request_logs into calls, attempts and artifacts", () => {
 		db.close();
 
 		// Re-running is a no-op: same rows, no duplicate artifacts.
-		const again = runImport({ fromDb: oldDb, fromLogs: logsDb, toDir, env: env() });
+		const again = await runImport({ fromDb: oldDb, fromLogs: logsDb, toDir, env: env() });
 		assert.equal(again.logs.inserted, 0);
 		assert.equal(again.logs.unchanged, 3);
 		const db2 = new DatabaseSync(join(toDir, "switchyard.db"), { readOnly: true });

@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Account } from "../domain/account.ts";
 import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
 import type { AccountId } from "../domain/ids.ts";
+import { createArtifactCapture, MAX_ARTIFACT_ATTEMPTS } from "../logs/capture.ts";
 import { InvalidGrantError, credentialFor } from "../credentials/store.ts";
 import { EgressUnavailableError } from "../net/egress.ts";
 import { defaultOAuthFetch } from "../oauth/http.ts";
@@ -63,15 +64,6 @@ export type LoopResult =
 	| { kind: "cancelled" };
 const ERROR_BODY_LIMIT = 256 * 1024;
 
-function withoutMediaBytes(value: unknown, key = ""): unknown {
-	if (typeof value === "string") {
-		return key === "audio" || value.startsWith("data:") ? `[omitted ${value.length} base64 chars]` : value;
-	}
-	if (Array.isArray(value)) return value.map((entry) => withoutMediaBytes(entry));
-	if (typeof value !== "object" || value === null) return value;
-	return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, withoutMediaBytes(entry, name)]));
-}
-
 export async function runAttempts(options: {
 	deps: PipelineDeps;
 	prepared: Prepared;
@@ -118,8 +110,10 @@ export async function runAttempts(options: {
 		};
 	}
 
-	const artifactBody = prepared.operation === undefined ? body : withoutMediaBytes(body);
-	const upstreamArtifact = prepared.operation === undefined ? upstreamBody : withoutMediaBytes(upstreamBody);
+	const media = prepared.operation !== undefined;
+	const capture = createArtifactCapture();
+	const artifactBody = media ? capture(body, true) : body;
+	const upstreamArtifact = media ? capture(upstreamBody, true) : upstreamBody;
 	deps.recorder.begin(call);
 	if (input.signal.aborted) {
 		finishCall(deps, prepared, "cancelled", {}, null, { raw: null, account: null, firstByteAt: null });
@@ -456,10 +450,12 @@ export async function runAttempts(options: {
 		// The queue is the model's, not the key's: do not bench the key.
 		const queueFull = isModelQueueFull(outcome);
 		const benched = terminalHttpError || queueFull || egressDown ? null : applyOutcome(outcome, account);
-		artifactAttempts.push({
-			upstreamRequest: upstreamArtifact,
-			upstreamResponse: outcomeArtifact(outcome),
-		});
+		if (artifactAttempts.length < MAX_ARTIFACT_ATTEMPTS) {
+			artifactAttempts.push({
+				upstreamRequest: upstreamArtifact,
+				upstreamResponse: capture(outcomeArtifact(outcome)),
+			});
+		}
 		deps.recorder.addAttempt(call.id, {
 			accountId: account.id,
 			accountLabel: account.label,

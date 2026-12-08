@@ -3,9 +3,12 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
+import type { CallArtifact } from "../../src/domain/call.ts";
 import { accountId } from "../../src/domain/ids.ts";
 import { createCallRecorder, type CallRecorderEvent } from "../../src/logs/recorder.ts";
 import { MAX_CALL_ARTIFACT_SECTION_BYTES, prepareArtifactForStorage } from "../../src/logs/artifact.ts";
+import { getCallDetail } from "../../src/logs/query.ts";
+import { putSetting } from "../../src/storage/settings.ts";
 import { collectEvents, makeArtifact, makeCall, tempDirs, testAttempt } from "./helpers.ts";
 
 test("state transitions are written in order and emitted", async (t) => {
@@ -25,7 +28,7 @@ test("state transitions are written in order and emitted", async (t) => {
 	await recorder.flush();
 
 	const states = events.filter((e) => e.type === "upsert").map((e) => (e.type === "upsert" ? e.call.state : ""));
-	assert.deepEqual(states, ["pending", "streaming", "streaming", "done"]);
+	assert.deepEqual(states, ["pending", "streaming", "streaming", "done", "done"]);
 
 	const last = events.at(-1);
 	assert.equal(last?.type, "upsert");
@@ -96,6 +99,104 @@ test("artifact is written 0600 under calls/YYYY-MM-DD and readable", async (t) =
 	assert.equal(row.artifact_path, rel);
 	assert.equal(typeof row.artifact_bytes, "number");
 	assert.equal(typeof row.artifact_sha256, "string");
+	db.close();
+});
+
+test("finish publishes metadata synchronously and notifies again only once the artifact is readable", async (t) => {
+	const { db, dataDir } = tempDirs(t);
+	const recorder = createCallRecorder({ db, dataDir, now: () => 1_700_000_100_000 });
+	const call = makeCall({ id: "async-ready" });
+	const states: Array<string | undefined> = [];
+	recorder.subscribe((event) => {
+		if (event.type === "upsert" && event.call.state === "done") {
+			states.push(getCallDetail(db, dataDir, event.call.id)?.artifactState);
+		}
+	});
+	recorder.begin(call);
+	assert.equal(recorder.finish(call.id, { state: "done" }, makeArtifact())?.state, "done");
+	assert.equal(getCallDetail(db, dataDir, call.id)?.artifactState, "none");
+	await recorder.close();
+	assert.deepEqual(states, ["none", "ready"]);
+	db.close();
+});
+
+test("a burst drops excess payload work but keeps every terminal row", async (t) => {
+	const { db, dataDir } = tempDirs(t);
+	const recorder = createCallRecorder({ db, dataDir, now: () => 1_700_000_100_000 });
+	const artifact = makeArtifact();
+	for (let i = 0; i < 64; i++) {
+		const call = makeCall({ id: `burst-${i}` });
+		recorder.begin(call);
+		recorder.finish(call.id, { state: "failed" }, artifact);
+	}
+	await recorder.flush();
+	const counts = db.prepare("SELECT COUNT(*) AS calls, COUNT(artifact_path) AS payloads FROM calls WHERE state = 'failed'").get() as { calls: number; payloads: number };
+	assert.equal(counts.calls, 64);
+	assert.ok(counts.payloads > 0 && counts.payloads < counts.calls, `published ${counts.payloads} payloads`);
+	db.close();
+});
+
+test("publishes no failed artifact larger than the cap between retention passes", async (t) => {
+	const { db, dataDir } = tempDirs(t);
+	const now = 1_700_000_100_000;
+	const recorder = createCallRecorder({ db, dataDir, now: () => now, retention: { bytes: 50 } });
+	const finish = (id: string, artifact: CallArtifact | null) => {
+		recorder.begin(makeCall({ id }));
+		recorder.finish(id, { state: "failed", endedAt: now }, artifact);
+	};
+	finish("initial-maintenance", null);
+	await recorder.flush();
+	finish("over-budget", makeArtifact());
+	await recorder.flush();
+	const detail = getCallDetail(db, dataDir, "over-budget");
+	assert.equal(detail?.call.state, "failed");
+	assert.equal(detail?.artifactState, "none");
+	db.close();
+});
+
+test("publish makes room for a new failure without crossing the byte cap", async (t) => {
+	const { db, dataDir } = tempDirs(t);
+	let now = 1_700_000_100_000;
+	const recorder = createCallRecorder({ db, dataDir, now: () => now });
+	const finish = (id: string) => {
+		recorder.begin(makeCall({ id, startedAt: now++ }));
+		recorder.finish(id, { state: "failed" }, makeArtifact());
+	};
+	finish("failed-a");
+	await recorder.flush();
+	const first = getCallDetail(db, dataDir, "failed-a");
+	assert.ok(first?.artifactBytes);
+	const cap = first.artifactBytes + 32;
+	putSetting(db, "logs.retentionBytes", cap);
+	finish("failed-b");
+	await recorder.flush();
+	assert.equal(getCallDetail(db, dataDir, "failed-a")?.artifactState, "none");
+	const second = getCallDetail(db, dataDir, "failed-b");
+	assert.equal(second?.artifactState, "ready");
+	assert.ok(second.artifactBytes && second.artifactBytes <= cap);
+	assert.equal(getCallDetail(db, dataDir, "failed-a")?.call.state, "failed");
+	await recorder.close();
+	db.close();
+});
+
+test("capture bounds wide and oversized sections without losing the other sections", async (t) => {
+	const { db, dataDir } = tempDirs(t);
+	const recorder = createCallRecorder({ db, dataDir, now: () => 1_700_000_100_000 });
+	const call = makeCall({ id: "bounded-input" });
+	recorder.begin(call);
+	const sparse = new Array(10_000_000);
+	recorder.finish(call.id, { state: "done" }, makeArtifact({
+		clientRequest: { text: "x".repeat(3 * 1024 * 1024) },
+		attempts: [{ upstreamRequest: sparse, upstreamResponse: "small" }],
+		clientResponse: { text: "kept" },
+	}));
+	await recorder.flush();
+	const marker = "[omitted: call log artifact size limit exceeded]";
+	assert.deepEqual(getCallDetail(db, dataDir, call.id)?.artifact, {
+		clientRequest: marker,
+		attempts: [{ upstreamRequest: marker, upstreamResponse: "small" }],
+		clientResponse: { text: "kept" },
+	});
 	db.close();
 });
 
@@ -173,7 +274,7 @@ test("oversized artifact sections get the omission marker", () => {
 	assert.equal(stored.attempts[0]?.upstreamResponse, "small");
 });
 
-test("retention bursts share one timer and one follow-up pass", (t) => {
+test("retention bursts share one timer and one follow-up pass", async (t) => {
 	const { db, dataDir } = tempDirs(t);
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	let now = 1_700_000_100_000;
@@ -196,6 +297,8 @@ test("retention bursts share one timer and one follow-up pass", (t) => {
 	};
 
 	finish("retention-initial");
+	assert.equal(deleteEvents.length, 0);
+	await recorder.flush();
 	assert.equal(deleteEvents.length, 1);
 
 	for (let i = 0; i < 100; i++) finish(`retention-burst-${i}`);
@@ -203,9 +306,12 @@ test("retention bursts share one timer and one follow-up pass", (t) => {
 
 	now += 60_000;
 	t.mock.timers.tick(60_000);
+	await recorder.flush();
 	assert.equal(deleteEvents.length, 2);
 
 	finish("retention-after-follow-up");
 	assert.equal(deleteEvents.length, 2);
+	await recorder.close();
+	assert.equal(deleteEvents.length, 3);
 	db.close();
 });

@@ -110,7 +110,6 @@ export async function main(): Promise<void> {
 		stopSampler();
 		await app.close();
 		await supervisor.stop();
-		await recorder.flush();
 		db.close();
 		process.exit(0);
 	};

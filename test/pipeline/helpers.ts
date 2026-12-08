@@ -167,11 +167,15 @@ export function makeHarness(
 	executors: ReadonlyMap<ProviderId, Executor> | Executor[],
 ): Harness {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-pipeline-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const db = openDb(join(dir, "switchyard.sqlite"));
 	const dataDir = join(dir, "data");
 	const secrets = loadSecretBox(TEST_SECRET_ENV);
 	const recorder = createCallRecorder({ db, dataDir });
+	t.after(async () => {
+		await recorder.close();
+		db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
 	const bindings = createBindingCache({ ttlMs: () => 300_000 });
 	const map = Array.isArray(executors)
 		? new Map(executors.map((executor) => [executor.provider, executor]))

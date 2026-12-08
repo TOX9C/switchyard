@@ -105,8 +105,9 @@ export async function pumpStream(options: {
 		wroteClientEvent = true;
 		lastClientActivity = now();
 		if (clientLength < limit) {
-			clientEvents.push(event);
-			clientLength += event.data.length + (event.event?.length ?? 0);
+			const size = 1 + event.data.length + (event.event?.length ?? 0);
+			if (size <= limit - clientLength) clientEvents.push(event);
+			clientLength += size;
 		}
 		options.onClientEvent?.();
 	};
@@ -156,9 +157,15 @@ export async function pumpStream(options: {
 				options.onFirstByte?.();
 			}
 			if (rawLength < limit) {
-				const raw = formatSse(value);
-				rawParts.push(raw);
-				rawLength += raw.length;
+				const remaining = limit - rawLength;
+				// Avoid formatting an event that cannot fit even without SSE prefixes.
+				if (value.data.length + (value.event?.length ?? 0) > remaining) {
+					rawLength = limit;
+				} else {
+					const raw = formatSse(value);
+					if (raw.length <= remaining) rawParts.push(raw);
+					rawLength = raw.length <= remaining ? rawLength + raw.length : limit;
+				}
 			}
 			const upstreamError = upstreamSseError(value.data, options.forwardUpstreamError === true);
 			if (upstreamError !== null) {

@@ -71,6 +71,23 @@ test("pumpStream cuts a stalled upstream after the idle timeout and cancels it",
 	assert.equal(cancelled, true);
 });
 
+test("a frame too large for artifact capture still reaches the client", async () => {
+	const upstream = sseUpstream(`${openAIChunk("x".repeat(4096))}${SSE_DONE}`);
+	const sink = collectSink();
+	const result = await pumpStream({
+		upstream: upstream.body!,
+		translator: openaiChatTranslator.stream({ model: "m", stream: true }),
+		sink,
+		signal: new AbortController().signal,
+		artifactLimit: 256,
+	});
+	assert.equal(result.terminated, true);
+	assert.equal(result.wroteClientEvent, true);
+	assert.ok(sink.events.some((event) => event.data.includes("x".repeat(4096))));
+	assert.equal(result.rawText, "");
+	assert.deepEqual(result.clientEvents, []);
+});
+
 test("reasoning-only stall retries on the next account and the client gets a full answer", async (t) => {
 	const executor = stubExecutor("nvidia", ({ account }) => {
 		if (account.id === "acct-a") return stallingUpstream(reasoningChunk("let me think"));

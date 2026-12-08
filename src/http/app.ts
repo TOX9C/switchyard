@@ -47,6 +47,7 @@ export type AppDeps = PipelineDeps & {
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	const app = buildServer({ allowedHosts: deps.allowedHosts ?? [] });
+	app.addHook("onClose", () => deps.recorder.close());
 	const pipeline = deps.pipeline ?? createPipeline(deps);
 	if (deps.codexWebSockets === true) installCodexWebSockets(app, deps.db, pipeline, deps.allowedHosts ?? [], deps.codexSocket);
 	await app.register(v1Routes(pipeline));

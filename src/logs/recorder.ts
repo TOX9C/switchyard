@@ -2,6 +2,7 @@
 // at start, updated per state change, artifact published after the call ends,
 // throttled retention after each save), reshaped to the CallRecorder contract
 // and SSE subscribers instead of polling.
+import { Worker } from "node:worker_threads";
 import type { DatabaseSync } from "node:sqlite";
 import type { Attempt, Call, CallArtifact, CallState } from "../domain/call.ts";
 import {
@@ -15,10 +16,13 @@ import {
 } from "./rows.ts";
 import {
 	artifactRelativePath,
-	prepareArtifactForStorage,
+	type CompressedArtifact,
 	writeArtifactFile,
 } from "./artifact.ts";
+import { captureArtifactJob, type ArtifactJob } from "./capture.ts";
 import {
+	evictArtifactBytes,
+	resolveRetention,
 	runRetention,
 	type RetentionOverrides,
 } from "./retention.ts";
@@ -43,17 +47,52 @@ export type CallRecorder = {
 	finish(id: string, final: CallFinish, artifact: CallArtifact | null): Call | null;
 	subscribe(listener: (event: CallRecorderEvent) => void): () => void;
 	flush(): Promise<void>;
+	close(): Promise<void>;
 };
 
 const RETENTION_THROTTLE_MS = 60_000;
+const MAX_PENDING_ARTIFACTS = 8;
+
+function compressInWorker(worker: Worker, job: ArtifactJob): Promise<CompressedArtifact | null> {
+	const { promise, resolve, reject } = Promise.withResolvers<CompressedArtifact | null>();
+	const cleanup = () => {
+		worker.off("message", onMessage);
+		worker.off("exit", onExit);
+		worker.unref();
+	};
+	const onMessage = (result: CompressedArtifact | null) => {
+		cleanup();
+		resolve(result);
+	};
+	const onExit = () => {
+		cleanup();
+		reject(new Error("artifact worker exited"));
+	};
+	worker.once("message", onMessage);
+	worker.once("exit", onExit);
+	worker.ref();
+	try {
+		worker.postMessage(job);
+	} catch (error) {
+		cleanup();
+		reject(error);
+	}
+	return promise;
+}
 
 export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 	const { db, dataDir } = options;
 	const now = options.now ?? (() => Date.now());
 	const listeners = new Set<(event: CallRecorderEvent) => void>();
-	const pendingWrites = new Set<Promise<void>>();
+	// ponytail: one serial lane owns the budget ledger and all file mutations.
+	let background = Promise.resolve();
+	let pendingArtifacts = 0;
+	let worker: Worker | null = null;
+	let closePromise: Promise<void> | null = null;
+	// null until the first sweep (or after an uncertain write); fail closed.
+	let storedBytes: number | null = null;
 	let lastRetentionAt = Number.NEGATIVE_INFINITY;
-	let retentionInFlight = false;
+	let retentionQueued = false;
 	let retentionTimer: NodeJS.Timeout | null = null;
 
 	function emit(event: CallRecorderEvent): void {
@@ -85,57 +124,99 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 		}
 	}
 
+	function enqueue(task: () => Promise<void>, failure: string): void {
+		background = background.then(task).catch((error: unknown) => {
+			console.error(`[logs] ${failure}:`, error instanceof Error ? error.message : error);
+		});
+	}
+
+	function getWorker(): Worker {
+		if (worker !== null) return worker;
+		const thread = new Worker(new URL("./artifact-worker.ts", import.meta.url));
+		// Worker errors are followed by exit, which rejects any in-flight job.
+		thread.on("error", () => {});
+		thread.once("exit", () => { worker = null; });
+		worker = thread;
+		return thread;
+	}
+
 	function scheduleArtifactWrite(call: Call, artifact: CallArtifact): void {
-		const write = (async () => {
+		if (pendingArtifacts >= MAX_PENDING_ARTIFACTS) return;
+		let job: ArtifactJob | null;
+		try {
+			job = captureArtifactJob(call, artifact);
+		} catch {
+			return; // A payload that cannot be snapshotted must not break the call.
+		}
+		if (job === null) return;
+		const { id, startedAt } = call;
+		pendingArtifacts++;
+		enqueue(async () => {
 			try {
-				const relativePath = artifactRelativePath(call.startedAt, call.id);
-				const stored = prepareArtifactForStorage(call, artifact);
-				const result = writeArtifactFile(dataDir, relativePath, stored);
-				setArtifact(db, call.id, result.relativePath, result.bytes, result.sha256);
-			} catch (error) {
-				console.error(
-					`[logs] failed to write call artifact for ${call.id}:`,
-					error instanceof Error ? error.message : error,
-				);
+				if (storedBytes === null || !callExists(db, id)) return;
+				const payload = await compressInWorker(getWorker(), job);
+				if (payload === null) throw new Error("could not encode payload");
+				const { bytes: cap } = resolveRetention(db, options.retention);
+				const bytes = payload.compressed.byteLength;
+				const reserve = bytes <= cap ? bytes : 0;
+				const { evictedIds, freedBytes } = await evictArtifactBytes(db, dataDir, storedBytes + reserve - cap);
+				storedBytes -= freedBytes;
+				for (const evictedId of evictedIds) emitUpsert(evictedId);
+				if (reserve === 0 || storedBytes + reserve > cap) return;
+				const relativePath = artifactRelativePath(startedAt, id);
+				const prior = db.prepare("SELECT artifact_path, artifact_bytes FROM calls WHERE id = ?").get(id);
+				const replaced = prior?.artifact_path === relativePath ? Number(prior.artifact_bytes ?? 0) : 0;
+				try {
+					await writeArtifactFile(dataDir, relativePath, payload.compressed);
+					setArtifact(db, id, relativePath, bytes, payload.sha256);
+				} catch (error) {
+					// A failed publish may have left a temp file or an unindexed file.
+					storedBytes = null;
+					throw error;
+				}
+				storedBytes += bytes - replaced;
+				emitUpsert(id);
+			} finally {
+				pendingArtifacts--;
 			}
-		})();
-		pendingWrites.add(write);
-		void write.then(
-			() => pendingWrites.delete(write),
-			() => pendingWrites.delete(write),
-		);
+		}, `failed to write call artifact for ${id}`);
 	}
 
 	function scheduleRetention(): void {
-		if (retentionTimer !== null) return;
+		if (retentionQueued || retentionTimer !== null) return;
 		const elapsed = now() - lastRetentionAt;
 		if (elapsed >= RETENTION_THROTTLE_MS) {
-			void runRetentionPass();
+			queueRetention();
 			return;
 		}
 		retentionTimer = setTimeout(() => {
 			retentionTimer = null;
-			void runRetentionPass();
+			queueRetention();
 		}, RETENTION_THROTTLE_MS - elapsed).unref();
 	}
 
-	function runRetentionPass(): void {
-		if (retentionInFlight) return;
-		retentionInFlight = true;
-		try {
+	function queueRetention(): void {
+		retentionQueued = true;
+		enqueue(async () => {
 			lastRetentionAt = now();
-			const result = runRetention(db, dataDir, options.retention ?? {}, now());
-			if (result.deletedIds.length > 0) {
-				emit({ type: "delete", ids: result.deletedIds });
+			storedBytes = null;
+			try {
+				const result = await runRetention(db, dataDir, options.retention, lastRetentionAt);
+				storedBytes = result.indexedBytes + result.orphanBytes;
+				if (result.deletedIds.length > 0) emit({ type: "delete", ids: result.deletedIds });
+				for (const id of result.evictedIds) emitUpsert(id);
+			} finally {
+				retentionQueued = false;
 			}
-		} catch (error) {
-			console.error(
-				"[logs] retention pass failed:",
-				error instanceof Error ? error.message : error,
-			);
-		} finally {
-			retentionInFlight = false;
-		}
+		}, "retention pass failed");
+	}
+
+	async function flush(): Promise<void> {
+		let current;
+		do {
+			current = background;
+			await current;
+		} while (current !== background);
 	}
 
 	cancelStaleCalls();
@@ -164,20 +245,32 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 		finish(id, final, artifact) {
 			if (!callExists(db, id)) return null;
 			if (!updateCall(db, id, final)) return null;
+			// Commit terminal metadata before either the live update or artifact handoff.
 			const call = readCall(db, id);
-			emitUpsert(id);
-			if (call !== null && artifact !== null) scheduleArtifactWrite(call, artifact);
-			scheduleRetention();
+			if (call !== null) emit({ type: "upsert", call });
+			if (closePromise === null) {
+				scheduleRetention();
+				if (call !== null && artifact !== null) scheduleArtifactWrite(call, artifact);
+			}
 			return call;
 		},
 		subscribe(listener) {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
-		async flush() {
-			while (pendingWrites.size > 0) {
-				await Promise.allSettled([...pendingWrites]);
+		flush,
+		close() {
+			if (closePromise !== null) return closePromise;
+			if (retentionTimer !== null) {
+				clearTimeout(retentionTimer);
+				retentionTimer = null;
+				if (!retentionQueued) queueRetention();
 			}
+			closePromise = flush().then(async () => {
+				await worker?.terminate();
+				listeners.clear();
+			});
+			return closePromise;
 		},
 	};
 }

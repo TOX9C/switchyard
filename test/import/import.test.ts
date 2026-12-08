@@ -111,14 +111,14 @@ function dumpTables(dbPath: string): Record<string, unknown> {
 	return out;
 }
 
-test("imports providers, accounts and credentials from the old database", () => {
+test("imports providers, accounts and credentials from the old database", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-import-"));
 	try {
 		const oldDb = join(dir, "old.db");
 		const toDir = join(dir, "new-data");
 		buildOldDb(oldDb);
 
-		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
+		const counts = await runImport({ fromDb: oldDb, toDir, env: env() });
 		// "amd" is a dropped provider: its provider row, config and both
 		// credential rows are skipped; usage history still imports verbatim.
 		assert.deepEqual(counts.providers, { total: 3, inserted: 2, unchanged: 0, skipped: 1 });
@@ -183,18 +183,18 @@ test("imports providers, accounts and credentials from the old database", () => 
 	}
 });
 
-test("running the import twice changes nothing", () => {
+test("running the import twice changes nothing", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-import-"));
 	try {
 		const oldDb = join(dir, "old.db");
 		const toDir = join(dir, "new-data");
 		buildOldDb(oldDb);
 
-		runImport({ fromDb: oldDb, toDir, env: env() });
+		await runImport({ fromDb: oldDb, toDir, env: env() });
 		const dbPath = join(toDir, "switchyard.db");
 		const before = dumpTables(dbPath);
 
-		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
+		const counts = await runImport({ fromDb: oldDb, toDir, env: env() });
 		assert.deepEqual(counts.providers.inserted, 0);
 		assert.deepEqual(counts.accounts.inserted, 0);
 		assert.deepEqual(counts.accounts.unchanged, 3);
@@ -207,7 +207,7 @@ test("running the import twice changes nothing", () => {
 	}
 });
 
-test("imports quota_history into quota_samples", () => {
+test("imports quota_history into quota_samples", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-import-quota-"));
 	try {
 		const oldDb = join(dir, "old.db");
@@ -226,7 +226,7 @@ test("imports quota_history into quota_samples", () => {
 		ins.run("opencode:monthly", "missing/conn", t2, 0.9);
 		old.close();
 
-		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
+		const counts = await runImport({ fromDb: oldDb, toDir, env: env() });
 		assert.deepEqual(counts.quota, { total: 3, inserted: 2, skippedNoAccount: 1 });
 
 		const db = new DatabaseSync(join(toDir, "switchyard.db"), { readOnly: true });
@@ -258,7 +258,7 @@ test("imports quota_history into quota_samples", () => {
 		db.close();
 
 		// Re-running keeps the same rows (INSERT OR IGNORE on the unique key).
-		const again = runImport({ fromDb: oldDb, toDir, env: env() });
+		const again = await runImport({ fromDb: oldDb, toDir, env: env() });
 		assert.deepEqual(again.quota, { total: 3, inserted: 0, skippedNoAccount: 1 });
 		const db2 = new DatabaseSync(join(toDir, "switchyard.db"), { readOnly: true });
 		const n = (db2.prepare("SELECT COUNT(*) AS n FROM quota_samples").get() as { n: number }).n;
