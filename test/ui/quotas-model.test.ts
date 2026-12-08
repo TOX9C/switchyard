@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	accountWindows,
-	buildChartGeometry,
+	dateWindow,
+	dayLabel,
+	dayTime,
+	DEFAULT_PREFS,
 	formatCountdown,
-	groupByProvider,
 	healthCounts,
 	levelOf,
+	parsePrefs,
 	poolName,
 	poolRemaining,
+	poolTitle,
+	providerAccent,
+	providerTabs,
 	resetText,
+	windowDays,
+	windowText,
 } from "../../ui/screens/quotas-model.ts";
 import type { PoolProjection, QuotaAccountView } from "../../ui/api/types.ts";
 
@@ -27,6 +34,7 @@ function pool(used: Array<number | null>, overrides: Partial<PoolProjection> = {
 		burnPerHour: null,
 		emptyAt: null,
 		nextResetAt: null,
+		periodMs: 7 * 24 * HOUR,
 		accounts: used.map((u, i) => ({ accountId: `a${i}`, usedFraction: u, burnPerHour: null, resetAt: null })),
 		...overrides,
 	};
@@ -42,20 +50,6 @@ test("pool names drop the provider prefix and read as words", () => {
 	assert.equal(poolName("codex:codex:weekly", "codex"), "Codex weekly");
 	assert.equal(poolName("five_hour", "claude-code"), "Five hour");
 	assert.equal(poolName("", "claude-code"), "claude-code");
-});
-
-test("groupByProvider keeps one section per provider, sorted by name, items in order", () => {
-	const items = [
-		{ providerId: "codex", n: 1 },
-		{ providerId: "antigravity", n: 2 },
-		{ providerId: "codex", n: 3 },
-		{ providerId: "antigravity", n: 4 },
-	];
-	assert.deepEqual(groupByProvider(items, (id) => id), [
-		{ providerId: "antigravity", items: [{ providerId: "antigravity", n: 2 }, { providerId: "antigravity", n: 4 }] },
-		{ providerId: "codex", items: [{ providerId: "codex", n: 1 }, { providerId: "codex", n: 3 }] },
-	]);
-	assert.deepEqual(groupByProvider([], (id) => id), []);
 });
 
 test("pool remaining is the mean across accounts, never a sum over 100%", () => {
@@ -87,32 +81,50 @@ test("countdowns use the two largest units", () => {
 	assert.equal(resetText(NOW + HOUR, NOW), "Resets in 1h");
 });
 
-test("account windows collapse per-model windows to the binding one per pool", () => {
-	const account: QuotaAccountView = {
-		accountId: "a",
-		providerId: "antigravity",
-		label: "a",
-		latestAt: NOW,
-		windows: [
-			{ pool: "antigravity:gemini", model: "flash", usedFraction: 0.1, remaining: null, limit: null, resetAt: NOW + 5 * HOUR, at: NOW },
-			{ pool: "antigravity:gemini", model: "pro", usedFraction: 0.6, remaining: null, limit: null, resetAt: NOW + 2 * HOUR, at: NOW },
-			{ pool: "antigravity:gemini", model: null, usedFraction: null, remaining: null, limit: null, resetAt: NOW - HOUR, at: NOW },
-			{ pool: "antigravity:claude-gpt", model: null, usedFraction: 0, remaining: null, limit: null, resetAt: null, at: NOW },
-		],
-	};
-	const rows = accountWindows(account, NOW);
-	assert.deepEqual(rows.map((r) => r.pool), ["antigravity:claude-gpt", "antigravity:gemini"]);
-	const gemini = rows[1]!;
-	assert.ok(Math.abs((gemini.remaining ?? 0) - 0.4) < 1e-9);
-	assert.equal(gemini.resetAt, NOW + 2 * HOUR);
-	assert.deepEqual(gemini.models, ["flash", "pro"]);
+test("card titles name the provider once", () => {
+	assert.equal(poolTitle("codex:codex:5h", "codex", "Codex"), "Codex 5-hour");
+	assert.equal(poolTitle("antigravity:gemini:weekly", "antigravity", "Antigravity"), "Antigravity · Gemini weekly");
 });
 
-test("history chart marks now, reset and a projection inside the plot", () => {
-	const p = pool([0.5], { burnPerHour: 1, nextResetAt: NOW + 24 * HOUR });
-	const geom = buildChartGeometry([{ at: NOW - 48 * HOUR, share: 1 }, { at: NOW - HOUR, share: 0.5 }], p, NOW);
-	assert.ok(geom !== null);
-	assert.ok(geom.resetX !== null && geom.resetX > geom.nowX);
-	assert.match(geom.projection ?? "", /^M /);
-	assert.equal(buildChartGeometry([], p, NOW), null);
+test("provider accents fall back to the app accent", () => {
+	assert.equal(providerAccent("claude-code"), "var(--orange)");
+	assert.equal(providerAccent("antigravity"), "var(--teal)");
+	assert.equal(providerAccent("nobody"), "var(--accent)");
+});
+
+test("provider tabs count accounts and sort by display name", () => {
+	const account = (accountId: string, providerId: string): QuotaAccountView => ({ accountId, providerId, label: null, latestAt: NOW, windows: [] });
+	const pools = [pool([0], { providerId: "codex" }), pool([0], { providerId: "zeta" })];
+	const accounts = [account("c1", "codex"), account("c2", "codex"), account("g1", "antigravity")];
+	const label = (id: string) => ({ codex: "Codex", antigravity: "Antigravity", zeta: "Alpha" })[id] ?? id;
+	assert.deepEqual(providerTabs(pools, accounts, label), [
+		{ providerId: "zeta", accounts: 0 },
+		{ providerId: "antigravity", accounts: 1 },
+		{ providerId: "codex", accounts: 2 },
+	]);
+});
+
+test("the date window spans 14 whole days from three days before today", () => {
+	const now = new Date(2026, 11, 8, 15, 30).getTime();
+	const w = dateWindow(now, 0);
+	assert.equal(w.start, new Date(2026, 11, 5).getTime());
+	assert.equal(w.end, new Date(2026, 11, 19).getTime());
+	assert.equal(windowText(w), "Dec 5 to Dec 18");
+	assert.equal(windowDays(w).length, 14);
+	assert.equal(dayLabel(w.start), "Sat 5");
+	assert.equal(dateWindow(now, -1).start, new Date(2026, 10, 28).getTime());
+	assert.equal(dateWindow(now, 1).end, new Date(2026, 11, 26).getTime());
+	assert.equal(dayTime(new Date(2026, 11, 13, 16, 40).getTime()), "Sun 4:40 PM");
+});
+
+test("saved view settings fall back field by field", () => {
+	assert.deepEqual(parsePrefs(null), DEFAULT_PREFS);
+	assert.deepEqual(parsePrefs({ tab: "codex", mode: "drain", burnHours: 6, future: "none", accounts: true }), {
+		tab: "codex",
+		mode: "drain",
+		burnHours: 6,
+		future: "none",
+		accounts: true,
+	});
+	assert.deepEqual(parsePrefs({ tab: 4, mode: "x", burnHours: 2, future: "all", accounts: "yes" }), DEFAULT_PREFS);
 });

@@ -4,12 +4,14 @@ import type { QuotaRefreshResult, QuotaSnapshot } from "./types.ts";
 export type PoolSharePoint = { at: number; share: number };
 export type PoolSeries = { points: PoolSharePoint[]; stepMs: number };
 
-export function getQuota(signal?: AbortSignal): Promise<QuotaSnapshot> {
-	return get<QuotaSnapshot>("/api/quota", signal);
+// burnHours is the burn-rate window the server measures pools over: 1, 3 or
+// 6, server default 3 when omitted.
+export function getQuota(burnHours?: number, signal?: AbortSignal): Promise<QuotaSnapshot> {
+	return get<QuotaSnapshot>(`/api/quota${qs({ burnHours })}`, signal);
 }
 
-export function refreshQuota(): Promise<QuotaRefreshResult> {
-	return post<QuotaRefreshResult>("/api/quota/refresh", {});
+export function refreshQuota(burnHours?: number): Promise<QuotaRefreshResult> {
+	return post<QuotaRefreshResult>(`/api/quota/refresh${qs({ burnHours })}`, {});
 }
 
 export function getPoolSeries(

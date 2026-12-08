@@ -25,6 +25,7 @@ function pool(over: Partial<PoolProjection> & { used: (number | null)[] }): Pool
 		burnPerHour: null,
 		emptyAt: null,
 		nextResetAt: null,
+		periodMs: 7 * 24 * HOUR,
 		accounts: used.map((u, i) => ({ accountId: `a${i}`, usedFraction: u, burnPerHour: null, resetAt: null })),
 		...rest,
 	};

@@ -98,3 +98,30 @@ test("POST /api/quota/refresh reports sampler errors", async () => {
 	assert.equal(body.errors.length, 1);
 	await app.close();
 });
+
+test("GET /api/quota measures burn over the burnHours window and falls back to 3h", async () => {
+	const { app, db } = buildApp();
+	// Used climbs 0 (NOW-5h) -> 0.1 (NOW-2h) -> 0.4 (NOW).
+	insertQuotaSamples(db, "claude-code", "claude-code--main--oauth", NOW - 5 * 3_600_000, [
+		{ pool: "claude-code:5-hour", model: null, usedFraction: 0, remaining: 1, limit: null, resetAt: NOW + 3_600_000 },
+	]);
+	insertQuotaSamples(db, "claude-code", "claude-code--main--oauth", NOW - 2 * 3_600_000, [
+		{ pool: "claude-code:5-hour", model: null, usedFraction: 0.1, remaining: 0.9, limit: null, resetAt: NOW + 3_600_000 },
+	]);
+	const burn = async (query: string) => {
+		const res = await app.inject({ method: "GET", url: `/api/quota${query}` });
+		assert.equal(res.statusCode, 200);
+		const body = res.json() as { pools: Array<{ pool: string; burnPerHour: number | null; periodMs: number | null }> };
+		const pool = body.pools.find((p) => p.pool === "claude-code:5-hour")!;
+		assert.equal(pool.periodMs, 5 * 3_600_000);
+		return pool.burnPerHour;
+	};
+	assert.equal(await burn("?burnHours=1"), 30);
+	assert.equal(await burn("?burnHours=3"), 13.33);
+	assert.equal(await burn("?burnHours=6"), 8);
+	assert.equal(await burn("?burnHours=7"), 13.33);
+	assert.equal(await burn("?burnHours=abc"), 13.33);
+	assert.equal(await burn(""), 13.33);
+	await app.close();
+	db.close();
+});

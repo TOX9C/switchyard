@@ -123,6 +123,12 @@
 	background: color-mix(in srgb, var(--glass) 70%, var(--fill));
 }
 
+.btn-secondary[aria-pressed="true"],
+.btn-secondary[aria-pressed="true"]:hover:not(:disabled) {
+	color: var(--accent-text);
+	background: var(--accent-soft);
+}
+
 .btn-plain {
 	color: var(--accent-text);
 	background: transparent;

@@ -65,12 +65,22 @@ function accountViews(samples: QuotaSample[], db: DatabaseSync): QuotaAccountVie
 	return views.sort((a, b) => a.accountId.localeCompare(b.accountId));
 }
 
-function snapshot(deps: QuotaApiDeps): { now: number; accounts: QuotaAccountView[]; pools: PoolProjection[] } {
+const BURN_HOURS = [1, 3, 6] as const;
+const DEFAULT_BURN_HOURS = 3;
+
+// The burn-rate window from `?burnHours=`; anything but 1, 3 or 6 reads as 3.
+function burnWindowMs(query: unknown): number {
+	const raw = typeof query === "object" && query !== null ? (query as Record<string, unknown>).burnHours : undefined;
+	const hours = Number(raw);
+	return (BURN_HOURS.find((h) => h === hours) ?? DEFAULT_BURN_HOURS) * 3_600_000;
+}
+
+function snapshot(deps: QuotaApiDeps, burnMs: number): { now: number; accounts: QuotaAccountView[]; pools: PoolProjection[] } {
 	const now = (deps.now ?? (() => Date.now()))();
 	return {
 		now,
 		accounts: accountViews(latestQuotaSamples(deps.db), deps.db),
-		pools: projectPools(deps.db, now),
+		pools: projectPools(deps.db, now, burnMs),
 	};
 }
 
@@ -91,7 +101,7 @@ export function quotaApi(deps: QuotaApiDeps): (app: FastifyInstance) => Promise<
 		return sampler;
 	};
 	return async (app: FastifyInstance) => {
-		app.get("/api/quota", async () => snapshot(deps));
+		app.get("/api/quota", async (request) => snapshot(deps, burnWindowMs(request.query)));
 		app.get("/api/quota/series", async (request) => {
 			const q = request.query as Record<string, unknown>;
 			const providerId = typeof q.providerId === "string" ? q.providerId : "";
@@ -107,9 +117,9 @@ export function quotaApi(deps: QuotaApiDeps): (app: FastifyInstance) => Promise<
 			const stepMs = Math.max(60_000, Math.ceil((span * 3_600_000) / 200));
 			return { points: poolShareSeries(deps.db, providerId, pool, fromAt, stepMs, now), stepMs };
 		});
-		app.post("/api/quota/refresh", async () => {
+		app.post("/api/quota/refresh", async (request) => {
 			const result = await getSampler().tick();
-			return { ...snapshot(deps), ok: result.errors.length === 0, windows: result.windows, errors: result.errors, accountsSampled: result.accounts };
+			return { ...snapshot(deps, burnWindowMs(request.query)), ok: result.errors.length === 0, windows: result.windows, errors: result.errors, accountsSampled: result.accounts };
 		});
 	};
 }

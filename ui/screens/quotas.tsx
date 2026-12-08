@@ -2,58 +2,35 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getQuota, refreshQuota } from "../api/quota.ts";
 import type { PoolProjection, QuotaSnapshot } from "../api/types.ts";
-import { Button, Card, Chip, EmptyState, Icon, Page, PopUpButton, providerLabel, SegmentedControl, Skeleton, toast } from "../components.tsx";
+import { Button, Card, Chip, EmptyState, Icon, Page, providerLabel, Skeleton, toast } from "../components.tsx";
 import { formatRelative } from "../format.ts";
 import { Banner } from "./usage-banner.tsx";
-import { AccountCard } from "./quotas-accounts.tsx";
-import { accountLevels, groupByProvider, healthCounts } from "./quotas-model.ts";
-import { PoolCard } from "./quotas-pool.tsx";
-import { ProviderSection } from "./quotas-section.tsx";
+import { PoolCard } from "./quotas-card.tsx";
+import { dateWindow, healthCounts, parsePrefs, poolName, providerTabs, type ViewPrefs } from "./quotas-model.ts";
+import { ProviderTabs, QuotaToolbar } from "./quotas-toolbar.tsx";
 
-const OPEN_KEY = "switchyard.quotas.open";
+const PREFS_KEY = "switchyard.quotas.view";
 const TICK_MS = 30_000;
+const CARDS_ID = "q-cards";
 
-const VIEWS = [
-	{ value: "pools", label: "Pools" },
-	{ value: "accounts", label: "Accounts" },
-] as const;
-type View = (typeof VIEWS)[number]["value"];
-
-function poolKey(pool: PoolProjection): string {
-	return `${pool.providerId}:${pool.pool}`;
-}
-
-function sectionKey(providerId: string): string {
-	return `section:${providerId}`;
-}
-
-function plural(n: number, word: string): string {
-	return `${n} ${word}${n === 1 ? "" : "s"}`;
-}
-
-function loadOpenMap(): Record<string, boolean> {
+function loadPrefs(): ViewPrefs {
 	try {
-		const raw = localStorage.getItem(OPEN_KEY);
-		if (raw === null) return {};
-		const parsed: unknown = JSON.parse(raw);
-		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-		const out: Record<string, boolean> = {};
-		for (const [k, v] of Object.entries(parsed)) if (typeof v === "boolean") out[k] = v;
-		return out;
+		const raw = localStorage.getItem(PREFS_KEY);
+		return parsePrefs(raw === null ? null : JSON.parse(raw));
 	} catch {
-		return {};
+		return parsePrefs(null);
 	}
 }
 
-function saveOpenMap(map: Record<string, boolean>): void {
+function savePrefs(prefs: ViewPrefs): void {
 	try {
-		localStorage.setItem(OPEN_KEY, JSON.stringify(map));
+		localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
 	} catch {
-		// Storage unavailable (private mode); open state just won't persist.
+		// Storage unavailable (private mode); the view just won't persist.
 	}
 }
 
-// Ticks so reset countdowns stay current without refetching.
+// Ticks so countdowns and the forecast's start stay current without refetching.
 function useNow(ms: number): number {
 	const [now, setNow] = useState(Date.now());
 	useEffect(() => {
@@ -63,10 +40,10 @@ function useNow(ms: number): number {
 	return now;
 }
 
-function Summary(props: { pools: readonly PoolProjection[]; label?: string }): JSX.Element {
+function Summary(props: { pools: readonly PoolProjection[] }): JSX.Element {
 	const c = healthCounts(props.pools);
 	return (
-		<div class="q-summary" aria-label={props.label ?? "Pool health"}>
+		<div class="q-summary" aria-label="Pool health">
 			<Chip tone="ok">{c.healthy} healthy</Chip>
 			{c.low > 0 && <Chip tone="warn">{c.low} low</Chip>}
 			{c.exhausted > 0 && <Chip tone="bad">{c.exhausted} exhausted</Chip>}
@@ -76,13 +53,20 @@ function Summary(props: { pools: readonly PoolProjection[]; label?: string }): J
 
 function LoadingState(): JSX.Element {
 	return (
-		<div class="q-grid">
-			{Array.from({ length: 4 }, (_, i) => (
+		<div class="q-cards">
+			{Array.from({ length: 2 }, (_, i) => (
 				<Card key={i}>
-					<Skeleton rows={5} height={14} />
+					<Skeleton rows={6} height={16} />
 				</Card>
 			))}
 		</div>
+	);
+}
+
+function byDisplayName(a: PoolProjection, b: PoolProjection): number {
+	return (
+		providerLabel(a.providerId).localeCompare(providerLabel(b.providerId)) ||
+		poolName(a.pool, a.providerId).localeCompare(poolName(b.pool, b.providerId))
 	);
 }
 
@@ -90,15 +74,14 @@ export function QuotasScreen(): JSX.Element {
 	const [snapshot, setSnapshot] = useState<QuotaSnapshot | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [refreshing, setRefreshing] = useState(false);
-	const [view, setView] = useState<View>("pools");
-	const [providerFilter, setProviderFilter] = useState("");
-	const [openMap, setOpenMap] = useState<Record<string, boolean>>(loadOpenMap);
+	const [prefs, setPrefs] = useState<ViewPrefs>(loadPrefs);
+	const [shift, setShift] = useState(0);
 	const [nonce, setNonce] = useState(0);
 	const now = useNow(TICK_MS);
 
 	useEffect(() => {
 		const ac = new AbortController();
-		getQuota(ac.signal)
+		getQuota(prefs.burnHours, ac.signal)
 			.then((s) => {
 				setSnapshot(s);
 				setError(null);
@@ -107,27 +90,28 @@ export function QuotasScreen(): JSX.Element {
 				if (!ac.signal.aborted) setError(e instanceof Error ? e.message : "Could not load quotas");
 			});
 		return () => ac.abort();
-	}, [nonce]);
+	}, [nonce, prefs.burnHours]);
 
-	const providers = useMemo(() => {
-		const set = new Set<string>();
-		for (const p of snapshot?.pools ?? []) set.add(p.providerId);
-		for (const a of snapshot?.accounts ?? []) set.add(a.providerId);
-		return [...set].sort();
-	}, [snapshot]);
+	useEffect(() => savePrefs(prefs), [prefs]);
+	const onPrefs = (patch: Partial<ViewPrefs>) => setPrefs((prev) => ({ ...prev, ...patch }));
 
-	const labels = useMemo(() => new Map((snapshot?.accounts ?? []).map((a) => [a.accountId, a.label ?? a.accountId])), [snapshot]);
-	const match = (providerId: string) => providerFilter === "" || providerId === providerFilter;
-	const pools = (snapshot?.pools ?? []).filter((p) => match(p.providerId));
-	const accounts = (snapshot?.accounts ?? [])
-		.filter((a) => match(a.providerId))
-		.sort((a, b) => (a.label ?? a.accountId).localeCompare(b.label ?? b.accountId));
-	const latest = (snapshot?.accounts ?? []).reduce((m, a) => Math.max(m, a.latestAt), 0);
+	const allPools = snapshot?.pools ?? [];
+	const allAccounts = snapshot?.accounts ?? [];
+	const tabs = useMemo(() => providerTabs(allPools, allAccounts, providerLabel), [snapshot]);
+	const tab = tabs.some((t) => t.providerId === prefs.tab) ? prefs.tab : "";
+	const pools = allPools.filter((p) => tab === "" || p.providerId === tab).sort(byDisplayName);
+	const accountCount = allAccounts.filter((a) => tab === "" || a.providerId === tab).length;
+	const labels = useMemo(() => new Map(allAccounts.map((a) => [a.accountId, a.label ?? a.accountId])), [snapshot]);
+	const latest = allAccounts.reduce((m, a) => Math.max(m, a.latestAt), 0);
+	const range = useMemo(() => dateWindow(now, shift), [now, shift]);
+	// Stats look at least as far ahead as the default window, so paging back
+	// does not shorten "Pool empty" and friends.
+	const horizon = Math.max(range.end, dateWindow(now, 0).end);
 
 	const onRefresh = async () => {
 		setRefreshing(true);
 		try {
-			const res = await refreshQuota();
+			const res = await refreshQuota(prefs.burnHours);
 			setSnapshot(res);
 			setError(null);
 			const base = `Sampled ${res.accountsSampled} accounts, ${res.windows} windows`;
@@ -140,20 +124,10 @@ export function QuotasScreen(): JSX.Element {
 		}
 	};
 
-	const toggleOpen = (key: string, open: boolean) => {
-		const next = { ...openMap, [key]: !open };
-		setOpenMap(next);
-		saveOpenMap(next);
-	};
-	const sectionOpen = (providerId: string) => openMap[sectionKey(providerId)] ?? true;
-	const poolGroups = groupByProvider(pools, providerLabel);
-	const accountGroups = groupByProvider(accounts, providerLabel);
-	const accountsIn = (providerId: string) => (snapshot?.accounts ?? []).filter((a) => a.providerId === providerId).length;
-
 	const subtitle =
 		snapshot === null
 			? undefined
-			: `${pools.length} pool${pools.length === 1 ? "" : "s"} across ${accounts.length} account${accounts.length === 1 ? "" : "s"}${latest > 0 ? ` · sampled ${formatRelative(latest, now)}` : ""}`;
+			: `${pools.length} pool${pools.length === 1 ? "" : "s"} across ${accountCount} account${accountCount === 1 ? "" : "s"}${latest > 0 ? ` · sampled ${formatRelative(latest, now)}` : ""}`;
 
 	return (
 		<Page
@@ -161,20 +135,9 @@ export function QuotasScreen(): JSX.Element {
 			subtitle={subtitle}
 			accessory={snapshot !== null && pools.length > 0 ? <Summary pools={pools} /> : undefined}
 			actions={
-				<>
-					<SegmentedControl label="View" options={VIEWS} value={view} onChange={setView} />
-					{providers.length > 1 && (
-						<PopUpButton label="Provider" value={providerFilter} onChange={setProviderFilter} active={providerFilter !== ""}>
-							<option value="">All providers</option>
-							{providers.map((p) => (
-								<option key={p} value={p}>{providerLabel(p)}</option>
-							))}
-						</PopUpButton>
-					)}
-					<Button variant="primary" size="sm" onClick={() => void onRefresh()} disabled={refreshing} title="Sample every account's quota now">
-						<Icon name="refresh" size={12} /> {refreshing ? "Sampling…" : "Sample now"}
-					</Button>
-				</>
+				<Button variant="primary" size="sm" onClick={() => void onRefresh()} disabled={refreshing} title="Sample every account's quota now">
+					<Icon name="refresh" size={12} /> {refreshing ? "Sampling…" : "Sample now"}
+				</Button>
 			}
 		>
 			{error !== null && (
@@ -184,7 +147,7 @@ export function QuotasScreen(): JSX.Element {
 			)}
 
 			{snapshot === null && error === null && <LoadingState />}
-			{snapshot !== null && pools.length === 0 && accounts.length === 0 && (
+			{snapshot !== null && allPools.length === 0 && allAccounts.length === 0 && (
 				<Card>
 					<EmptyState
 						icon="quota"
@@ -195,52 +158,22 @@ export function QuotasScreen(): JSX.Element {
 				</Card>
 			)}
 
-			{snapshot !== null && view === "pools" && pools.length > 0 && (
-				<div class="q-sections">
-					{poolGroups.map((g) => {
-						const open = sectionOpen(g.providerId);
-						return (
-							<ProviderSection
-								key={g.providerId}
-								providerId={g.providerId}
-								detail={`${plural(g.items.length, "pool")} · ${plural(accountsIn(g.providerId), "account")}`}
-								accessory={<Summary pools={g.items} label={`${providerLabel(g.providerId)} pool health`} />}
-								open={open}
-								onToggle={() => toggleOpen(sectionKey(g.providerId), open)}
-							>
-								<div class="q-grid">
-									{g.items.map((p) => {
-										const key = poolKey(p);
-										const levels = accountLevels(p.accounts);
-										const historyOpen = openMap[key] ?? levels.low + levels.out > 0;
-										return <PoolCard key={key} pool={p} labels={labels} now={now} historyOpen={historyOpen} onToggleHistory={() => toggleOpen(key, historyOpen)} />;
-									})}
-								</div>
-							</ProviderSection>
-						);
-					})}
+			{snapshot !== null && tabs.length > 0 && (
+				<div class="q-controls">
+					<ProviderTabs tabs={tabs} total={allAccounts.length} value={tab} onChange={(t) => onPrefs({ tab: t })} controls={CARDS_ID} />
+					<QuotaToolbar prefs={prefs} onPrefs={onPrefs} window={range} shift={shift} onShift={setShift} />
 				</div>
 			)}
-			{snapshot !== null && view === "accounts" && accounts.length > 0 && (
-				<div class="q-sections">
-					{accountGroups.map((g) => {
-						const open = sectionOpen(g.providerId);
-						return (
-							<ProviderSection
-								key={g.providerId}
-								providerId={g.providerId}
-								detail={plural(g.items.length, "account")}
-								open={open}
-								onToggle={() => toggleOpen(sectionKey(g.providerId), open)}
-							>
-								<div class="q-grid">
-									{g.items.map((a) => (
-										<AccountCard key={a.accountId} account={a} now={now} />
-									))}
-								</div>
-							</ProviderSection>
-						);
-					})}
+			{snapshot !== null && tabs.length > 0 && (
+				<div class="q-cards" id={CARDS_ID}>
+					{pools.map((p) => (
+						<PoolCard key={`${p.providerId}:${p.pool}`} pool={p} labels={labels} now={now} window={range} horizon={horizon} prefs={prefs} />
+					))}
+					{pools.length === 0 && (
+						<Card>
+							<EmptyState icon="quota" title={`No pools for ${providerLabel(tab)} yet`} sub="Its accounts have not reported a quota window." />
+						</Card>
+					)}
 				</div>
 			)}
 		</Page>
