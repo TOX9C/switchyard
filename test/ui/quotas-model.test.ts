@@ -4,6 +4,7 @@ import {
 	accountWindows,
 	buildChartGeometry,
 	formatCountdown,
+	groupByProvider,
 	healthCounts,
 	levelOf,
 	poolName,
@@ -37,8 +38,24 @@ test("pool names drop the provider prefix and read as words", () => {
 	assert.equal(poolName("antigravity:claude-gpt:5h", "antigravity"), "Claude + GPT 5-hour");
 	assert.equal(poolName("antigravity:other", "antigravity"), "Other");
 	assert.equal(poolName("codex:primary", "codex"), "Primary");
+	assert.equal(poolName("codex:codex:5h", "codex"), "Codex 5-hour");
+	assert.equal(poolName("codex:codex:weekly", "codex"), "Codex weekly");
 	assert.equal(poolName("five_hour", "claude-code"), "Five hour");
 	assert.equal(poolName("", "claude-code"), "claude-code");
+});
+
+test("groupByProvider keeps one section per provider, sorted by name, items in order", () => {
+	const items = [
+		{ providerId: "codex", n: 1 },
+		{ providerId: "antigravity", n: 2 },
+		{ providerId: "codex", n: 3 },
+		{ providerId: "antigravity", n: 4 },
+	];
+	assert.deepEqual(groupByProvider(items, (id) => id), [
+		{ providerId: "antigravity", items: [{ providerId: "antigravity", n: 2 }, { providerId: "antigravity", n: 4 }] },
+		{ providerId: "codex", items: [{ providerId: "codex", n: 1 }, { providerId: "codex", n: 3 }] },
+	]);
+	assert.deepEqual(groupByProvider([], (id) => id), []);
 });
 
 test("pool remaining is the mean across accounts, never a sum over 100%", () => {

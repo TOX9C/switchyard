@@ -7,6 +7,7 @@ import { listAccountsByProvider } from "../storage/accounts.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { readAntigravityQuota } from "./antigravity.ts";
 import { readClaudeCodeQuota } from "./claude-code.ts";
+import { readCodexQuota } from "./codex.ts";
 import { readOpencodeQuota } from "./opencode.ts";
 import { insertQuotaSamples, pruneQuotaSamplesIfDue, QUOTA_RETENTION_MS } from "./store.ts";
 import type { QuotaReader, QuotaWindow } from "./types.ts";
@@ -23,6 +24,7 @@ const READERS: Readonly<Record<string, ReaderEntry>> = {
 	antigravity: { reader: readAntigravityQuota },
 	agy: { reader: readAntigravityQuota },
 	"claude-code": { reader: readClaudeCodeQuota },
+	codex: { reader: readCodexQuota },
 	"opencode-go": { opencode: true },
 	"opencode-zen": { opencode: true },
 };

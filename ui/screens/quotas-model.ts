@@ -57,6 +57,21 @@ export function accountLevels(accounts: readonly PoolAccountProjection[]): { low
 	return { low, out };
 }
 
+export type ProviderGroup<T> = { readonly providerId: string; readonly items: readonly T[] };
+
+// One collapsible section per provider, ordered by display name; items keep
+// their incoming order within a section.
+export function groupByProvider<T extends { readonly providerId: string }>(
+	items: readonly T[],
+	label: (providerId: string) => string,
+): ProviderGroup<T>[] {
+	const byProvider = new Map<string, T[]>();
+	for (const item of items) byProvider.set(item.providerId, [...(byProvider.get(item.providerId) ?? []), item]);
+	return [...byProvider.entries()]
+		.map(([providerId, grouped]) => ({ providerId, items: grouped }))
+		.sort((a, b) => label(a.providerId).localeCompare(label(b.providerId)));
+}
+
 const FAMILY: Readonly<Record<string, string>> = {
 	claude: "Claude",
 	gpt: "GPT",

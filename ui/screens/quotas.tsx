@@ -6,8 +6,9 @@ import { Button, Card, Chip, EmptyState, Icon, Page, PopUpButton, providerLabel,
 import { formatRelative } from "../format.ts";
 import { Banner } from "./usage-banner.tsx";
 import { AccountCard } from "./quotas-accounts.tsx";
-import { accountLevels, healthCounts } from "./quotas-model.ts";
+import { accountLevels, groupByProvider, healthCounts } from "./quotas-model.ts";
 import { PoolCard } from "./quotas-pool.tsx";
+import { ProviderSection } from "./quotas-section.tsx";
 
 const OPEN_KEY = "switchyard.quotas.open";
 const TICK_MS = 30_000;
@@ -20,6 +21,14 @@ type View = (typeof VIEWS)[number]["value"];
 
 function poolKey(pool: PoolProjection): string {
 	return `${pool.providerId}:${pool.pool}`;
+}
+
+function sectionKey(providerId: string): string {
+	return `section:${providerId}`;
+}
+
+function plural(n: number, word: string): string {
+	return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
 function loadOpenMap(): Record<string, boolean> {
@@ -54,10 +63,10 @@ function useNow(ms: number): number {
 	return now;
 }
 
-function Summary(props: { pools: readonly PoolProjection[] }): JSX.Element {
+function Summary(props: { pools: readonly PoolProjection[]; label?: string }): JSX.Element {
 	const c = healthCounts(props.pools);
 	return (
-		<div class="q-summary" aria-label="Pool health">
+		<div class="q-summary" aria-label={props.label ?? "Pool health"}>
 			<Chip tone="ok">{c.healthy} healthy</Chip>
 			{c.low > 0 && <Chip tone="warn">{c.low} low</Chip>}
 			{c.exhausted > 0 && <Chip tone="bad">{c.exhausted} exhausted</Chip>}
@@ -131,11 +140,15 @@ export function QuotasScreen(): JSX.Element {
 		}
 	};
 
-	const toggleHistory = (pool: PoolProjection, open: boolean) => {
-		const next = { ...openMap, [poolKey(pool)]: !open };
+	const toggleOpen = (key: string, open: boolean) => {
+		const next = { ...openMap, [key]: !open };
 		setOpenMap(next);
 		saveOpenMap(next);
 	};
+	const sectionOpen = (providerId: string) => openMap[sectionKey(providerId)] ?? true;
+	const poolGroups = groupByProvider(pools, providerLabel);
+	const accountGroups = groupByProvider(accounts, providerLabel);
+	const accountsIn = (providerId: string) => (snapshot?.accounts ?? []).filter((a) => a.providerId === providerId).length;
 
 	const subtitle =
 		snapshot === null
@@ -183,20 +196,51 @@ export function QuotasScreen(): JSX.Element {
 			)}
 
 			{snapshot !== null && view === "pools" && pools.length > 0 && (
-				<div class="q-grid">
-					{pools.map((p) => {
-						const key = poolKey(p);
-						const levels = accountLevels(p.accounts);
-						const open = openMap[key] ?? levels.low + levels.out > 0;
-						return <PoolCard key={key} pool={p} labels={labels} now={now} historyOpen={open} onToggleHistory={() => toggleHistory(p, open)} />;
+				<div class="q-sections">
+					{poolGroups.map((g) => {
+						const open = sectionOpen(g.providerId);
+						return (
+							<ProviderSection
+								key={g.providerId}
+								providerId={g.providerId}
+								detail={`${plural(g.items.length, "pool")} · ${plural(accountsIn(g.providerId), "account")}`}
+								accessory={<Summary pools={g.items} label={`${providerLabel(g.providerId)} pool health`} />}
+								open={open}
+								onToggle={() => toggleOpen(sectionKey(g.providerId), open)}
+							>
+								<div class="q-grid">
+									{g.items.map((p) => {
+										const key = poolKey(p);
+										const levels = accountLevels(p.accounts);
+										const historyOpen = openMap[key] ?? levels.low + levels.out > 0;
+										return <PoolCard key={key} pool={p} labels={labels} now={now} historyOpen={historyOpen} onToggleHistory={() => toggleOpen(key, historyOpen)} />;
+									})}
+								</div>
+							</ProviderSection>
+						);
 					})}
 				</div>
 			)}
 			{snapshot !== null && view === "accounts" && accounts.length > 0 && (
-				<div class="q-grid">
-					{accounts.map((a) => (
-						<AccountCard key={a.accountId} account={a} now={now} />
-					))}
+				<div class="q-sections">
+					{accountGroups.map((g) => {
+						const open = sectionOpen(g.providerId);
+						return (
+							<ProviderSection
+								key={g.providerId}
+								providerId={g.providerId}
+								detail={plural(g.items.length, "account")}
+								open={open}
+								onToggle={() => toggleOpen(sectionKey(g.providerId), open)}
+							>
+								<div class="q-grid">
+									{g.items.map((a) => (
+										<AccountCard key={a.accountId} account={a} now={now} />
+									))}
+								</div>
+							</ProviderSection>
+						);
+					})}
 				</div>
 			)}
 		</Page>

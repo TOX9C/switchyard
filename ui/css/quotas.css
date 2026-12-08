@@ -8,6 +8,99 @@
 	font-variant-numeric: tabular-nums;
 }
 
+/* Provider sections: one disclosure per provider. */
+.q-sections {
+	display: flex;
+	flex-direction: column;
+	gap: 22px;
+}
+
+.q-section-h {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+}
+
+.q-section-btn {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	min-width: 0;
+	margin: 0 -8px;
+	padding: 6px 8px;
+	border: 0;
+	border-radius: 8px;
+	background: none;
+	color: var(--fg);
+	cursor: pointer;
+	transition: background var(--spring-snappy-dur) var(--spring-snappy);
+}
+
+.q-section-btn:hover {
+	background: var(--fill-2);
+}
+
+.q-section-btn:focus-visible {
+	outline: none;
+	box-shadow: var(--focus-ring);
+}
+
+.q-section-btn > svg:first-child {
+	flex: 0 0 auto;
+	color: var(--muted);
+	transition: transform var(--spring-default-dur) var(--spring-default);
+}
+
+.q-section-btn[aria-expanded="true"] > svg:first-child {
+	transform: rotate(90deg);
+}
+
+.q-section-logo {
+	display: flex;
+}
+
+.q-section-btn h2 {
+	margin: 0;
+	font: var(--text-title);
+	letter-spacing: var(--track-title);
+	white-space: nowrap;
+}
+
+.q-section-detail {
+	font-size: 12px;
+	color: var(--muted);
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+.q-section-acc {
+	margin-left: auto;
+}
+
+.q-section-acc .q-summary {
+	align-self: center;
+}
+
+.q-section-body {
+	display: grid;
+	grid-template-rows: 0fr;
+	transition: grid-template-rows var(--spring-default-dur) var(--spring-default);
+}
+
+.q-section-body.open {
+	grid-template-rows: 1fr;
+}
+
+.q-section-in {
+	min-height: 0;
+	overflow: hidden;
+}
+
+.q-section-body.open .q-section-in {
+	padding-top: 10px;
+}
+
 .q-grid {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr));
@@ -376,8 +469,13 @@
 		display: none;
 	}
 
-	.q-pool-h {
+	.q-pool-h,
+	.q-section-h {
 		flex-wrap: wrap;
+	}
+
+	.q-section-acc {
+		margin-left: 22px;
 	}
 
 	.q-pool-chips {
@@ -391,6 +489,8 @@
 @media (prefers-reduced-motion: reduce) {
 	.q-hist,
 	.q-hist-btn svg,
+	.q-section-body,
+	.q-section-btn > svg:first-child,
 	.q-bar i {
 		transition: none;
 	}
