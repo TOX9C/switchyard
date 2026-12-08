@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.ts";
@@ -19,6 +21,7 @@ import { createBindingCache } from "./routing/bindings.ts";
 import { createQuotaSampler } from "./quota/sampler.ts";
 import { sessionTtlMs } from "./pipeline/deps.ts";
 import { buildApp } from "./http/app.ts";
+import { CODEX_ENDPOINTS } from "./oauth/codex.ts";
 
 const KNOWN_PROTOCOLS: ReadonlySet<string> = new Set([
 	"openai-chat",
@@ -66,6 +69,7 @@ export async function main(): Promise<void> {
 	const recorder = createCallRecorder({ db, dataDir: config.dataDir });
 	const bindings = createBindingCache({ ttlMs: () => sessionTtlMs(db) });
 	const sampler = createQuotaSampler({ db, secrets });
+	const codexCallback = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 });
 	const app = await buildApp({
 		db,
 		secrets,
@@ -75,9 +79,17 @@ export async function main(): Promise<void> {
 		dataDir: config.dataDir,
 		allowedHosts: config.allowedHosts,
 		quotaSampler: sampler,
+		codexCallback,
 	});
 	const stopSampler = sampler.start();
 	await app.listen({ host: config.host, port: config.port });
+	try {
+		const callbackHost = process.env.SWITCHYARD_CODEX_CALLBACK_HOST?.trim() || "127.0.0.1";
+		codexCallback.listen(Number(new URL(CODEX_ENDPOINTS.redirectUri).port), callbackHost);
+		await once(codexCallback, "listening");
+	} catch {
+		console.warn("[main] Codex callback port unavailable; paste-back sign-in is still available");
+	}
 	void sampler.tick("scheduled");
 
 	let shuttingDown = false;

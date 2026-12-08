@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
+import { ApiError } from "../api/http.ts";
 import { oauthComplete, oauthPoll, oauthStart } from "../api/providers.ts";
 import type { SignInStart } from "../api/types.ts";
 import { Button, copyText, Field, Icon, StatusDot } from "../components.tsx";
@@ -32,20 +33,57 @@ export function OAuthBox(props: { providerId: string; device: boolean; onDone: (
 	const [phase, setPhase] = useState<Phase>("idle");
 	const [redirect, setRedirect] = useState("");
 	const [error, setError] = useState<string | null>(null);
+	const [callbackError, setCallbackError] = useState<string | null>(null);
+	const onDone = useRef(props.onDone);
+	onDone.current = props.onDone;
 	const alive = useRef(true);
-	useEffect(() => () => void (alive.current = false), []);
+	const attempt = useRef(0);
+	useLayoutEffect(() => () => void (alive.current = false), []);
+	const autoComplete = start?.kind === "redirect" && start.autoComplete === true;
+	useEffect(() => {
+		if (!autoComplete || state === null || phase !== "started") return;
+		let cancelled = false;
+		const id = attempt.current;
+		const check = async () => {
+			try {
+				const result = await oauthPoll(props.providerId, state);
+				if (cancelled || !alive.current || attempt.current !== id) return;
+				setCallbackError(null);
+				if (result.status === "done") onDone.current(signedIn(result));
+				else timer = setTimeout(() => void check(), 1500);
+			} catch (e) {
+				if (cancelled || !alive.current || attempt.current !== id) return;
+				if (e instanceof ApiError && (e.status < 500 || e.code === "INVALID_REQUEST")) {
+					setCallbackError(e.message);
+				} else {
+					timer = setTimeout(() => void check(), 1500);
+				}
+			}
+		};
+		let timer = setTimeout(() => void check(), 1500);
+		return () => {
+			cancelled = true;
+			clearTimeout(timer);
+		};
+	}, [autoComplete, state, phase, props.providerId]);
 
 	const begin = async () => {
+		const id = ++attempt.current;
 		setPhase("starting");
 		setError(null);
+		setCallbackError(null);
+		setRedirect("");
+		setStart(null);
+		setState(null);
 		try {
 			const res = await oauthStart(props.providerId);
-			if (!alive.current) return;
+			if (!alive.current || attempt.current !== id) return;
 			setStart(res.start);
 			setState(res.state);
 			setPhase("started");
 			if (res.start.kind === "redirect") window.open(res.start.authUrl, "_blank", "noopener");
 		} catch (e) {
+			if (!alive.current || attempt.current !== id) return;
 			setError(message(e, "Couldn't start sign-in"));
 			setPhase("idle");
 		}
@@ -56,12 +94,15 @@ export function OAuthBox(props: { providerId: string; device: boolean; onDone: (
 			setError("Paste the URL your browser landed on");
 			return;
 		}
+		const id = ++attempt.current;
 		setPhase("completing");
 		setError(null);
 		try {
 			const res = await oauthComplete(props.providerId, redirect.trim(), state ?? undefined);
+			if (!alive.current || attempt.current !== id) return;
 			props.onDone(signedIn(res));
 		} catch (e) {
+			if (!alive.current || attempt.current !== id) return;
 			setError(message(e, "Couldn't finish sign-in"));
 			setPhase("started");
 		}
@@ -87,6 +128,21 @@ export function OAuthBox(props: { providerId: string; device: boolean; onDone: (
 		return <DeviceCode key={state ?? ""} providerId={props.providerId} start={start} state={state ?? ""} onDone={props.onDone} onRestart={() => void begin()} />;
 	}
 
+	const pasteForm = (
+		<>
+			<Field label="Paste the URL you landed on" error={error} hint="It contains ?code=… or code#state.">
+				<input class="input mono" value={redirect} autoFocus={!autoComplete} placeholder="https://…?code=…"
+					onInput={(e) => setRedirect((e.target as HTMLInputElement).value)}
+					onKeyDown={(e) => { if (e.key === "Enter" && phase !== "completing") void complete(); }} />
+			</Field>
+			<div class="oa-row">
+				<Button variant="primary" onClick={() => void complete()} disabled={phase === "completing"}>
+					{phase === "completing" ? "Finishing…" : "Finish sign-in"}
+				</Button>
+			</div>
+		</>
+	);
+
 	return (
 		<div class="oa">
 			<ol class="oa-steps">
@@ -107,27 +163,17 @@ export function OAuthBox(props: { providerId: string; device: boolean; onDone: (
 				<li>
 					<span class="oa-num">2</span>
 					<div class="oa-step-body">
-						{start.pasteBack ? (
+						{autoComplete ? (
 							<>
-								<Field label="Paste the URL you landed on" error={error} hint="It contains ?code=… or code#state.">
-									<input
-										class="input mono"
-										value={redirect}
-										autoFocus
-										placeholder="https://…?code=…"
-										onInput={(e) => setRedirect((e.target as HTMLInputElement).value)}
-										onKeyDown={(e) => {
-											if (e.key === "Enter") void complete();
-										}}
-									/>
-								</Field>
-								<div class="oa-row">
-									<Button variant="primary" onClick={() => void complete()} disabled={phase === "completing"}>
-										{phase === "completing" ? "Finishing…" : "Finish sign-in"}
-									</Button>
-								</div>
+								{callbackError === null
+									? <p class="oa-status" role="status"><StatusDot tone="live" /> Waiting for OpenAI sign-in…</p>
+									: <p class="field-error" role="alert">{callbackError}</p>}
+								<details>
+									<summary>Paste the callback URL instead</summary>
+									{pasteForm}
+								</details>
 							</>
-						) : (
+						) : start.pasteBack ? pasteForm : (
 							<>
 								<p>Switchyard finishes the sign-in on its own once the browser tab says you're done.</p>
 								<div class="oa-row">
@@ -138,7 +184,7 @@ export function OAuthBox(props: { providerId: string; device: boolean; onDone: (
 					</div>
 				</li>
 			</ol>
-			<button type="button" class="oa-restart" onClick={() => void begin()}>
+			<button type="button" class="oa-restart" disabled={phase === "completing"} onClick={() => void begin()}>
 				Start over
 			</button>
 		</div>

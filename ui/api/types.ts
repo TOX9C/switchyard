@@ -316,7 +316,7 @@ export type OverviewResponse = {
 
 // Mirrors src/oauth/flow.ts SignInStart.
 export type SignInStart =
-	| { kind: "redirect"; authUrl: string; pasteBack: boolean }
+	| { kind: "redirect"; authUrl: string; pasteBack: boolean; autoComplete?: true }
 	| { kind: "device"; verificationUri: string; userCode: string; intervalMs: number; expiresAt: number };
 
 export type OAuthStartResponse = { state: string; start: SignInStart };

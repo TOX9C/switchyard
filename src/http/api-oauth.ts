@@ -6,17 +6,20 @@
 // /:provider/import accepts a vendor CLI auth file. Tokens and secrets never
 // leave the sealed account credential.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { createAccount } from "../domain/account.ts";
 import type { Account } from "../domain/account.ts";
 import { generateState } from "../oauth/pkce.ts";
 import { defaultOAuthFetch, type OAuthFetch } from "../oauth/http.ts";
 import type { Pending, SignInFlow, SignedIn } from "../oauth/flow.ts";
+import { CODEX_ENDPOINTS, CODEX_PROVIDER } from "../oauth/codex.ts";
 import { SIGN_IN_FLOWS, signInFlow } from "../oauth/flows.ts";
 import { getAccount, listAccountsByProvider, upsertAccount } from "../storage/accounts.ts";
 import { getProvider, upsertProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { oauthEmail } from "./api-accounts.ts";
+import { normalizeHost } from "./server.ts";
 
 export type OAuthRoutesDeps = {
 	db: DatabaseSync;
@@ -25,15 +28,24 @@ export type OAuthRoutesDeps = {
 	now?: () => number;
 	// Flow registry override for tests; defaults to SIGN_IN_FLOWS.
 	flows?: readonly SignInFlow[];
+	codexCallback?: Server;
 };
 
 const PENDING_TTL_MS = 10 * 60_000;
 const CALLBACK_PATH = "/api/oauth/callback";
+const CODEX_REDIRECT = new URL(CODEX_ENDPOINTS.redirectUri);
 
 type PendingLogin = {
 	flow: SignInFlow;
 	pending: Pending;
 	expiresAt: number;
+	autoComplete: boolean;
+};
+
+type FinishedAccount = { provider: string; accountId: string; label: string; email: string | null };
+type CallbackStatus = {
+	expiresAt: number;
+	result: "pending" | "failed" | FinishedAccount;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -91,7 +103,7 @@ function finishSignIn(
 	provider: string,
 	signedIn: SignedIn,
 	replaceTokenSet = false,
-): { provider: string; accountId: string; label: string; email: string | null } {
+): FinishedAccount {
 	const email = signedIn.email?.toLowerCase() ?? null;
 	const existing = existingOAuthAccount(deps.db, deps.secrets, provider, email);
 	// accounts.provider_id is a foreign key; first sign-in creates the row.
@@ -195,19 +207,17 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 	const fetchImpl = deps.oauthFetch ?? defaultOAuthFetch;
 	const flows = deps.flows ?? SIGN_IN_FLOWS;
 	const pending = new Map<string, PendingLogin>();
+	const codexStatus = new Map<string, CallbackStatus>();
+	const stopCallbacks = new AbortController();
 
 	function prune(): void {
 		const at = now();
 		for (const [state, login] of pending) {
 			if (login.expiresAt <= at) pending.delete(state);
 		}
-	}
-
-	function takePending(state: string): PendingLogin | null {
-		prune();
-		const login = pending.get(state) ?? null;
-		if (login !== null) pending.delete(state);
-		return login;
+		for (const [state, status] of codexStatus) {
+			if (status.expiresAt <= at) codexStatus.delete(state);
+		}
 	}
 
 	function peekPending(state: string): PendingLogin | null {
@@ -223,7 +233,70 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 		return finishSignIn({ db: deps.db, secrets: deps.secrets, now: now() }, provider, signedIn, replaceTokenSet);
 	}
 
+	function claimRedirect(state: string, login: PendingLogin): CallbackStatus | undefined {
+		pending.delete(state);
+		if (!login.autoComplete) return;
+		const status: CallbackStatus = { expiresAt: now() + PENDING_TTL_MS, result: "pending" };
+		codexStatus.set(state, status);
+		return status;
+	}
+
+	async function receiveCodexCallback(request: IncomingMessage, response: ServerResponse): Promise<void> {
+		const respond = (status: number, message: string) => {
+			const ok = status === 200;
+			response.writeHead(status, {
+				"Content-Type": "text/html; charset=utf-8",
+				"Cache-Control": "no-store",
+				"Referrer-Policy": "no-referrer",
+			});
+			response.end(htmlPage(ok ? "Signed in" : "Sign-in failed", message, ok));
+		};
+		const host = normalizeHost(request.headers.host ?? "");
+		if (host !== "localhost" && host !== "127.0.0.1" && host !== "::1") {
+			return respond(421, "This callback is only available on localhost.");
+		}
+		const url = URL.parse(request.url ?? "", CODEX_REDIRECT);
+		if (request.method !== "GET" || url?.origin !== CODEX_REDIRECT.origin || url.pathname !== CODEX_REDIRECT.pathname) {
+			return respond(404, "Unknown callback route.");
+		}
+		const state = url.searchParams.get("state");
+		const code = url.searchParams.get("code");
+		const denied = Boolean(url.searchParams.get("error"));
+		const login = state ? peekPending(state) : null;
+		if (!state || login?.autoComplete !== true || login.flow.completeRedirect === undefined) {
+			return respond(400, "This sign-in is unknown or expired. Start again from the dashboard.");
+		}
+		if (!denied && !code) return respond(400, "The callback is missing a code.");
+
+		const status = claimRedirect(state, login)!;
+		if (denied || !code) {
+			status.result = "failed";
+			return respond(400, "OpenAI did not approve this sign-in. Start again from the dashboard.");
+		}
+		try {
+			const signal = AbortSignal.any([stopCallbacks.signal, AbortSignal.timeout(15_000)]);
+			const signedIn = await login.flow.completeRedirect({
+				fetch: (target, init) => fetchImpl(target, { ...init, signal }), now,
+			}, login.pending, { code, state });
+			signal.throwIfAborted();
+			status.result = persist(signedIn, CODEX_PROVIDER);
+		} catch {
+			status.result = "failed";
+			return respond(502, "Couldn't finish Codex sign-in. Start again from the dashboard.");
+		}
+		respond(200, "Your Codex account was added to Switchyard.");
+	}
+
 	return async function routes(app: FastifyInstance): Promise<void> {
+		const codexCallback = deps.codexCallback;
+		if (codexCallback !== undefined) {
+			codexCallback.on("request", (request, response) => void receiveCodexCallback(request, response));
+			app.addHook("onClose", async () => {
+				stopCallbacks.abort();
+				await codexCallback[Symbol.asyncDispose]();
+			});
+		}
+
 		app.post<{ Params: { provider: string } }>("/api/oauth/:provider/start", async (request, reply) => {
 			const flow = signInFlow(request.params.provider, flows);
 			if (flow === null) {
@@ -235,8 +308,9 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 					redirectUri: serverCallbackUri(request),
 				});
 				const state = pendingState(flowPending) ?? generateState();
-				pending.set(state, { flow, pending: flowPending, expiresAt: now() + PENDING_TTL_MS });
-				return { state, start };
+				const autoComplete = start.kind === "redirect" && flow.provider === CODEX_PROVIDER && codexCallback?.listening === true;
+				pending.set(state, { flow, pending: flowPending, expiresAt: now() + PENDING_TTL_MS, autoComplete });
+				return { state, start: autoComplete ? { ...start, autoComplete: true } : start };
 			} catch (error) {
 				const message = error instanceof Error ? error.message : "sign-in start failed";
 				return sendError(reply, 502, message);
@@ -256,13 +330,17 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			if (state === "" || code === "") {
 				return reply.code(400).type("text/html").send(htmlPage("Sign-in failed", "The callback is missing code or state.", false));
 			}
-			const login = takePending(state);
+			const login = peekPending(state);
 			if (login === null) {
 				return reply.code(400).type("text/html").send(htmlPage("Sign-in failed", "This sign-in link is unknown or expired. Start again from the dashboard.", false));
+			}
+			if (login.autoComplete) {
+				return reply.code(400).type("text/html").send(htmlPage("Sign-in failed", "Use the callback from OpenAI or paste it into the dashboard.", false));
 			}
 			if (login.flow.completeRedirect === undefined) {
 				return reply.code(400).type("text/html").send(htmlPage("Sign-in failed", "This provider does not support redirect sign-in.", false));
 			}
+			pending.delete(state);
 			try {
 				const signedIn = await login.flow.completeRedirect(flowDeps(), login.pending, { code, state });
 				const result = persist(signedIn, login.flow.provider);
@@ -302,19 +380,27 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			}
 			const state = explicit ?? parsed.callbackState;
 			if (state === null) return sendError(reply, 400, "state is required");
-			const login = takePending(state);
-			if (login === null) return sendError(reply, 400, "OAuth state is unknown or expired");
+			const login = peekPending(state);
+			if (login === null) {
+				const status = flow.provider === CODEX_PROVIDER ? codexStatus.get(state) : undefined;
+				if (status?.result === "pending") return sendError(reply, 409, "Codex sign-in is already finishing.");
+				if (status !== undefined && status.result !== "failed") return reply.send(status.result);
+				return sendError(reply, 400, "OAuth state is unknown or expired");
+			}
 			if (login.flow.provider !== flow.provider) {
 				return sendError(reply, 400, "OAuth state belongs to a different provider");
 			}
+			const status = claimRedirect(state, login);
 			try {
 				const signedIn = await flow.completeRedirect(flowDeps(), login.pending, {
 					code: parsed.code,
 					state: parsed.callbackState ?? explicit,
 				});
 				const result = persist(signedIn, flow.provider);
-				return reply.send({ provider: result.provider, accountId: result.accountId, label: result.label, email: result.email });
+				if (status !== undefined) status.result = result;
+				return reply.send(result);
 			} catch (error) {
+				if (status !== undefined) status.result = "failed";
 				const message = error instanceof Error ? error.message : "token exchange failed";
 				return sendError(reply, 502, message);
 			}
@@ -325,17 +411,25 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			if (flow === null) {
 				return sendError(reply, 404, `unknown OAuth provider: ${request.params.provider}`);
 			}
-			if (flow.pollDevice === undefined) {
+			const automaticCodex = flow.provider === CODEX_PROVIDER && codexCallback !== undefined;
+			if (flow.pollDevice === undefined && !automaticCodex) {
 				return sendError(reply, 400, `${request.params.provider} does not support device-code sign-in`);
 			}
 			const body = isRecord(request.body) ? request.body : null;
 			const state = body === null ? null : bodyState(body);
 			if (state === null) return sendError(reply, 400, "state is required");
 			const login = peekPending(state);
+			if (automaticCodex) {
+				const status = codexStatus.get(state);
+				if (status?.result === "pending" || login?.autoComplete === true) return { status: "pending" };
+				if (status?.result === "failed") return sendError(reply, 502, "Couldn't finish Codex sign-in. Start again from the dashboard.");
+				if (status !== undefined) return { status: "done", ...status.result };
+			}
 			if (login === null) return sendError(reply, 400, "OAuth state is unknown or expired");
 			if (login.flow.provider !== flow.provider) {
 				return sendError(reply, 400, "OAuth state belongs to a different provider");
 			}
+			if (flow.pollDevice === undefined) return sendError(reply, 400, "This sign-in does not support polling");
 			try {
 				const result = await flow.pollDevice(flowDeps(), login.pending);
 				if (result === "pending") return { status: "pending" };

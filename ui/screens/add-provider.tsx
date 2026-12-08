@@ -55,11 +55,14 @@ export function AddProviderSheet(props: {
 	onAdded: () => void;
 }): JSX.Element | null {
 	const [flow, setFlow] = useState<FlowState>(() => flowStart(props.target));
+	const open = useRef(props.open);
+	open.current = props.open;
 	useEffect(() => {
 		if (props.open) setFlow(flowStart(props.target));
 	}, [props.open, props.target]);
 
 	const done = (result: string) => {
+		if (!open.current) return;
 		toast(result);
 		props.onAdded();
 		setFlow((s) => flowDone(s, result));

@@ -60,6 +60,15 @@ the old `direct.sqlite` plus `secret.key`, imports them once into
 `switchyard.db`. `docs/cutover.md` is the step-by-step production cutover and
 rollback runbook.
 
+Codex browser sign-in finishes automatically from a browser on the Switchyard
+host. Keep the dashboard open while signing in with OpenAI, which redirects to
+`http://localhost:1455/auth/callback`. Production Compose needs port 1455 free.
+It publishes this port only on host loopback; the listener is also reachable
+inside the Compose network. If you need to keep port 1455 for another process,
+remove the `1455:1455` mapping and `SWITCHYARD_CODEX_CALLBACK_HOST` to run without
+publishing it. From another device,
+including over Tailscale, use **Paste the callback URL instead**.
+
 Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
 `GET /v1/models` lists enabled models. A request for an explicitly disabled
