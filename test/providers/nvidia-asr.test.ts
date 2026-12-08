@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { modelId } from "../../src/domain/ids.ts";
 import { recognizeSpeech, type RivaClient, type RivaRequest } from "../../src/providers/nvidia-asr.ts";
+import { createExecutors } from "../../src/providers/registry.ts";
+import { NVIDIA_PROVIDER_ID } from "../../src/providers/nvidia.ts";
 import { readBody, testCall, testContext } from "./helpers.ts";
 
 function wav(sampleRate: number): Buffer {
@@ -108,4 +112,27 @@ test("Riva ASR cancellation cancels the unary call and aborts", async () => {
 	controller.abort();
 	await assert.rejects(result, { name: "AbortError" });
 	assert.equal(cancelled, true);
+});
+
+test("NVIDIA ASR uses the selected local CONNECT proxy, not a direct gRPC connection", async (t) => {
+	const connect = Promise.withResolvers<string | undefined>();
+	const proxy = createServer().on("connect", (request, socket) => {
+		connect.resolve(request.url);
+		socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+	});
+	await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+	t.after(() => new Promise<void>((resolve) => proxy.close(() => resolve())));
+	const executor = createExecutors([], [], {
+		proxyFor: () => `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+	}).get(NVIDIA_PROVIDER_ID)!;
+	const controller = new AbortController();
+	t.after(() => controller.abort());
+	const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1_500)]);
+	const call = executor.execute(callWith(wav(16000)), { ...testContext(), signal });
+	try {
+		assert.equal(await Promise.race([connect.promise, call.then(() => "returned without CONNECT")]), "grpc.nvcf.nvidia.com:443");
+	} finally {
+		controller.abort();
+		await call.catch(() => {});
+	}
 });

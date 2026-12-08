@@ -1,6 +1,6 @@
 // Ported from cliproxy/internal/runtime/executor/openai_compat_executor.go @ 47f18e4
 import { modelId, type ModelId } from "../domain/ids.ts";
-import type { UpstreamFetch, UpstreamFetchResponse } from "../net/proxy.ts";
+import type { UpstreamFetch, UpstreamFetchResponse } from "../net/egress.ts";
 import type { Protocol } from "../protocols/types.ts";
 import type { MediaOperation } from "./media.ts";
 import type { ExecuteContext, Executor, UpstreamCall, UpstreamResponse } from "./types.ts";

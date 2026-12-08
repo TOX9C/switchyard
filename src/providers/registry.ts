@@ -1,5 +1,5 @@
 import { providerId, type ProviderId } from "../domain/ids.ts";
-import { upstreamFetch, type UpstreamFetch } from "../net/proxy.ts";
+import { directFetch, type UpstreamFetch } from "../net/egress.ts";
 import { createCompatibleExecutor } from "./compatible.ts";
 import type { ProviderConfig } from "./config.ts";
 import { createNvidiaExecutor, NVIDIA_PROVIDER_ID } from "./nvidia.ts";
@@ -7,8 +7,10 @@ import { createOpencodeExecutor, OPENCODE_GO_ID, OPENCODE_ZEN_ID } from "./openc
 import type { Executor } from "./types.ts";
 
 export type CreateExecutorsDeps = {
-	// Injected fetch for tests; defaults to the SWITCHYARD_UPSTREAM_PROXY-aware
-	// undici fetch from src/net/proxy.ts.
+	// Per-provider fetch from the egress router (src/net/egress.ts).
+	fetchFor?: (provider: ProviderId) => UpstreamFetch;
+	proxyFor?: (provider: ProviderId) => string | null;
+	// One fetch for every executor; tests inject a stub here.
 	fetch?: UpstreamFetch;
 };
 
@@ -28,7 +30,8 @@ export function createExecutors(
 	extra: readonly Executor[] = [],
 	deps: CreateExecutorsDeps = {},
 ): ReadonlyMap<ProviderId, Executor> {
-	const fetchFn = deps.fetch ?? upstreamFetch();
+	const injected = deps.fetch;
+	const fetchFor = injected !== undefined ? () => injected : (deps.fetchFor ?? (() => directFetch));
 	const byId = new Map<ProviderId, ProviderConfig>();
 	for (const provider of providers) byId.set(provider.id, provider);
 	const executors = new Map<ProviderId, Executor>();
@@ -37,7 +40,8 @@ export function createExecutors(
 	executors.set(
 		NVIDIA_PROVIDER_ID,
 		createNvidiaExecutor({
-			fetchFn,
+			fetchFn: fetchFor(NVIDIA_PROVIDER_ID),
+			proxyUrl: () => deps.proxyFor?.(NVIDIA_PROVIDER_ID) ?? null,
 			...(nvidia?.baseUrl === null || nvidia?.baseUrl === undefined ? {} : { baseUrl: nvidia.baseUrl }),
 			...(nvidia?.defaultProtocol == null ? {} : { defaultProtocol: nvidia.defaultProtocol }),
 		}),
@@ -47,7 +51,7 @@ export function createExecutors(
 	executors.set(
 		OPENCODE_GO_ID,
 		createOpencodeExecutor({
-			fetchFn,
+			fetchFn: fetchFor(OPENCODE_GO_ID),
 			variant: "go",
 			...(go?.baseUrl == null ? {} : { baseUrl: go.baseUrl }),
 			...(go?.defaultProtocol == null ? {} : { defaultProtocol: go.defaultProtocol }),
@@ -58,7 +62,7 @@ export function createExecutors(
 	executors.set(
 		OPENCODE_ZEN_ID,
 		createOpencodeExecutor({
-			fetchFn,
+			fetchFn: fetchFor(OPENCODE_ZEN_ID),
 			variant: "zen",
 			...(zen?.baseUrl == null ? {} : { baseUrl: zen.baseUrl }),
 			...(zen?.defaultProtocol == null ? {} : { defaultProtocol: zen.defaultProtocol }),
@@ -74,7 +78,7 @@ export function createExecutors(
 				provider: provider.id,
 				baseUrl: provider.baseUrl,
 				...(provider.defaultProtocol === null ? {} : { defaultProtocol: provider.defaultProtocol }),
-				fetchFn,
+				fetchFn: fetchFor(provider.id),
 			}),
 		);
 	}

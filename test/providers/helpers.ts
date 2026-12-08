@@ -1,6 +1,6 @@
 import { createAccount } from "../../src/domain/account.ts";
 import { modelId, providerId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
-import type { UpstreamFetch, UpstreamFetchInit, UpstreamFetchResponse } from "../../src/net/proxy.ts";
+import type { UpstreamFetch, UpstreamFetchInit, UpstreamFetchResponse } from "../../src/net/egress.ts";
 import type { Credential, ExecuteContext, UpstreamCall } from "../../src/providers/types.ts";
 
 export type RecordedCall = { url: string; init: UpstreamFetchInit };

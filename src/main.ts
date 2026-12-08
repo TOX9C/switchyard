@@ -21,6 +21,9 @@ import { createBindingCache } from "./routing/bindings.ts";
 import { createQuotaSampler } from "./quota/sampler.ts";
 import { sessionTtlMs } from "./pipeline/deps.ts";
 import { buildApp } from "./http/app.ts";
+import { createEgressSettings } from "./http/api-egress.ts";
+import { createEgressRouter } from "./net/egress.ts";
+import { createMihomoSupervisor } from "./net/mihomo.ts";
 import { CODEX_ENDPOINTS } from "./oauth/codex.ts";
 
 const KNOWN_PROTOCOLS: ReadonlySet<string> = new Set([
@@ -55,12 +58,12 @@ function effectiveProviderConfigs(db: ReturnType<typeof openDb>): ProviderConfig
 export async function main(): Promise<void> {
 	const config = loadConfig();
 	const codexWebSockets = process.env.SWITCHYARD_CODEX_WEBSOCKETS === "1";
-	if (codexWebSockets && process.env.SWITCHYARD_UPSTREAM_PROXY?.trim()) {
-		throw new Error("Codex WebSockets require direct upstream access; turn off SWITCHYARD_CODEX_WEBSOCKETS to use SWITCHYARD_UPSTREAM_PROXY");
-	}
 	const db = openDb(join(config.dataDir, "switchyard.db"));
 	// Fails fast when SWITCHYARD_SECRET_KEY is missing or malformed.
 	const secrets = loadSecretBox();
+	const supervisor = createMihomoSupervisor({ dataDir: config.dataDir });
+	const settings = createEgressSettings({ db, secrets, supervisor });
+	const egress = createEgressRouter({ routes: settings.routes, nodes: supervisor.nodes });
 	const executors = createExecutors(effectiveProviderConfigs(db), [
 		createAntigravityExecutor(),
 		createClaudeCodeExecutor(),
@@ -69,10 +72,10 @@ export async function main(): Promise<void> {
 		createKimiExecutor(),
 		createDevinExecutor(),
 		createXaiExecutor(),
-	]);
+	], { fetchFor: egress.fetchFor, proxyFor: egress.proxyFor });
 	const recorder = createCallRecorder({ db, dataDir: config.dataDir });
 	const bindings = createBindingCache({ ttlMs: () => sessionTtlMs(db) });
-	const sampler = createQuotaSampler({ db, secrets });
+	const sampler = createQuotaSampler({ db, secrets, fetchFor: egress.fetchFor });
 	const codexCallback = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 });
 	const app = await buildApp({
 		db,
@@ -82,12 +85,14 @@ export async function main(): Promise<void> {
 		bindings,
 		dataDir: config.dataDir,
 		allowedHosts: config.allowedHosts,
+		network: { settings, supervisor },
 		quotaSampler: sampler,
 		codexCallback,
 		codexWebSockets,
 	});
-	const stopSampler = sampler.start();
 	await app.listen({ host: config.host, port: config.port });
+	await settings.apply();
+	const stopSampler = sampler.start();
 	try {
 		const callbackHost = process.env.SWITCHYARD_CODEX_CALLBACK_HOST?.trim() || "127.0.0.1";
 		codexCallback.listen(Number(new URL(CODEX_ENDPOINTS.redirectUri).port), callbackHost);
@@ -104,6 +109,7 @@ export async function main(): Promise<void> {
 		console.log(`[main] ${signal} received, shutting down`);
 		stopSampler();
 		await app.close();
+		await supervisor.stop();
 		await recorder.flush();
 		db.close();
 		process.exit(0);

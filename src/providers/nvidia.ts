@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { providerId } from "../domain/ids.ts";
-import type { UpstreamFetch } from "../net/proxy.ts";
+import type { UpstreamFetch } from "../net/egress.ts";
 import type { Protocol } from "../protocols/types.ts";
 import { createApiKeyExecutor, type EncodedBody } from "./apiKey.ts";
 import type { Executor, UpstreamCall } from "./types.ts";
@@ -45,6 +45,7 @@ export function createNvidiaExecutor(options: {
 	baseUrl?: string;
 	defaultProtocol?: Protocol;
 	recognizeFn?: typeof recognizeSpeech;
+	proxyUrl?: () => string | null;
 }): Executor {
 	const base = createApiKeyExecutor({
 		provider: NVIDIA_PROVIDER_ID,
@@ -62,7 +63,7 @@ export function createNvidiaExecutor(options: {
 		encodeBody: encodeNvidiaBody,
 		fetchFn: options.fetchFn,
 	});
-	const recognize = options.recognizeFn ?? recognizeSpeech;
+	const recognize = options.recognizeFn ?? ((call, ctx) => recognizeSpeech(call, ctx, undefined, options.proxyUrl?.() ?? null));
 	return {
 		...base,
 		execute(call, ctx) {
