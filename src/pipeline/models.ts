@@ -2,7 +2,7 @@ import type { Account } from "../domain/account.ts";
 import type { ProviderId } from "../domain/ids.ts";
 import { credentialFor } from "../credentials/store.ts";
 import { EgressUnavailableError } from "../net/egress.ts";
-import { OAuthTokenError } from "../oauth/http.ts";
+import { defaultOAuthFetch, OAuthTokenError, type OAuthFetch } from "../oauth/http.ts";
 import { mediaCapabilities } from "../providers/media.ts";
 import { ModelListingHttpError, type Executor } from "../providers/types.ts";
 import { firstEnabledAccount } from "../storage/accounts.ts";
@@ -54,6 +54,7 @@ export function createModelListing(deps: PipelineDeps, now: () => number): () =>
 		const run = async () => {
 			active++;
 			let result: Catalog | undefined;
+			let authorizationDenied = false;
 			const controller = new AbortController();
 			let timer: NodeJS.Timeout | undefined;
 			try {
@@ -64,8 +65,18 @@ export function createModelListing(deps: PipelineDeps, now: () => number): () =>
 					controller.abort(reason);
 					deadline.reject(reason);
 				}, TIMEOUT_MS);
+				const fetch: OAuthFetch = async (url, init) => {
+					const response = await (deps.oauthFetch ?? defaultOAuthFetch)(url, init);
+					if (response.status === 401 || response.status === 403) {
+						authorizationDenied = true;
+						// Definitive denial must win over the body-read deadline.
+						void response.body?.cancel().catch(() => {});
+						throw new OAuthTokenError(response.status, null, `Model discovery authorization returned HTTP ${response.status}`);
+					}
+					return response;
+				};
 				const loadCredential = credentialFor({
-					db, secrets: deps.secrets, fetch: deps.oauthFetch, now,
+					db, secrets: deps.secrets, fetch, now,
 					onLoaded: (secret) => { source.secret = secret; },
 				}, account, controller.signal);
 				const credential = async () => {
@@ -94,7 +105,7 @@ export function createModelListing(deps: PipelineDeps, now: () => number): () =>
 			} catch (error) {
 				// Only a current discovery can reuse or invalidate its own prior entry.
 				if (cached !== undefined && inFlight.get(provider) === job && cache.get(provider) === cached) {
-					if (isTransient(error) && isCurrent(provider, source) && sameSource(cached.source, source) &&
+					if (!authorizationDenied && isTransient(error) && isCurrent(provider, source) && sameSource(cached.source, source) &&
 						now() - cached.at < MAX_CATALOG_AGE_MS) result = cached;
 					else cache.delete(provider);
 				}

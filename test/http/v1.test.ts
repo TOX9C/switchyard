@@ -313,6 +313,36 @@ test("the catalog deadline bounds credential waits and reaches OAuth transport",
 	assert.equal(db.prepare("SELECT secret_sealed FROM accounts WHERE id = ?").get(account.id)?.secret_sealed, secret);
 });
 
+test("an OAuth denial cannot reuse a stale catalog while its response body is pending", async (t) => {
+	let clock = 1_800_000_000_000;
+	const started = Promise.withResolvers<void>();
+	const base = stubExecutor("claude-code", () => jsonUpstream(chatCompletion()));
+	let upstreamBody!: ReadableStreamDefaultController<Uint8Array>;
+	const { app, db, secrets } = await makeApp(t, [{ ...base, async listModels({ credential }) {
+		await credential();
+		return [modelId("prior")];
+	} }], () => clock, async () => {
+		const body = new ReadableStream<Uint8Array>({ start(controller) { upstreamBody = controller; } });
+		started.resolve();
+		return new Response(body, { status: 401 });
+	});
+	const account = addAccount(db, secrets, { id: "acct-a", provider: "claude-code" });
+	upsertAccount(db, { ...account, secret: secrets.seal(JSON.stringify({
+		kind: "oauth", accessToken: "old", refreshToken: "fixture", expiresAt: clock + 11 * 60_000, meta: {},
+	})) });
+	assert.equal((await app.inject("/v1/models")).json().data.length, 1);
+	clock += 11 * 60_000;
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const listing = app.inject("/v1/models");
+	await started.promise;
+	try {
+		t.mock.timers.tick(30_000);
+		assert.deepEqual((await listing).json().data, []);
+	} finally {
+		try { upstreamBody.close(); } catch { /* rejected response body was cancelled */ }
+	}
+});
+
 test("catalog does not advertise a provider name shadowed by an alias", async (t) => {
 	const source = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()), { models: ["one", "two"] });
 	const shadowed = stubExecutor("gemini", () => jsonUpstream(chatCompletion()), { models: ["one"] });
