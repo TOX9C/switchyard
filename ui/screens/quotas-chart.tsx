@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { JSX, RefObject } from "preact";
-import { dayLabel, dayTime, windowDays, type DateWindow } from "./quotas-model.ts";
+import { axisTicks, dayTime, type DateWindow } from "./quotas-model.ts";
 import type { Jump } from "./quotas-projection.ts";
 
 export type XY = { at: number; v: number };
@@ -60,8 +60,8 @@ export function QuotaChart(props: { data: ChartData; window: DateWindow; now: nu
 	const x = (t: number) => PAD.l + ((t - w.start) / (w.end - w.start)) * plotW;
 	const y = (v: number) => PAD.t + (1 - Math.min(1, Math.max(0, v / data.max))) * plotH;
 	const inRange = (t: number) => t >= w.start && t <= w.end;
-	const days = windowDays(w);
-	const dayW = plotW / Math.max(1, days.length);
+	const axis = axisTicks(w);
+	const colW = plotW / Math.max(1, axis.ticks.length);
 	const ticks = [0, data.max / 2, data.max];
 
 	const jumpLabels = declutter(
@@ -89,8 +89,8 @@ export function QuotaChart(props: { data: ChartData; window: DateWindow; now: nu
 							<rect x={PAD.l} y={0} width={plotW} height={bottom} />
 						</clipPath>
 					</defs>
-					{days.map((d) => (
-						<line key={d} class="q-grid-v" x1={x(d)} x2={x(d)} y1={PAD.t} y2={bottom} />
+					{axis.ticks.map((t) => (
+						<line key={t.at} class="q-grid-v" x1={x(t.at)} x2={x(t.at)} y1={PAD.t} y2={bottom} />
 					))}
 					{ticks.map((v) => (
 						<g key={v}>
@@ -98,9 +98,9 @@ export function QuotaChart(props: { data: ChartData; window: DateWindow; now: nu
 							<text class="q-axis" x={PAD.l - 8} y={y(v) + 3.5} text-anchor="end">{data.tick(v)}</text>
 						</g>
 					))}
-					{days.map((d, i) =>
-						dayW >= 34 || i % 2 === 0 ? (
-							<text key={d} class="q-axis" x={x(d) + dayW / 2} y={H - 8} text-anchor="middle">{dayLabel(d)}</text>
+					{axis.ticks.map((t, i) =>
+						colW >= 34 || i % 2 === 0 ? (
+							<text key={t.at} class="q-axis" x={axis.centered ? x(t.at) + colW / 2 : x(t.at)} y={H - 8} text-anchor="middle">{t.label}</text>
 						) : null,
 					)}
 					<g clip-path={`url(#${clipId})`}>

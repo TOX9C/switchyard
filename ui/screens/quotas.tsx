@@ -175,7 +175,7 @@ export function QuotasScreen(): JSX.Element {
 			{snapshot !== null && tabs.length > 0 && (
 				<div class="q-cards" id={CARDS_ID}>
 					{pools.map((p) => (
-						<PoolCard key={`${p.providerId}:${p.pool}`} pool={p} labels={labels} now={now} window={range} horizon={horizon} prefs={prefs} />
+						<PoolCard key={`${p.providerId}:${p.pool}`} pool={p} labels={labels} now={now} shift={shift} horizon={horizon} prefs={prefs} />
 					))}
 					{pools.length === 0 && (
 						<Card>

@@ -5,7 +5,7 @@ import type { PoolProjection } from "../api/types.ts";
 import { Card, ProviderLogo, providerLabel } from "../components.tsx";
 import { formatRelative, UNKNOWN } from "../format.ts";
 import { QuotaChart, type ChartData, type XY } from "./quotas-chart.tsx";
-import { dayTime, formatCountdown, poolTitle, providerAccent, shortDate, type ChartMode, type DateWindow, type ViewPrefs } from "./quotas-model.ts";
+import { chartWindow, dayTime, formatCountdown, poolTitle, providerAccent, shortDate, type ChartMode, type DateWindow, type ViewPrefs } from "./quotas-model.ts";
 import {
 	forecastDrain,
 	forecastPool,
@@ -119,11 +119,13 @@ export function PoolCard(props: {
 	pool: PoolProjection;
 	labels: ReadonlyMap<string, string>;
 	now: number;
-	window: DateWindow;
+	// Pages of the shared range; a sub-day pool moves one day per page.
+	shift: number;
 	horizon: number;
 	prefs: ViewPrefs;
 }): JSX.Element {
-	const { pool, now, window: w, prefs } = props;
+	const { pool, now, prefs } = props;
+	const w = useMemo(() => chartWindow(pool.periodMs, now, props.shift), [pool.periodMs, now, props.shift]);
 	const providerName = providerLabel(pool.providerId);
 	const title = poolTitle(pool.pool, pool.providerId, providerName);
 	const stale = now >= pool.staleAt;
