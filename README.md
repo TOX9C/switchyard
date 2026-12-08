@@ -54,11 +54,10 @@ npm run typecheck
 
 Docker: `deploy/compose.prod.yml` runs production on `127.0.0.1:20128` against
 the existing `switchyard-data` volume; `deploy/compose.dev.yml` runs a
-rehearsal copy on `127.0.0.1:20129`. On first start the container entrypoint
-reads or generates `switchyard-secret.key` in the data dir and, when it finds
-the old `direct.sqlite` plus `secret.key`, imports them once into
-`switchyard.db`. `docs/cutover.md` is the step-by-step production cutover and
-rollback runbook.
+rehearsal copy on `127.0.0.1:20129`. The container entrypoint reads or generates
+`switchyard-secret.key`, then imports legacy data into a fresh destination or
+resumes a pending import. It does not replay into an existing install.
+`docs/cutover.md` covers cutover, ambiguous import state, and rollback.
 
 Codex browser sign-in finishes automatically from a browser on the Switchyard
 host. Keep the dashboard open while signing in with OpenAI, which redirects to

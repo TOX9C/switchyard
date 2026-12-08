@@ -20,21 +20,6 @@ if [ -z "${SWITCHYARD_SECRET_KEY:-}" ]; then
 	export SWITCHYARD_SECRET_KEY
 fi
 
-if [ ! -f "$DATA_DIR/switchyard.db" ] && [ -f "$DATA_DIR/direct.sqlite" ]; then
-	OLD_KEY_FILE="$DATA_DIR/secret.key"
-	if [ ! -f "$OLD_KEY_FILE" ]; then
-		echo "[entrypoint] $DATA_DIR/direct.sqlite exists but $OLD_KEY_FILE is missing; cannot import" >&2
-		exit 1
-	fi
-	OLD_SIZE=$(wc -c <"$OLD_KEY_FILE" | tr -d ' ')
-	if [ "$OLD_SIZE" != "32" ]; then
-		echo "[entrypoint] $OLD_KEY_FILE must be exactly 32 raw bytes (found $OLD_SIZE); cannot import" >&2
-		exit 1
-	fi
-	OLD_SECRET_KEY="$(od -An -v -tx1 "$OLD_KEY_FILE" | tr -d ' \n')"
-	export OLD_SECRET_KEY
-	echo "[entrypoint] importing old Switchyard database $DATA_DIR/direct.sqlite"
-	node /app/scripts/import-switchyard/main.ts --from "$DATA_DIR/direct.sqlite" --logs "$DATA_DIR/logs.sqlite" --to "$DATA_DIR"
-fi
+node /app/scripts/import-switchyard/main.ts --startup "$DATA_DIR"
 
 exec node /app/src/main.ts

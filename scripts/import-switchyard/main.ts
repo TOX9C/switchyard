@@ -1,5 +1,7 @@
 import { createDecipheriv } from "node:crypto";
-import { existsSync } from "node:fs";
+import {
+	closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmdirSync, statSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -28,6 +30,7 @@ export const DROPPED_PROVIDERS: ReadonlySet<string> = new Set(["amd"]);
 const OLD_VERSION = "v1";
 const OLD_KEY_BYTES = 32;
 const OLD_IV_BYTES = 12;
+const COMPLETION_TABLE = "legacy_import_completion";
 
 type OldBox = { open(sealed: string): string };
 
@@ -68,8 +71,8 @@ function openOldSecret(key: Buffer, sealed: string): string {
 	return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
 }
 
-function loadOldBox(env: NodeJS.ProcessEnv): OldBox {
-	const key = decodeOldKey(env.OLD_SECRET_KEY);
+function loadOldBox(raw: string | undefined): OldBox {
+	const key = decodeOldKey(raw);
 	return { open: (sealed) => openOldSecret(key, sealed) };
 }
 
@@ -164,20 +167,95 @@ export type ImportCounts = {
 	logs: LogImportCounts;
 };
 
-export function runImport(options: {
+type ImportOptions = {
 	fromDb: string;
 	toDir: string;
 	fromLogs?: string;
 	env?: NodeJS.ProcessEnv;
-}): ImportCounts {
-	const env = options.env ?? process.env;
-	const oldBox = loadOldBox(env);
-	const newBox = loadSecretBox(env);
+	startup?: boolean;
+};
 
+function isComplete(db: DatabaseSync): boolean {
+	const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(COMPLETION_TABLE);
+	if (table === undefined) return false;
+	if (db.prepare(`SELECT 1 FROM ${COMPLETION_TABLE} LIMIT 1`).get() === undefined) {
+		throw new Error("legacy import completion table is empty; see docs/cutover.md");
+	}
+	return true;
+}
+
+function hasApplicationData(db: DatabaseSync): boolean {
+	const tables = db.prepare(`
+		SELECT name FROM sqlite_schema
+		WHERE type = 'table' AND name <> 'schema_migrations' AND name NOT GLOB 'sqlite_*'
+	`).all() as { name: string }[];
+	return tables.some(({ name }) =>
+		db.prepare(`SELECT 1 FROM "${name.replaceAll('"', '""')}" LIMIT 1`).get() !== undefined,
+	);
+}
+
+function readOldKey(toDir: string): string {
+	const keyPath = join(toDir, "secret.key");
+	const key = readFileSync(keyPath);
+	if (key.length !== OLD_KEY_BYTES) throw new Error(`${keyPath} must be exactly ${OLD_KEY_BYTES} raw bytes`);
+	return key.toString("hex");
+}
+
+export function runImport(options: ImportOptions): ImportCounts | null {
+	const dbPath = resolve(options.toDir, "switchyard.db");
+	const pendingPath = `${dbPath}.import-pending`;
+	const pending = lstatSync(pendingPath, { throwIfNoEntry: false });
+	if (pending !== undefined && !pending.isDirectory()) {
+		throw new Error(`unexpected legacy import marker at ${pendingPath}; see docs/cutover.md`);
+	}
+	const hasSource = statSync(options.fromDb, { throwIfNoEntry: false }) !== undefined;
+	if (pending === undefined && options.startup && !hasSource) return null;
+
+	if (lstatSync(dbPath, { throwIfNoEntry: false }) !== undefined) {
+		// A marked target may need SQLite to recover a hot journal before reading.
+		using db = new DatabaseSync(dbPath, { readOnly: pending === undefined });
+		if (isComplete(db)) {
+			if (pending !== undefined) rmdirSync(pendingPath);
+			return null;
+		}
+		if (hasApplicationData(db)) {
+			if (pending !== undefined) {
+				throw new Error(`pending legacy import target ${dbPath} contains data without a completion marker; see docs/cutover.md`);
+			}
+			return null;
+		}
+		if (pending === undefined) {
+			throw new Error(`unmarked schema-only target ${dbPath}; refusing to infer legacy import ownership; see docs/cutover.md`);
+		}
+	}
+	if (!hasSource) throw new Error(`legacy database ${options.fromDb} is missing; see docs/cutover.md`);
+
+	const env = options.env ?? process.env;
+	const oldBox = loadOldBox(options.startup ? readOldKey(options.toDir) : env.OLD_SECRET_KEY);
+	const newBox = loadSecretBox(env);
+	if (pending === undefined) {
+		mkdirSync(dirname(dbPath), { recursive: true });
+		mkdirSync(pendingPath, { mode: 0o700 });
+	}
+	// Persist ownership before SQLite can create a target that looks unmarked.
+	const dir = openSync(dirname(dbPath), "r");
+	try {
+		fsyncSync(dir);
+	} finally {
+		closeSync(dir);
+	}
+
+	const counts = importData(options, dbPath, oldBox, newBox);
+	rmdirSync(pendingPath);
+	return counts;
+}
+
+function importData(options: ImportOptions, dbPath: string, oldBox: OldBox, newBox: SecretBox): ImportCounts | null {
 	const logsPath = options.fromLogs ?? join(dirname(options.fromDb), "logs.sqlite");
-	const oldDb = new DatabaseSync(options.fromDb, { readOnly: true });
-	const logsDb = existsSync(logsPath) ? new DatabaseSync(logsPath, { readOnly: true }) : null;
-	const newDb = openDb(resolve(options.toDir, "switchyard.db"));
+	using oldDb = new DatabaseSync(options.fromDb, { readOnly: true });
+	using logsDb = existsSync(logsPath) ? new DatabaseSync(logsPath, { readOnly: true }) : null;
+	using newDb = openDb(dbPath);
+	newDb.exec("PRAGMA synchronous = FULL");
 	const now = Date.now();
 
 	const counts: ImportCounts = {
@@ -189,117 +267,124 @@ export function runImport(options: {
 		logs: { total: 0, inserted: 0, unchanged: 0, skippedAmd: 0, skippedInvalid: 0, artifactErrors: 0, missing: logsDb === null },
 	};
 
-	try {
-		const providers = oldDb
-			.prepare(
-				`SELECT id, name, kind, base_url AS baseUrl, default_upstream_protocol AS defaultUpstreamProtocol
-				 FROM providers ORDER BY id`,
-			)
-			.all() as unknown as OldProvider[];
+	const providers = oldDb
+		.prepare(
+			`SELECT id, name, kind, base_url AS baseUrl, default_upstream_protocol AS defaultUpstreamProtocol
+			 FROM providers ORDER BY id`,
+		)
+		.all() as unknown as OldProvider[];
 
-		const credentialRows = oldDb
-			.prepare(
-				`SELECT c.key AS credentialKey, c.id AS credentialId, c.label AS credentialLabel,
-				        c.credential_ref AS credentialRef, c.priority, c.enabled, c.secret,
-				        conn.id AS connectionKey, conn.provider_id AS providerId,
-				        conn.connection_id AS connectionId, conn.label AS connectionLabel
-				 FROM credentials c
-				 JOIN connections conn ON conn.id = c.connection_id
-				 ORDER BY c.key`,
-			)
-			.all() as unknown as OldCredentialRow[];
+	const credentialRows = oldDb
+		.prepare(
+			`SELECT c.key AS credentialKey, c.id AS credentialId, c.label AS credentialLabel,
+			        c.credential_ref AS credentialRef, c.priority, c.enabled, c.secret,
+			        conn.id AS connectionKey, conn.provider_id AS providerId,
+			        conn.connection_id AS connectionId, conn.label AS connectionLabel
+			 FROM credentials c
+			 JOIN connections conn ON conn.id = c.connection_id
+			 ORDER BY c.key`,
+		)
+		.all() as unknown as OldCredentialRow[];
 
-		withTransaction(newDb, () => {
-			for (const p of providers) {
-				counts.providers.total += 1;
-				if (DROPPED_PROVIDERS.has(p.id)) {
-					counts.providers.skipped += 1;
-					continue;
-				}
-				const existing = getProvider(newDb, p.id);
-				if (existing !== null && existing.label === p.name && existing.enabled) {
-					counts.providers.unchanged += 1;
-				} else {
-					upsertProvider(newDb, { id: p.id, label: p.name, enabled: true }, now);
-					counts.providers.inserted += 1;
-				}
-				const config = providerConfigFor(p);
-				if (config !== null && setSettingIfChanged(newDb, `provider_config.${p.id}`, config)) {
-					counts.settings.written += 1;
-				}
+	return withTransaction(newDb, () => {
+		if (isComplete(newDb)) return null;
+		if (hasApplicationData(newDb)) {
+			throw new Error(`pending legacy import target ${dbPath} contains data without a completion marker; see docs/cutover.md`);
+		}
+		for (const p of providers) {
+			counts.providers.total += 1;
+			if (DROPPED_PROVIDERS.has(p.id)) {
+				counts.providers.skipped += 1;
+				continue;
 			}
-			if (providers.some((p) => p.id === "antigravity")) {
-				if (setSettingIfChanged(newDb, "provider_alias.agy", "antigravity")) {
-					counts.settings.written += 1;
-				}
+			const existing = getProvider(newDb, p.id);
+			if (existing !== null && existing.label === p.name && existing.enabled) {
+				counts.providers.unchanged += 1;
+			} else {
+				upsertProvider(newDb, { id: p.id, label: p.name, enabled: true }, now);
+				counts.providers.inserted += 1;
 			}
+			const config = providerConfigFor(p);
+			if (config !== null && setSettingIfChanged(newDb, `provider_config.${p.id}`, config)) {
+				counts.settings.written += 1;
+			}
+		}
+		if (providers.some((p) => p.id === "antigravity")) {
+			if (setSettingIfChanged(newDb, "provider_alias.agy", "antigravity")) {
+				counts.settings.written += 1;
+			}
+		}
 
-			for (const row of credentialRows) {
-				counts.accounts.total += 1;
-				if (DROPPED_PROVIDERS.has(row.providerId)) {
-					counts.accounts.skippedProvider += 1;
-					continue;
-				}
-				if (row.secret === null) {
-					counts.accounts.skippedNoSecret += 1;
-					continue;
-				}
-				const plain = credentialJson(toCredential(oldBox.open(row.secret), row.credentialRef));
-				const id = accountIdFor(row);
-				const existing = getAccount(newDb, id);
-				const desired: Account = createAccount({
-					id,
-					provider: providerId(row.providerId),
-					label: accountLabelFor(row),
-					// Flat priority (migration 006): the old per-credential
-					// ordering is dropped so every account shares one tier.
-					priority: 1,
-					enabled: row.enabled === 1,
-					secret: newBox.seal(plain),
-				});
-				if (
-					existing !== null &&
-					existing.provider === desired.provider &&
-					existing.label === desired.label &&
-					existing.priority === desired.priority &&
-					existing.enabled === desired.enabled &&
-					newBox.open(existing.secret) === plain
-				) {
-					counts.accounts.unchanged += 1;
-					continue;
-				}
-				upsertAccount(newDb, desired, now);
-				counts.accounts.inserted += 1;
+		for (const row of credentialRows) {
+			counts.accounts.total += 1;
+			if (DROPPED_PROVIDERS.has(row.providerId)) {
+				counts.accounts.skippedProvider += 1;
+				continue;
 			}
+			if (row.secret === null) {
+				counts.accounts.skippedNoSecret += 1;
+				continue;
+			}
+			const plain = credentialJson(toCredential(oldBox.open(row.secret), row.credentialRef));
+			const id = accountIdFor(row);
+			const existing = getAccount(newDb, id);
+			const desired: Account = createAccount({
+				id,
+				provider: providerId(row.providerId),
+				label: accountLabelFor(row),
+				// Flat priority (migration 006): the old per-credential
+				// ordering is dropped so every account shares one tier.
+				priority: 1,
+				enabled: row.enabled === 1,
+				secret: newBox.seal(plain),
+			});
+			if (
+				existing !== null &&
+				existing.provider === desired.provider &&
+				existing.label === desired.label &&
+				existing.priority === desired.priority &&
+				existing.enabled === desired.enabled &&
+				newBox.open(existing.secret) === plain
+			) {
+				counts.accounts.unchanged += 1;
+				continue;
+			}
+			upsertAccount(newDb, desired, now);
+			counts.accounts.inserted += 1;
+		}
 
-			counts.quota = importQuotaHistory(oldDb, newDb);
-			counts.usage = importUsage(oldDb, newDb);
-			if (logsDb !== null) {
-				counts.logs = importLogs({ oldDb, newDb, logsDb, dataDir: options.toDir });
-			}
-		});
-	} finally {
-		oldDb.close();
-		logsDb?.close();
-		newDb.close();
-	}
-	return counts;
+		counts.quota = importQuotaHistory(oldDb, newDb);
+		counts.usage = importUsage(oldDb, newDb);
+		if (logsDb !== null) {
+			counts.logs = importLogs({ oldDb, newDb, logsDb, dataDir: options.toDir });
+		}
+		// This table exists only if the copy and completion committed together.
+		newDb.exec(`CREATE TABLE ${COMPLETION_TABLE} (completed_at INTEGER NOT NULL)`);
+		newDb.prepare(`INSERT INTO ${COMPLETION_TABLE} (completed_at) VALUES (?)`).run(now);
+		return counts;
+	});
 }
 
-function parseArgs(argv: string[]): { fromDb: string; toDir: string; fromLogs?: string } {
+const USAGE = "usage: node scripts/import-switchyard/main.ts --startup <data dir> | --from <old.db> [--logs <logs.sqlite>] --to <new data dir>";
+
+function parseArgs(argv: string[]): ImportOptions {
+	if (argv[0] === "--startup" && argv.length === 2 && argv[1]) {
+		const toDir = resolve(argv[1]);
+		return { fromDb: join(toDir, "direct.sqlite"), toDir, startup: true };
+	}
 	const args = new Map<string, string>();
 	for (let i = 0; i < argv.length; i += 2) {
 		const flag = argv[i];
 		const value = argv[i + 1];
 		if (flag === undefined || value === undefined || !flag.startsWith("--")) {
-			throw new Error("usage: node scripts/import-switchyard/main.ts --from <old.db> [--logs <logs.sqlite>] --to <new data dir>");
+			throw new Error(USAGE);
 		}
 		args.set(flag.slice(2), value);
 	}
 	const fromDb = args.get("from");
 	const toDir = args.get("to");
 	if (fromDb === undefined || toDir === undefined) {
-		throw new Error("usage: node scripts/import-switchyard/main.ts --from <old.db> [--logs <logs.sqlite>] --to <new data dir>");
+		throw new Error(USAGE);
 	}
 	const fromLogs = args.get("logs");
 	return { fromDb: resolve(fromDb), toDir: resolve(toDir), fromLogs: fromLogs === undefined ? undefined : resolve(fromLogs) };
@@ -334,8 +419,10 @@ const invoked = process.argv[1] !== undefined
 	: false;
 if (invoked) {
 	try {
-		const { fromDb, toDir, fromLogs } = parseArgs(process.argv.slice(2));
-		printSummary(runImport({ fromDb, toDir, fromLogs }));
+		const options = parseArgs(process.argv.slice(2));
+		const counts = runImport(options);
+		if (counts !== null) printSummary(counts);
+		else if (!options.startup) console.log("import-switchyard skipped: destination already initialized");
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : error);
 		process.exitCode = 1;
