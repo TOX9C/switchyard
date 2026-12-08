@@ -35,6 +35,7 @@ function pool(used: Array<number | null>, overrides: Partial<PoolProjection> = {
 		emptyAt: null,
 		nextResetAt: null,
 		periodMs: 7 * 24 * HOUR,
+		latestAt: 0,
 		accounts: used.map((u, i) => ({ accountId: `a${i}`, usedFraction: u, burnPerHour: null, resetAt: null })),
 		...overrides,
 	};

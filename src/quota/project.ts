@@ -33,6 +33,8 @@ export type PoolProjection = {
 	nextResetAt: number | null;
 	// Reset period inferred from the pool name, or null when unknown.
 	periodMs: number | null;
+	// Newest sample in the pool; old when the upstream stopped reporting it.
+	latestAt: number;
 	accounts: PoolAccountProjection[];
 };
 
@@ -212,6 +214,7 @@ export function projectPools(db: DatabaseSync, now: number = Date.now(), burnMs:
 			emptyAt,
 			nextResetAt,
 			periodMs,
+			latestAt: samples.reduce((m, s) => Math.max(m, s.at), 0),
 			accounts: accountProjections.sort((a, b) => a.accountId.localeCompare(b.accountId)),
 		});
 	}

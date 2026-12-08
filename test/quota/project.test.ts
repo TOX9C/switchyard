@@ -35,6 +35,7 @@ test("projectPools computes burn rate, emptyAt and nextReset", () => {
 	assert.equal(pool.accountCount, 1);
 	assert.ok(Math.abs(pool.burnPerHour! - 5) < 0.01);
 	assert.equal(pool.nextResetAt, resetAt);
+	assert.equal(pool.latestAt, NOW);
 	// The reset zeroes usage, so the second cycle needs a full 1.0 at 5%/h:
 	// empty 20h after the reset.
 	assert.ok(pool.emptyAt !== null);

@@ -3,7 +3,7 @@ import type { JSX } from "preact";
 import { getPoolSeries, type PoolSharePoint } from "../api/quota.ts";
 import type { PoolProjection } from "../api/types.ts";
 import { Card, ProviderLogo, providerLabel } from "../components.tsx";
-import { UNKNOWN } from "../format.ts";
+import { formatRelative, UNKNOWN } from "../format.ts";
 import { QuotaChart, type ChartData, type XY } from "./quotas-chart.tsx";
 import { dayTime, formatCountdown, poolTitle, providerAccent, shortDate, type ChartMode, type DateWindow, type ViewPrefs } from "./quotas-model.ts";
 import {
@@ -20,6 +20,9 @@ import { AccountRows, burnText } from "./quotas-rows.tsx";
 const HOUR = 3_600_000;
 // The series endpoint keeps 30 days.
 const MAX_SERIES_HOURS = 24 * 30;
+// The sampler runs every 30 minutes; older than this, the upstream stopped
+// reporting the pool and its numbers are history, not the current state.
+const STALE_MS = 2 * HOUR;
 // Recorded rises below this many accounts are sampling noise, not resets.
 const MIN_RISE = 0.05;
 
@@ -154,6 +157,7 @@ export function PoolCard(props: {
 					<ProviderLogo id={pool.providerId} size={14} />
 					<h3 title={pool.pool}>{title}</h3>
 					<span class="q-card-sub">{pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</span>
+					{now - pool.latestAt > STALE_MS && <span class="q-card-stale">Last sampled {formatRelative(pool.latestAt, now)}</span>}
 				</header>
 				<div class="q-card-top">
 					<p class="q-big">
