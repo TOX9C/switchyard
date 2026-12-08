@@ -119,6 +119,22 @@ test("OAuth credentials expiring within 5 minutes are refreshed and resealed", a
 	assert.equal(reopened.accessToken, "new");
 });
 
+test("refresh cannot undo a disable while the vendor request is pending", async () => {
+	const { db, secrets } = setup();
+	try {
+		const account = storeAccount(db, secrets, "claude-code", { kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: NOW + 1000, meta: {} });
+		const reply = Promise.withResolvers<Response>();
+		const pending = credentialFor({ db, secrets, now: () => NOW, fetch: () => reply.promise }, account)();
+		upsertAccount(db, { ...account, enabled: false });
+		reply.resolve(jsonResponse(200, { access_token: "new", expires_in: 3600 }));
+		await assert.rejects(pending, /changed during credential refresh/);
+		assert.equal(getAccount(db, account.id)?.enabled, false);
+		assert.equal(getAccount(db, account.id)?.secret, account.secret);
+	} finally {
+		db.close();
+	}
+});
+
 test("concurrent credential() calls share one refresh (single-flight)", async () => {
 	const { db, secrets } = setup();
 	const account = storeAccount(db, secrets, "claude-code", {

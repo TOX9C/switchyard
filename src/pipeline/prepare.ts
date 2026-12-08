@@ -6,7 +6,7 @@ import type { Call } from "../domain/call.ts";
 import { modelId, providerId, type AccountId, type ModelId, type ProviderId } from "../domain/ids.ts";
 import type { ClientProtocol, Protocol, Translator } from "../protocols/types.ts";
 import { translatorFor } from "../protocols/registry.ts";
-import type { Executor } from "../providers/types.ts";
+import type { CodexSocketSession, Executor } from "../providers/types.ts";
 import type { Candidate } from "../routing/selector.ts";
 import { sessionId as extractSessionId } from "../routing/session.ts";
 import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts";
@@ -149,6 +149,7 @@ export type PipelineInput = {
 	protocol: ClientProtocol;
 	body: unknown;
 	operation?: MediaOperation;
+	codexSocket?: CodexSocketSession;
 	headers: Readonly<Record<string, string | readonly string[] | undefined>>;
 	signal: AbortSignal;
 };

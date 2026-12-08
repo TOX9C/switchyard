@@ -20,6 +20,7 @@ export type UpstreamCall = {
 	stream: boolean;
 	sessionId: string | null;
 	operation?: MediaOperation;
+	codexSocket?: CodexSocketSession;
 };
 
 export type UpstreamResponse = {
@@ -31,8 +32,19 @@ export type UpstreamResponse = {
 	body: ReadableStream<Uint8Array> | null;
 };
 
+export type CodexSocketSession = {
+	readonly accountId: Account["id"] | null;
+	readonly accountSecret: Account["secret"] | null;
+	turn(
+		accountId: Account["id"], body: Record<string, unknown>, signal: AbortSignal,
+		connect: () => Promise<{ url: string; headers: Record<string, string>; accountSecret: Account["secret"] }>,
+	): Promise<UpstreamResponse>;
+};
+
 export type ExecuteContext = {
 	account: Account;
+	currentAccount?: () => Account | null;
+	loadedSecret?: () => Account["secret"] | undefined;
 	// Returns a usable credential, refreshing OAuth tokens first when needed.
 	credential: () => Promise<Credential>;
 	signal: AbortSignal;

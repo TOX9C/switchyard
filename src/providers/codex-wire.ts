@@ -61,9 +61,8 @@ function normalizeInstructions(doc: Rec): void {
 	if (instructions === undefined || instructions === null) doc.instructions = "";
 }
 
-// The ChatGPT Codex backend only serves SSE; every request goes upstream with
-// stream:true and non-stream callers aggregate the terminal event.
-export function shapeCodexRequestBody(body: unknown, sessionId: string | null): Rec {
+// The HTTP Codex path always requests SSE; non-stream callers aggregate it.
+export function shapeCodexRequestBody(body: unknown, sessionId: string | null, websocket = false): Rec {
 	const doc: Rec = isRecord(body) ? { ...body } : {};
 	normalizeOutputBudget(doc);
 	doc.stream = true;
@@ -72,10 +71,13 @@ export function shapeCodexRequestBody(body: unknown, sessionId: string | null): 
 	if (typeof doc.input === "string") {
 		doc.input = [{ type: "message", role: "user", content: [{ type: "input_text", text: doc.input }] }];
 	}
-	// Fields the backend rejects or ignores on /responses.
-	delete doc.previous_response_id;
-	delete doc.generate;
+	// Only the native socket can resolve connection-local continuation state.
+	if (!websocket) {
+		delete doc.previous_response_id;
+		delete doc.generate;
+	}
 	delete doc.prompt_cache_retention;
+	if (websocket) delete doc.stream;
 	delete doc.safety_identifier;
 	// stream_options is dropped except reasoning_summary_delivery.
 	const streamOptions = doc.stream_options;

@@ -1,0 +1,7 @@
+# Opt-in Codex Responses WebSockets
+
+CLIProxyAPI supports native `GET /v1/responses` upgrades and can use a persistent Codex upstream Responses socket. Bring that advantage to Switchyard without changing HTTP/SSE, the default Codex profile, non-Codex providers, model routing, or account access policy. Not OpenAI Realtime.
+
+`SWITCHYARD_CODEX_WEBSOCKETS=1` enables the inbound endpoint. Each downstream connection owns one upstream socket, at most one active turn, one canonical Codex model, and one selected account. Carry `previous_response_id` only when it identifies the last completed turn on that connection; allow a client to start again with full input on a new connection. Never silently run a delta against another model, account, or transport. Before connecting, use existing routing; after connecting, revalidate provider/model/account switches on each turn. Preserve tool events, usage, terminal frames and cancellation via the existing pipeline. Clean up both ends on disconnect, failure, and shutdown. Apply existing Host/Origin checks to upgrades; bound sockets, frames, buffering, handshakes and idle lifetime. Do not forward client credentials or client-defined upstream URLs/headers.
+
+Keep HTTP/SSE available for replay after disconnect and for all unaffected clients. Document a separate opt-in Codex profile. Verify against a local WebSocket fixture for two turns, drop/replay and cross-origin rejection; distinguish this proof from vendor latency or full client parity. Open a PR, no production opt-in or default profile changes.

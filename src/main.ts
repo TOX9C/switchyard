@@ -57,6 +57,7 @@ function effectiveProviderConfigs(db: ReturnType<typeof openDb>): ProviderConfig
 
 export async function main(): Promise<void> {
 	const config = loadConfig();
+	const codexWebSockets = process.env.SWITCHYARD_CODEX_WEBSOCKETS === "1";
 	const db = openDb(join(config.dataDir, "switchyard.db"));
 	// Fails fast when SWITCHYARD_SECRET_KEY is missing or malformed.
 	const secrets = loadSecretBox();
@@ -87,6 +88,7 @@ export async function main(): Promise<void> {
 		network: { settings, supervisor },
 		quotaSampler: sampler,
 		codexCallback,
+		codexWebSockets,
 	});
 	await app.listen({ host: config.host, port: config.port });
 	await settings.apply();
