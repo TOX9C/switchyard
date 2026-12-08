@@ -184,6 +184,8 @@ export type PoolProjection = {
 	burnPerHour: number | null;
 	emptyAt: number | null;
 	nextResetAt: number | null;
+	periodMs: number | null;
+	latestAt: number;
 	accounts: PoolAccountProjection[];
 };
 

@@ -17,6 +17,8 @@ export function Button(props: {
 	type?: "button" | "submit";
 	// Renders an <a> with the same look and press feedback, for navigation.
 	href?: string;
+	// Makes the button a toggle: sets aria-pressed and the pressed look.
+	pressed?: boolean;
 }): JSX.Element {
 	const cls = `btn btn-${props.variant ?? "secondary"} btn-${props.size ?? "md"}`;
 	if (props.href !== undefined) {
@@ -32,6 +34,7 @@ export function Button(props: {
 			class={cls}
 			disabled={props.disabled}
 			title={props.title}
+			aria-pressed={props.pressed}
 			onClick={props.onClick}
 		>
 			{props.children}

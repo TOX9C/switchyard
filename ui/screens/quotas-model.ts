@@ -1,8 +1,8 @@
 // Pure quota logic for the Quotas screen: pool naming, mean remaining
-// fraction, health levels, per-account windows, reset countdowns and the
-// pool history chart geometry.
-import type { PoolAccountProjection, PoolProjection, QuotaAccountView } from "../api/types.ts";
-import type { PoolSharePoint } from "../api/quota.ts";
+// fraction, health levels, reset countdowns, provider tabs and accents, the
+// chart's date window and the saved view settings.
+import type { PoolProjection, QuotaAccountView } from "../api/types.ts";
+import type { FutureUsage } from "./quotas-projection.ts";
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -44,17 +44,6 @@ export function healthCounts(pools: readonly PoolProjection[]): HealthCounts {
 		else if (level === "ok") out.healthy += 1;
 	}
 	return out;
-}
-
-export function accountLevels(accounts: readonly PoolAccountProjection[]): { low: number; out: number } {
-	let low = 0;
-	let out = 0;
-	for (const a of accounts) {
-		const level = levelOf(remainingOf(a.usedFraction));
-		if (level === "low") low += 1;
-		if (level === "out") out += 1;
-	}
-	return { low, out };
 }
 
 const FAMILY: Readonly<Record<string, string>> = {
@@ -111,105 +100,123 @@ export function resetText(resetAt: number | null, now: number): string {
 	return `Resets in ${formatCountdown(resetAt - now)}`;
 }
 
-export type AccountWindow = {
-	readonly pool: string;
-	readonly remaining: number | null;
-	readonly resetAt: number | null;
-	readonly models: readonly string[];
-};
-
-// One row per pool for an account. A pool holds several per-model windows;
-// the binding one (least remaining) sets the level, and the soonest future
-// reset among them is shown.
-export function accountWindows(account: QuotaAccountView, now: number): AccountWindow[] {
-	const byPool = new Map<string, { remaining: number | null; resetAt: number | null; models: string[] }>();
-	for (const w of account.windows) {
-		const entry = byPool.get(w.pool) ?? { remaining: null, resetAt: null, models: [] };
-		const r = w.usedFraction !== null ? remainingOf(w.usedFraction) : w.remaining;
-		const remaining = r === null ? entry.remaining : entry.remaining === null ? r : Math.min(entry.remaining, r);
-		const resetAt =
-			w.resetAt !== null && w.resetAt > now && (entry.resetAt === null || w.resetAt < entry.resetAt) ? w.resetAt : entry.resetAt;
-		byPool.set(w.pool, {
-			remaining,
-			resetAt,
-			models: w.model !== null && !entry.models.includes(w.model) ? [...entry.models, w.model] : entry.models,
-		});
-	}
-	return [...byPool.entries()]
-		.map(([pool, v]) => ({ pool, ...v }))
-		.sort((a, b) => a.pool.localeCompare(b.pool));
+// Card title: "Codex 5-hour" when the pool name already carries the provider,
+// otherwise "Antigravity · Gemini weekly".
+export function poolTitle(pool: string, providerId: string, providerName: string): string {
+	const name = poolName(pool, providerId);
+	return name.toLowerCase().startsWith(providerName.toLowerCase()) ? name : `${providerName} · ${name}`;
 }
 
-// ---- pool history chart ----
-
-export const CHART_H = 140;
-
-export type ChartGeom = {
-	recorded: string;
-	projection: string | null;
-	nowX: number;
-	emptyX: number | null;
-	resetX: number | null;
-	horizon: number;
+const ACCENTS: Readonly<Record<string, string>> = {
+	"claude-code": "var(--orange)",
+	codex: "var(--accent)",
+	antigravity: "var(--teal)",
 };
 
-// SVG geometry for one pool's history. `share` is 0..1 of whole-pool
-// capacity. Recorded points are step-interpolated; the projection declines
-// linearly at the pool burn rate until emptyAt / nextResetAt / horizon.
-export function buildChartGeometry(
-	points: PoolSharePoint[],
-	pool: PoolProjection,
-	now: number,
-	width = 640,
-	height = CHART_H,
-): ChartGeom | null {
-	if (points.length === 0) return null;
-	const padL = 8;
-	const padR = 8;
-	const padT = 10;
-	const padB = 18;
-	const plotW = width - padL - padR;
-	const plotH = height - padT - padB;
+// Line, fill and dot colour for a provider's pool charts.
+export function providerAccent(providerId: string): string {
+	return ACCENTS[providerId] ?? "var(--accent)";
+}
 
-	// Horizon: at least 3 days, extended to cover emptyAt/reset, capped at 30d.
-	let horizon = now + 3 * DAY;
-	if (pool.emptyAt !== null && pool.emptyAt > horizon) horizon = pool.emptyAt;
-	if (pool.nextResetAt !== null && pool.nextResetAt + 12 * HOUR > horizon) {
-		horizon = Math.min(pool.nextResetAt + 12 * HOUR, now + 30 * DAY);
-	}
-	horizon = Math.min(horizon, now + 30 * DAY);
-	const from = Math.min(points[0]!.at, now - DAY);
-	const span = Math.max(horizon - from, HOUR);
-	const x = (t: number) => padL + ((t - from) / span) * plotW;
-	const y = (share: number) => padT + (1 - Math.min(1, Math.max(0, share))) * plotH;
+export type ProviderTab = { readonly providerId: string; readonly accounts: number };
 
-	let recorded = `M ${x(points[0]!.at)} ${y(points[0]!.share)}`;
-	let prevShare = points[0]!.share;
-	for (const p of points.slice(1)) {
-		recorded += ` L ${x(p.at)} ${y(prevShare)} L ${x(p.at)} ${y(p.share)}`;
-		prevShare = p.share;
-	}
-	recorded += ` L ${x(Math.min(now, horizon))} ${y(prevShare)}`;
-	const lastShare = prevShare;
+// One tab per provider seen in pools or accounts, ordered by display name,
+// counting that provider's accounts.
+export function providerTabs(
+	pools: readonly PoolProjection[],
+	accounts: readonly QuotaAccountView[],
+	label: (providerId: string) => string,
+): ProviderTab[] {
+	const ids = new Set([...pools.map((p) => p.providerId), ...accounts.map((a) => a.providerId)]);
+	return [...ids]
+		.map((providerId) => ({ providerId, accounts: accounts.filter((a) => a.providerId === providerId).length }))
+		.sort((a, b) => label(a.providerId).localeCompare(label(b.providerId)));
+}
 
-	// Projection: share declines at burnPerHour (%/h summed) / accountCount.
-	const shareNow = pool.remainingFraction / Math.max(1, pool.accountCount);
-	const startShare = points.at(-1)!.at > now - 2 * HOUR ? lastShare : shareNow;
-	const burnSharePerHour = pool.burnPerHour === null ? 0 : pool.burnPerHour / 100 / Math.max(1, pool.accountCount);
-	const projEndCandidates = [horizon];
-	if (pool.emptyAt !== null) projEndCandidates.push(pool.emptyAt);
-	if (pool.nextResetAt !== null) projEndCandidates.push(pool.nextResetAt);
-	const projEnd = Math.min(...projEndCandidates);
-	const endShare =
-		burnSharePerHour > 0 ? Math.max(0, startShare - burnSharePerHour * Math.max(0, (projEnd - now) / HOUR)) : startShare;
-	const projection = `M ${x(now)} ${y(startShare)} L ${x(projEnd)} ${y(endShare)}`;
+// ---- chart date window ----
 
+export const WINDOW_DAYS_BEFORE = 3;
+export const WINDOW_DAYS = 14;
+export const WINDOW_SHIFT_DAYS = 7;
+
+function addDays(ms: number, days: number): number {
+	const d = new Date(ms);
+	d.setDate(d.getDate() + days);
+	return d.getTime();
+}
+
+function startOfDay(ms: number): number {
+	const d = new Date(ms);
+	d.setHours(0, 0, 0, 0);
+	return d.getTime();
+}
+
+export type DateWindow = { readonly start: number; readonly end: number };
+
+// Whole local days: three before today through ten after, shifted by
+// `shift` weeks. `end` is exclusive.
+export function dateWindow(now: number, shift: number): DateWindow {
+	const start = addDays(startOfDay(now), shift * WINDOW_SHIFT_DAYS - WINDOW_DAYS_BEFORE);
+	return { start, end: addDays(start, WINDOW_DAYS) };
+}
+
+// Local midnights in [start, end).
+export function windowDays(w: DateWindow): number[] {
+	const out: number[] = [];
+	for (let d = w.start; d < w.end; d = addDays(d, 1)) out.push(d);
+	return out;
+}
+
+const SHORT_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const DAY_LABEL = new Intl.DateTimeFormat("en-US", { weekday: "short", day: "numeric" });
+const DAY_TIME = new Intl.DateTimeFormat("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
+
+// "Dec 5 to Dec 18"
+export function windowText(w: DateWindow): string {
+	return `${SHORT_DATE.format(w.start)} to ${SHORT_DATE.format(w.end - 1)}`;
+}
+
+export function shortDate(ms: number): string {
+	return SHORT_DATE.format(ms);
+}
+
+// "Fri 23", in that order whatever the locale's default.
+export function dayLabel(ms: number): string {
+	const parts = DAY_LABEL.formatToParts(ms);
+	const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+	return `${part("weekday")} ${part("day")}`;
+}
+
+// "Sun 4:40 PM"
+export function dayTime(ms: number): string {
+	return DAY_TIME.format(ms);
+}
+
+// ---- saved view ----
+
+export type ChartMode = "remaining" | "drain";
+export type BurnHours = 1 | 3 | 6;
+export const BURN_HOURS: readonly BurnHours[] = [1, 3, 6];
+
+export type ViewPrefs = {
+	readonly tab: string; // provider id, "" for All
+	readonly mode: ChartMode;
+	readonly burnHours: BurnHours;
+	readonly future: FutureUsage;
+	readonly accounts: boolean;
+};
+
+export const DEFAULT_PREFS: ViewPrefs = { tab: "", mode: "remaining", burnHours: 3, future: "same", accounts: false };
+
+// Stored JSON from localStorage; each field falls back on its own.
+export function parsePrefs(raw: unknown): ViewPrefs {
+	if (typeof raw !== "object" || raw === null) return DEFAULT_PREFS;
+	const r = raw as Record<string, unknown>;
 	return {
-		recorded,
-		projection,
-		nowX: x(now),
-		emptyX: pool.emptyAt !== null && pool.emptyAt <= horizon ? x(pool.emptyAt) : null,
-		resetX: pool.nextResetAt !== null && pool.nextResetAt <= horizon ? x(pool.nextResetAt) : null,
-		horizon,
+		tab: typeof r.tab === "string" ? r.tab : DEFAULT_PREFS.tab,
+		mode: r.mode === "remaining" || r.mode === "drain" ? r.mode : DEFAULT_PREFS.mode,
+		burnHours: BURN_HOURS.find((h) => h === r.burnHours) ?? DEFAULT_PREFS.burnHours,
+		future: r.future === "same" || r.future === "none" ? r.future : DEFAULT_PREFS.future,
+		accounts: typeof r.accounts === "boolean" ? r.accounts : DEFAULT_PREFS.accounts,
 	};
 }
