@@ -8,7 +8,6 @@ import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
 import type { AccountId } from "../domain/ids.ts";
 import { InvalidGrantError, credentialFor } from "../credentials/store.ts";
 import { EgressUnavailableError } from "../net/egress.ts";
-import { defaultOAuthFetch } from "../oauth/http.ts";
 import { getAccount, loadAccountState, saveAccountState } from "../storage/accounts.ts";
 import { providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
@@ -205,13 +204,11 @@ export async function runAttempts(options: {
 		};
 	};
 
-	const applyOutcome = (outcome: AttemptOutcome, account: Account): Bench => {
+	const applyOutcome = (outcome: AttemptOutcome, account: Account, secret: Account["secret"]): Bench => {
 		const callOutcome = toCallOutcome(outcome, model);
 		if (callOutcome === null) return null;
-		if (socket !== undefined) {
-			const current = getAccount(db, account.id);
-			if (!current?.enabled || current.secret !== (socket.accountSecret ?? account.secret)) return null;
-		}
+		const current = getAccount(db, account.id);
+		if (!current?.enabled || current.provider !== account.provider || current.secret !== secret) return null;
 		const at = now();
 		const prev = loadAccountState(db, account.id);
 		const prevModel = prev.models.get(model);
@@ -368,10 +365,9 @@ export async function runAttempts(options: {
 			account,
 			...(socket === undefined ? {} : { currentAccount: () => getAccount(db, account.id), loadedSecret: () => loadedSecret }),
 			credential: credentialFor(
-				{ db, secrets: deps.secrets, now, fetch: socket === undefined ? deps.oauthFetch : (url, init) =>
-					(deps.oauthFetch ?? defaultOAuthFetch)(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, scope.signal]) : scope.signal }),
-				  onLoaded: socket === undefined ? undefined : (secret) => { loadedSecret = secret; } },
+				{ db, secrets: deps.secrets, now, fetch: deps.oauthFetch, onVersion: (secret) => { loadedSecret = secret; } },
 				account,
+				scope.signal,
 			),
 			signal: scope.signal,
 		};
@@ -455,7 +451,8 @@ export async function runAttempts(options: {
 				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
 		// The queue is the model's, not the key's: do not bench the key.
 		const queueFull = isModelQueueFull(outcome);
-		const benched = terminalHttpError || queueFull || egressDown ? null : applyOutcome(outcome, account);
+		const version = socket?.accountSecret ?? loadedSecret ?? account.secret;
+		const benched = terminalHttpError || queueFull || egressDown ? null : applyOutcome(outcome, account, version);
 		artifactAttempts.push({
 			upstreamRequest: upstreamArtifact,
 			upstreamResponse: outcomeArtifact(outcome),

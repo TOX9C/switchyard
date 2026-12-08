@@ -210,10 +210,11 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			if (executor === undefined) return sendError(reply, 404, `provider not configured: ${record.id}`);
 			let discovered;
 			try {
+				const signal = AbortSignal.timeout(30_000);
 				discovered = await executor.listModels({
 					account,
-					credential: credentialFor({ db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch, now }, account),
-					signal: AbortSignal.timeout(30_000),
+					credential: credentialFor({ db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch, now }, account, signal),
+					signal,
 				});
 			} catch (error) {
 				return reply.code(502).send({

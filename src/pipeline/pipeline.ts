@@ -349,13 +349,15 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				}
 				try {
 					const account = candidates[0]!.account;
+					const signal = AbortSignal.timeout(MODELS_TIMEOUT_MS);
 					const ctx = {
 						account,
 						credential: credentialFor(
 							{ db, secrets: deps.secrets, fetch: deps.oauthFetch, now },
 							account,
+							signal,
 						),
-						signal: AbortSignal.timeout(MODELS_TIMEOUT_MS),
+						signal,
 					};
 					const ids = await executor.listModels(ctx);
 					const created = Math.floor(now() / 1000);
