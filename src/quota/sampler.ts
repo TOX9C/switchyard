@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Account } from "../domain/account.ts";
 import { credentialFor, type CredentialStoreDeps } from "../credentials/store.ts";
-import { upstreamFetch, type UpstreamFetch } from "../net/proxy.ts";
+import { directFetch, type UpstreamFetch } from "../net/egress.ts";
 import { defaultOAuthFetch, type OAuthFetch } from "../oauth/http.ts";
 import { listAccountsByProvider } from "../storage/accounts.ts";
 import type { SecretBox } from "../storage/secrets.ts";
@@ -32,7 +32,9 @@ const READERS: Readonly<Record<string, ReaderEntry>> = {
 export type QuotaSamplerDeps = {
 	db: DatabaseSync;
 	secrets: SecretBox;
-	// Upstream fetch for the quota endpoints (proxy-aware).
+	// Per-provider fetch from the egress router (src/net/egress.ts).
+	fetchFor?: (provider: string) => UpstreamFetch;
+	// One fetch for every quota read; tests inject a stub here.
 	fetch?: UpstreamFetch;
 	// Fetch used by credentialFor for OAuth token refreshes.
 	oauthFetch?: OAuthFetch;
@@ -74,7 +76,8 @@ export function quotaAccounts(db: DatabaseSync): Account[] {
 
 export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 	const now = deps.now ?? (() => Date.now());
-	const fetchImpl = deps.fetch ?? upstreamFetch();
+	const injected = deps.fetch;
+	const fetchFor = injected !== undefined ? () => injected : (deps.fetchFor ?? (() => directFetch));
 	const credentialDeps: CredentialStoreDeps = {
 		db: deps.db,
 		secrets: deps.secrets,
@@ -97,7 +100,7 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 					if (reader === null) continue;
 					category = "read";
 					signal = AbortSignal.timeout(READ_TIMEOUT_MS);
-					const windows = await reader({ account, credential, fetch: fetchImpl, signal });
+					const windows = await reader({ account, credential, fetch: fetchFor(account.provider), signal });
 					category = "store";
 					insertQuotaSamples(deps.db, account.provider, account.id, now(), windows);
 					result.windows += windows.length;

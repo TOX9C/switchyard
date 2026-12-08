@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAccount, sealedSecret } from "../../src/domain/account.ts";
-import type { UpstreamFetch } from "../../src/net/proxy.ts";
+import type { UpstreamFetch } from "../../src/net/egress.ts";
 import type { Credential } from "../../src/providers/types.ts";
 import { readCodexQuota } from "../../src/quota/codex.ts";
 import type { QuotaReadContext } from "../../src/quota/types.ts";

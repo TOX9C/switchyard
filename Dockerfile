@@ -9,6 +9,9 @@ COPY src/quota/types.ts ./src/quota/types.ts
 COPY scripts/build-ui.ts ./scripts/build-ui.ts
 RUN node scripts/build-ui.ts
 
+# Official multi-arch image: linux/amd64 and linux/arm64.
+FROM metacubex/mihomo:v1.19.32@sha256:bac1a74de365ea59270ba134016762c6be05654d55246518de256113bd1c225e AS mihomo
+
 FROM node:24-alpine AS runtime
 ENV NODE_ENV=production \
 	SWITCHYARD_HOST=0.0.0.0 \
@@ -27,6 +30,7 @@ RUN npm ci --omit=dev && npm cache clean --force \
 COPY src ./src
 COPY scripts/import-switchyard ./scripts/import-switchyard
 COPY --from=build /app/ui/dist ./ui/dist
+COPY --from=mihomo /mihomo /usr/local/bin/mihomo
 COPY deploy/entrypoint.sh /usr/local/bin/switchyard-entrypoint
 RUN chmod 755 /usr/local/bin/switchyard-entrypoint
 USER node

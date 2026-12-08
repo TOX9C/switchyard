@@ -505,3 +505,58 @@
 		animation: overlay-fade-out 160ms ease forwards;
 	}
 }
+
+.sgroup[aria-labelledby="sgroup-network"] .srow-control {
+	max-width: 100%;
+	min-width: 0;
+	gap: 8px;
+}
+
+.sgroup[aria-labelledby="sgroup-network"] .srow-help,
+.network-status {
+	overflow-wrap: anywhere;
+}
+
+.network-input.input {
+	width: clamp(120px, 27vw, 300px);
+	min-width: 0;
+}
+
+.network-status {
+	max-width: min(36ch, 46vw);
+	text-align: right;
+}
+
+.network-nodes {
+	padding: 10px 14px 12px;
+	border-top: 0.5px solid var(--sep);
+	color: var(--muted);
+	font-size: 13px;
+}
+
+.network-nodes summary {
+	cursor: pointer;
+}
+
+.network-nodes ul {
+	list-style: none;
+	margin: 8px 0 0;
+	padding: 0;
+}
+
+.network-nodes li {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 4px 0;
+}
+
+.network-nodes li span:first-child {
+	overflow-wrap: anywhere;
+	color: var(--fg);
+}
+
+.network-nodes li span:last-child {
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}

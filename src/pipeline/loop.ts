@@ -7,6 +7,7 @@ import type { Account } from "../domain/account.ts";
 import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
 import type { AccountId } from "../domain/ids.ts";
 import { InvalidGrantError, credentialFor } from "../credentials/store.ts";
+import { EgressUnavailableError } from "../net/egress.ts";
 import { loadAccountState, saveAccountState } from "../storage/accounts.ts";
 import { providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
@@ -361,6 +362,9 @@ export async function runAttempts(options: {
 		const attemptStart = now();
 		let outcome: AttemptOutcome;
 		let responseStatus: number | null = null;
+		// Nodes egress is down for this provider: no key is at fault and no
+		// other key can get out either, so the request fails as it stands.
+		let egressDown = false;
 		try {
 			const response = await scope.execute(() => executor.execute(upstreamCall, ctx));
 			responseStatus = response.status;
@@ -391,6 +395,9 @@ export async function runAttempts(options: {
 				outcome = { kind: "cancelled" };
 			} else if (error instanceof InvalidGrantError) {
 				outcome = { kind: "invalid_grant", summary: message(error) };
+			} else if (error instanceof EgressUnavailableError) {
+				egressDown = true;
+				outcome = { kind: "network", message: message(error) };
 			} else {
 				outcome = { kind: "network", message: message(error) };
 			}
@@ -431,7 +438,7 @@ export async function runAttempts(options: {
 				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
 		// The queue is the model's, not the key's: do not bench the key.
 		const queueFull = isModelQueueFull(outcome);
-		const benched = terminalHttpError || queueFull ? null : applyOutcome(outcome, account);
+		const benched = terminalHttpError || queueFull || egressDown ? null : applyOutcome(outcome, account);
 		artifactAttempts.push({
 			upstreamRequest: upstreamArtifact,
 			upstreamResponse: outcomeArtifact(outcome),
@@ -479,6 +486,9 @@ export async function runAttempts(options: {
 				account,
 				null,
 			);
+		}
+		if (egressDown) {
+			return failNow(clientErr.failure, 503, clientErr.message, null, account, null);
 		}
 		// Once client bytes were written a truncated stream cannot be
 		// retried; the caller emits the protocol error event.

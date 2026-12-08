@@ -7,6 +7,7 @@ import { readCall } from "../../src/logs/rows.ts";
 import { createAccountState, createModelState } from "../../src/domain/state.ts";
 import { putSetting } from "../../src/storage/settings.ts";
 import { modelId } from "../../src/domain/ids.ts";
+import { EgressUnavailableError } from "../../src/net/egress.ts";
 import {
 	addAccount,
 	chatBody,
@@ -206,6 +207,25 @@ test("400 is returned immediately without retry or account-state writes", async 
 	assert.equal(call?.failure, "bad_request");
 	assert.equal(accountStateWrites(), 0);
 	assert.deepEqual(loadAccountState(h.db, "acct-a"), before);
+});
+
+test("egress nodes unavailable fails the request at once without benching the key", async (t) => {
+	const executor = stubExecutor("nvidia", () => {
+		throw new EgressUnavailableError("mihomo not running (no subscription configured)");
+	});
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
+	const accountStateWrites = countStatements(h.db, "INSERT INTO account_state");
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 503);
+	assert.match(JSON.stringify(res.body), /egress nodes unavailable: mihomo not running/);
+	assert.equal(executor.calls.length, 1);
+	assert.equal(lastCall(h.db)?.state, "failed");
+	assert.equal(accountStateWrites(), 0);
 });
 
 test("upstream no enabled accounts error is returned immediately without retry", async (t) => {
