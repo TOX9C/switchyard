@@ -286,8 +286,8 @@ export async function runAttempts(options: {
 			const waitingAt = retryNow();
 			const remaining = deadline - waitingAt;
 			if (remaining <= 0) break;
-			// Slot notifications and keep-alives may wake us before backoff expires.
-			retryRoundAt = pick.retryRound ? retryRoundAt ?? waitingAt + delayFor(pauses) : undefined;
+			// Do not reset an armed retry when this key briefly runs out of slots.
+			if (pick.retryRound && retryRoundAt === undefined) retryRoundAt = waitingAt + delayFor(pauses);
 			const roundWait = retryRoundAt === undefined ? Infinity : retryRoundAt - waitingAt;
 			const retryWait = Math.min(roundWait, benchWait ?? Infinity);
 			if (pick.waitingForSlot && usage !== undefined && budget > 0) {

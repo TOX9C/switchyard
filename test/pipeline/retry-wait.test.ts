@@ -440,6 +440,43 @@ test("retry backoff admits an already recovered key while the other slot stays f
 	}
 });
 
+test("slot churn does not reset an armed retry deadline", async (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+	const executor = stubExecutor("nvidia", () => executor.calls.length === 1
+		? jsonUpstream({ error: { message: "overloaded" } }, { status: 529, headers: { "retry-after": "1" } })
+		: jsonUpstream(chatCompletion()));
+	const h = harness(t, executor, 100);
+	h.deps.retryDelayMs = () => 25;
+	const usage = createUsageTracker();
+	const pipeline = createPipeline({ ...h.deps, now: Date.now, usage });
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	const tried = addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+	const busy = addAccount(h.db, h.secrets, { id: "b", provider: "nvidia" });
+	usage.notePick(busy.id, Date.now());
+	const controller = new AbortController();
+	const pending = pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), {}, controller.signal));
+	try {
+		await setImmediate();
+		saveAccountState(h.db, tried.id, createAccountState(), Date.now());
+		usage.noteFinish(accountId("unrelated"));
+		await setImmediate();
+		t.mock.timers.tick(10);
+		usage.notePick(tried.id, Date.now());
+		usage.noteFinish(accountId("unrelated"));
+		await setImmediate();
+		t.mock.timers.tick(10);
+		usage.noteFinish(tried.id);
+		await setImmediate();
+		t.mock.timers.tick(5);
+		const result = await Promise.race([pending, setImmediate("queued")]);
+		assert.equal(typeof result === "object" && result.kind === "json" && result.status, 200);
+		assert.deepEqual(executor.calls.map(({ account }) => account.id), ["a", "a"]);
+	} finally {
+		controller.abort();
+		await pending;
+	}
+});
+
 for (const flag of ["provider", "model"]) {
 	test(`disabling the ${flag} during retry backoff prevents another upstream attempt`, async (t) => {
 		t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
