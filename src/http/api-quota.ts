@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import { getAccount } from "../storage/accounts.ts";
 import type { SecretBox } from "../storage/secrets.ts";
-import type { UpstreamFetch } from "../net/proxy.ts";
+import type { UpstreamFetch } from "../net/egress.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
 import { poolShareSeries, projectPools, type PoolProjection } from "../quota/project.ts";
 import { createQuotaSampler, quotaAccounts, type QuotaSampler, type QuotaSamplerDeps } from "../quota/sampler.ts";

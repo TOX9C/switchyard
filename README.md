@@ -47,10 +47,10 @@ npm run typecheck
 | `SWITCHYARD_PORT` | `20128` | Listen port |
 | `SWITCHYARD_HOST` | `127.0.0.1` | Listen address (`0.0.0.0` in Docker) |
 | `SWITCHYARD_DATA_DIR` | `./data` | Directory holding `switchyard.db` |
+| `SWITCHYARD_MIHOMO_BIN` | `/usr/local/bin/mihomo` when present, otherwise `mihomo` on `PATH` | Native mihomo binary override |
 | `SWITCHYARD_SECRET_KEY` | — | **Required.** 32 bytes, base64 or hex; encrypts stored credentials |
 | `SWITCHYARD_ALLOWED_HOSTS` | — | Extra allowed Host names besides loopback, comma-separated (for example the Tailscale Serve name) |
 | `SWITCHYARD_TAILSCALE_HOST` | — | Single extra allowed Host name, kept for compatibility |
-| `SWITCHYARD_UPSTREAM_PROXY` | — | HTTP proxy for all upstream calls |
 
 Docker: `deploy/compose.prod.yml` runs production on `127.0.0.1:20128` against
 the existing `switchyard-data` volume; `deploy/compose.dev.yml` runs a
@@ -78,6 +78,38 @@ Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `tokens` and legacy exports with flat token fields. Switchyard uses a valid
 `expired` timestamp or the access token's `exp` claim for refresh scheduling,
 never `last_refresh`.
+
+### Settings → Network
+
+Network can route NVIDIA upstream traffic through a shared pool from up to
+two trusted Clash subscriptions. Docker includes the official mihomo v1.19.32
+binary. For native runs, use v1.19.32 or newer via `PATH` or `SWITCHYARD_MIHOMO_BIN`.
+
+- Each HTTPS URL is sealed in SQLite and independently replaceable or clearable.
+  Settings shows only their hostnames. Mihomo uses a private runtime config.
+  Use only subscriptions and nodes you trust with NVIDIA request traffic.
+- Include and exclude filters are regular expressions matched against node
+  names. The include filter defaults to `🇺🇸` for US nodes; an empty include
+  filter admits all names. Plain-HTTP and direct entries are always excluded.
+  When both feeds are set, `[1]` and `[2]` identify their nodes in the shared pool.
+- Only NVIDIA has a node-egress toggle; every other provider stays direct.
+  Changes are saved and applied immediately, without restarting Switchyard.
+- NVIDIA node routing fails closed: if mihomo, the subscription, or all
+  suitable nodes are unavailable, requests fail instead of falling back to a
+  direct connection.
+
+Mihomo's HTTP proxy and authenticated controller bind only to `127.0.0.1`.
+Docker runs Switchyard and mihomo as the unprivileged `node` user and requires
+no extra capabilities or privileges; the supplied Compose files publish the
+dashboard only on the host loopback.
+
+Switchyard has a **single trusted-operator boundary**: admin access is operator
+access. Anyone who can reach the dashboard/API can change Network settings and
+use configured accounts. Keep it on loopback or your private Tailscale network;
+never expose the API anonymously or to untrusted users.
+
+If you enable Node's environment proxy support on a native install, include
+`127.0.0.1` in `NO_PROXY` so gRPC's local CONNECT reaches mihomo.
 
 ## Agent media tools (MCP)
 

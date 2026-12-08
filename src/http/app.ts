@@ -3,7 +3,7 @@
 import type { FastifyInstance } from "fastify";
 import type { Server } from "node:http";
 import type { QuotaSampler } from "../quota/sampler.ts";
-import type { UpstreamFetch } from "../net/proxy.ts";
+import type { UpstreamFetch } from "../net/egress.ts";
 import { createPipeline } from "../pipeline/index.ts";
 import type { Pipeline, PipelineDeps } from "../pipeline/index.ts";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,8 @@ import { quotaApi } from "./api-quota.ts";
 import { providerRoutes } from "./api-providers.ts";
 import { accountRoutes } from "./api-accounts.ts";
 import { settingsRoutes } from "./api-settings.ts";
+import { egressRoutes, type EgressSettings } from "./api-egress.ts";
+import type { MihomoSupervisor } from "../net/mihomo.ts";
 import { oauthRoutes } from "./api-oauth.ts";
 import { catalogRoutes } from "./api-catalog.ts";
 import type { SignInFlow } from "../oauth/flow.ts";
@@ -26,6 +28,7 @@ import { buildServer } from "./server.ts";
 export type AppDeps = PipelineDeps & {
 	dataDir: string;
 	allowedHosts?: readonly string[];
+	network?: { settings: EgressSettings; supervisor: MihomoSupervisor };
 	// Upstream fetch used by the quota sampler's quota-endpoint reads.
 	upstreamFetch?: UpstreamFetch;
 	quotaSampler?: Pick<QuotaSampler, "tick">;
@@ -78,6 +81,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 		}),
 	);
 	await app.register(settingsRoutes({ db: deps.db, ...(now === undefined ? {} : { now }) }));
+	if (deps.network !== undefined) await app.register(egressRoutes(deps.network.settings, deps.network.supervisor));
 	await app.register(
 		oauthRoutes({
 			db: deps.db,

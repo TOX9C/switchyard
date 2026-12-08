@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { providerId, type ModelId } from "../domain/ids.ts";
-import type { UpstreamFetch } from "../net/proxy.ts";
+import type { UpstreamFetch } from "../net/egress.ts";
 import type { Protocol } from "../protocols/types.ts";
 import { createApiKeyExecutor, type RouteSpec } from "./apiKey.ts";
 import type { UpstreamCall, Executor } from "./types.ts";

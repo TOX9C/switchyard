@@ -1,4 +1,4 @@
-import type { UpstreamFetch } from "../net/proxy.ts";
+import type { UpstreamFetch } from "../net/egress.ts";
 import type { Protocol } from "../protocols/types.ts";
 import { createApiKeyExecutor } from "./apiKey.ts";
 import type { Executor } from "./types.ts";

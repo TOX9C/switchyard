@@ -1,0 +1,3 @@
+# Two Clash subscriptions for NVIDIA
+
+Switchyard keeps the existing subscription and adds one independent HTTPS subscription slot. Both are write-only, independently replaceable and clearable, and sealed with the existing settings key. Keep the original single-subscription settings readable without migration. Both feeds refresh directly through mihomo into distinct private caches. Their eligible nodes share one automatic NVIDIA pool; prefix their names when both feeds are present to avoid collisions and show which feed supplied a node. Existing provider isolation and reject fallback stay unchanged. Use the local Clash Verge profiles for real NVIDIA checks in rehearsal only; do not modify Clash Verge or replace production.
