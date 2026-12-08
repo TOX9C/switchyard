@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
-import { callToListItem, listCalls, subscribeLogs, type LogsPage } from "../api/logs.ts";
+import { callToListItem, subscribeLogs, type LogsPage } from "../api/logs.ts";
 import type { Call, CallFacets, CallListItem } from "../api/types.ts";
 import { Button, EmptyState, Icon, Page, PopUpButton, SearchField, SegmentedControl, Sheet } from "../components.tsx";
 import { useMediaQuery } from "../components/hooks.ts";
@@ -10,6 +10,7 @@ import {
 	EMPTY_FILTERS,
 	emptyCopy,
 	hasFacetFilter,
+	loadLogWindow,
 	matchesLive,
 	mergeRows,
 	nextSort,
@@ -28,6 +29,7 @@ import { LogsCompactList, LogsTable } from "./logs-table.tsx";
 const PAGE = 100;
 const COMPACT_QUERY = "(max-width: 640px)";
 const ENTER_MS = 700;
+const NO_CALLS: readonly CallListItem[] = [];
 const NO_FACETS: CallFacets = { providers: [], models: [], accounts: [], clients: [] };
 
 const STATE_OPTIONS = [
@@ -94,12 +96,11 @@ export function LogsScreen(): JSX.Element {
 	const [qInput, setQInput] = useState("");
 	const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "time", dir: "desc" });
 	const [page, setPage] = useState<LogsPage | null>(null);
-	const [calls, setCalls] = useState<CallListItem[]>([]);
 	const [live, setLive] = useState<ReadonlyMap<string, Call>>(new Map());
 	const [error, setError] = useState<LoadError | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [now, setNow] = useState(() => Date.now());
-	const reqSeq = useRef(0);
+	const actions = useRef<{ more: () => void; retry: () => void } | null>(null);
 	const compact = useMediaQuery(COMPACT_QUERY);
 	const selection = useCallSelection();
 
@@ -108,39 +109,55 @@ export function LogsScreen(): JSX.Element {
 		return () => clearTimeout(t);
 	}, [qInput]);
 
-	const load = useMemo(
-		() => async (offset: number, append: boolean, signal?: AbortSignal) => {
-			const seq = ++reqSeq.current;
-			setLoading(true);
-			try {
-				const res = await listCalls(toQuery(filters, sort.key, sort.dir, offset, PAGE), signal);
-				if (seq !== reqSeq.current) return;
-				setPage(res);
-				setCalls((prev) => (append ? [...prev, ...res.calls] : res.calls));
-				setError(null);
-			} catch (e) {
-				if (seq === reqSeq.current && signal?.aborted !== true) {
-					// A failed reload must not leave the previous filter's rows on screen.
-					if (!append) setCalls([]);
-					setError({ kind: "load", message: e instanceof Error ? e.message : "The logs could not be loaded." });
-				}
-			} finally {
-				if (seq === reqSeq.current) setLoading(false);
-			}
-		},
-		[filters, sort],
-	);
-
 	useEffect(() => {
 		const ac = new AbortController();
-		void load(0, false, ac.signal);
-		return () => ac.abort();
-	}, [load]);
+		const query = toQuery(filters, sort.key, sort.dir, 0, PAGE);
+		let depth = PAGE;
+		let previousTotal: number | undefined;
+		let loadingWindow = false;
+		let refreshPending = false;
+		let refetch: ReturnType<typeof setTimeout> | undefined;
 
-	// In-flight calls overlay the list; a call that finishes triggers one
-	// debounced refetch so it lands with its final metrics.
-	useEffect(() => {
-		let refetch: ReturnType<typeof setTimeout> | null = null;
+		const reload = async () => {
+			if (loadingWindow) {
+				refreshPending = true;
+				return;
+			}
+			loadingWindow = true;
+			setLoading(true);
+			try {
+				const res = await loadLogWindow(query, depth, ac.signal, depth > PAGE ? previousTotal : undefined);
+				if (ac.signal.aborted) return;
+				previousTotal = res.total;
+				if (depth > PAGE) depth = Math.max(depth, res.calls.length);
+				setPage(res);
+				setError((e) => (e?.kind === "load" ? null : e));
+			} catch (e) {
+				if (!ac.signal.aborted) setError({ kind: "load", message: e instanceof Error ? e.message : "The logs could not be loaded." });
+			} finally {
+				loadingWindow = false;
+				if (!ac.signal.aborted) {
+					if (refreshPending) {
+						refreshPending = false;
+						void reload();
+					} else setLoading(false);
+				}
+			}
+		};
+		actions.current = {
+			more: () => { depth += PAGE; void reload(); },
+			retry: () => void reload(),
+		};
+		setPage(null);
+		setError(null);
+		void reload();
+
+		const scheduleRefresh = () => {
+			refetch ??= setTimeout(() => {
+				refetch = undefined;
+				void reload();
+			}, 400);
+		};
 		const drop = (m: ReadonlyMap<string, Call>, ids: readonly string[]) => {
 			if (!ids.some((id) => m.has(id))) return m;
 			const next = new Map(m);
@@ -155,28 +172,28 @@ export function LogsScreen(): JSX.Element {
 					return;
 				}
 				setLive((m) => drop(m, [call.id]));
-				refetch ??= setTimeout(() => {
-					refetch = null;
-					void load(0, false);
-				}, 400);
+				scheduleRefresh();
 			},
 			onDelete: (ids) => {
-				const gone = new Set(ids);
-				setCalls((prev) => prev.filter((c) => !gone.has(c.id)));
 				setLive((m) => drop(m, ids));
+				scheduleRefresh();
 			},
 			onError: () => setError((e) => e ?? { kind: "stream", message: "Live updates disconnected. Reconnecting…" }),
 			onResync: () => {
 				setError((e) => (e?.kind === "stream" ? null : e));
 				setLive(new Map());
-				void load(0, false);
+				scheduleRefresh();
 			},
 		});
 		return () => {
+			actions.current = null;
+			ac.abort();
 			unsub();
-			if (refetch !== null) clearTimeout(refetch);
+			clearTimeout(refetch);
 		};
-	}, [load]);
+	}, [filters, sort]);
+
+	const calls = page?.calls ?? NO_CALLS;
 
 	useEffect(() => {
 		if (live.size === 0) return;
@@ -248,7 +265,7 @@ export function LogsScreen(): JSX.Element {
 				<div class="note logs-error" role="alert">
 					<Icon name="alert" size={14} />
 					<span class="logs-error-text">{error.kind === "load" ? `Couldn’t load calls. ${error.message}` : error.message}</span>
-					<Button size="sm" onClick={() => void load(0, false)}>Retry</Button>
+					<Button size="sm" onClick={() => actions.current?.retry()}>Retry</Button>
 				</div>
 			)}
 
@@ -262,7 +279,7 @@ export function LogsScreen(): JSX.Element {
 
 			{calls.length > 0 && calls.length < total && (
 				<div class="load-more">
-					<Button onClick={() => void load(calls.length, true)} disabled={loading}>
+					<Button onClick={() => actions.current?.more()} disabled={loading}>
 						{loading ? "Loading…" : `Load more · ${calls.length.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`}
 					</Button>
 				</div>
@@ -271,6 +288,7 @@ export function LogsScreen(): JSX.Element {
 			<Sheet open={selection.selected !== null} onClose={selection.close} label="Call detail">
 				{selection.selected !== null && (
 					<LogDetail
+						key={selection.selected}
 						id={selection.selected}
 						onClose={selection.close}
 						onNavigate={selection.move}

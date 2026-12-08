@@ -150,7 +150,11 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 	return async function routes(app: FastifyInstance): Promise<void> {
 		// The Providers page lists only providers that already have at least
 		// one account; everything else lives in /api/providers/catalog.
-		app.get("/api/providers", async () => {
+		app.get<{ Querystring: { countOnly?: string } }>("/api/providers", async (request) => {
+			if (request.query.countOnly === "true") {
+				const row = deps.db.prepare("SELECT COUNT(DISTINCT provider_id) AS total FROM accounts").get() as { total: number };
+				return { total: row.total };
+			}
 			const at = now();
 			const aliases = aliasesByProvider(deps.db);
 			const connected = new Set(

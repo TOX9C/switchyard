@@ -1,7 +1,7 @@
 // Pure logic behind the Logs screen and its detail sheet: filters, the
 // deep-link hash, keyboard selection, sorting and the timing bar. No DOM.
 import type { Call, CallListItem } from "../api/types.ts";
-import type { LogsQuery } from "../api/logs.ts";
+import { listCalls, type LogsPage, type LogsQuery } from "../api/logs.ts";
 
 export type StateFilter = "all" | "running" | "failed";
 
@@ -50,6 +50,27 @@ export function toQuery(f: LogsFilters, key: SortKey, dir: SortDir, offset: numb
 		limit,
 		offset,
 	};
+}
+
+// Re-read a contiguous window rather than appending against a stale offset.
+// The API caps each individual read at 500 rows.
+export async function loadLogWindow(query: LogsQuery, depth: number, signal: AbortSignal, previousTotal?: number): Promise<LogsPage> {
+	const now = Date.now();
+	const page = await listCalls({ ...query, offset: 0, limit: Math.min(depth, 500), now }, signal);
+	// New matches can push previously loaded rows past the old end of the window.
+	const growth = Math.max(0, page.total - (previousTotal ?? page.total));
+	const target = Math.min(page.total, depth + growth);
+	if (page.calls.length >= target || page.calls.length === 0) return page;
+	const calls = new Map(page.calls.map((call) => [call.id, call]));
+	let offset = page.calls.length;
+	while (offset < target) {
+		signal.throwIfAborted();
+		const next = await listCalls({ ...query, offset, limit: Math.min(target - offset, 500), now }, signal);
+		if (next.calls.length === 0) break;
+		for (const call of next.calls) calls.set(call.id, call);
+		offset += next.calls.length;
+	}
+	return { ...page, calls: [...calls.values()] };
 }
 
 // Whether an in-flight call from the live stream belongs in the current view.

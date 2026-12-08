@@ -66,6 +66,16 @@ async function providers(app: FastifyInstance): Promise<ProviderView[]> {
 	return (res.json() as { providers: ProviderView[] }).providers;
 }
 
+test("sidebar provider count includes connected providers once, even when their accounts are disabled", async (t) => {
+	const { app, db, secrets } = await makeApp(t);
+	addAccount(db, secrets, { id: "a", provider: "nvidia", enabled: false });
+	addAccount(db, secrets, { id: "b", provider: "nvidia", enabled: false });
+	upsertProvider(db, { id: "unconnected" });
+	const result = await app.inject("/api/providers?countOnly=true");
+	assert.equal(result.statusCode, 200);
+	assert.deepEqual(result.json(), { total: 1 });
+});
+
 test("GET /api/providers lists providers with aliases, config, strategy and account counts", async (t) => {
 	const { app, db, secrets } = await makeApp(t);
 	upsertProvider(db, { id: "nvidia", label: "NVIDIA" });

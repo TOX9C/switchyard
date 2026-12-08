@@ -73,6 +73,14 @@ Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
 `GET /v1/models` lists enabled models. A request for an explicitly disabled
 model returns `404`, even if the client still has it in its local catalog.
+Concurrent catalog requests share discovery; if an upstream refresh fails,
+Switchyard can still list the last successful catalog for the same account.
+Provider, account, and model switches take effect even with cached catalogs.
+
+The Logs dashboard keeps loaded pages when calls finish and only shows detail
+for the selected call. `GET /api/logs?countOnly=true` returns `{ total }` without
+loading rows or filter options; it accepts the same filters as the log list.
+`GET /api/providers?countOnly=true` returns the number of connected providers.
 
 Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `tokens` and legacy exports with flat token fields. Switchyard uses a valid

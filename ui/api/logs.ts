@@ -19,12 +19,17 @@ export type LogsQuery = {
 	order?: "asc" | "desc";
 	limit?: number;
 	offset?: number;
+	now?: number;
 };
 
 export type LogsPage = { calls: CallListItem[]; total: number; facets: CallFacets };
 
 export function listCalls(query: LogsQuery, signal?: AbortSignal): Promise<LogsPage> {
 	return get<LogsPage>(`/api/logs${qs({ ...query })}`, signal);
+}
+
+export function getLogCount(signal?: AbortSignal): Promise<{ total: number }> {
+	return get("/api/logs?countOnly=true", signal);
 }
 
 export function getCall(id: string, signal?: AbortSignal): Promise<CallDetail> {

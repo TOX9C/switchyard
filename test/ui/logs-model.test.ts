@@ -7,6 +7,7 @@ import {
 	EMPTY_FILTERS,
 	emptyCopy,
 	isLongTurn,
+	loadLogWindow,
 	logsHash,
 	matchesLive,
 	mergeRows,
@@ -85,6 +86,20 @@ test("live rows sit above fetched rows without duplicates; client sorts reorder"
 	assert.deepEqual(byAccount.map((r) => r.id), ["y", "x"]);
 	const nulls = mergeRows([], [row("n", 1), row("v", 2, { ttftMs: 5 })], "ttft", "desc");
 	assert.deepEqual(nulls.map((r) => r.id), ["v", "n"]);
+});
+
+test("refresh keeps the older loaded row when a new terminal call shifts the window", async (t) => {
+	const first = row("new-terminal", 40);
+	const previous = [row("old-head", 30), row("loaded-tail", 20)];
+	const all = [first, ...previous, row("not-yet-loaded", 10)];
+	t.mock.method(globalThis, "fetch", async (url: string) => {
+		const { searchParams } = new URL(url, "http://localhost");
+		const offset = Number(searchParams.get("offset"));
+		const limit = Number(searchParams.get("limit"));
+		return Response.json({ calls: all.slice(offset, offset + limit), total: all.length, facets: { providers: [], models: [], accounts: [], clients: [] } });
+	});
+	const result = await loadLogWindow({ sort: "time", order: "desc" }, previous.length, new AbortController().signal, 3);
+	assert.deepEqual(result.calls.map((r) => r.id), ["new-terminal", "old-head", "loaded-tail"]);
 });
 
 test("clicking a header toggles direction, a new column starts ascending except time", () => {

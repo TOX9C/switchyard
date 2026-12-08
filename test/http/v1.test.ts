@@ -13,7 +13,7 @@ import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { openDb } from "../../src/storage/db.ts";
-import { upsertAccount } from "../../src/storage/accounts.ts";
+import { deleteAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { setProviderModelEnabled, syncProviderModels, upsertProvider } from "../../src/storage/providers.ts";
 import { createAccount } from "../../src/domain/account.ts";
 import { listProviderConfigs } from "../../src/providers/config.ts";
@@ -38,6 +38,7 @@ function tempDir(t: TestContext): { dir: string; db: DatabaseSync; dataDir: stri
 async function makeApp(
 	t: TestContext,
 	executors: Executor[],
+	now?: () => number,
 ): Promise<{ app: FastifyInstance; db: DatabaseSync; dataDir: string; secrets: SecretBox }> {
 	const { db, dataDir, secrets } = tempDir(t);
 	const map = new Map(executors.map((e) => [e.provider, e]));
@@ -48,6 +49,7 @@ async function makeApp(
 		recorder: createCallRecorder({ db, dataDir }),
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
 		dataDir,
+		...(now === undefined ? {} : { now }),
 	});
 	t.after(() => app.close());
 	return { app, db, dataDir, secrets };
@@ -161,6 +163,86 @@ test("catalog uses switches changed while another provider is discovering models
 	discovered.resolve([modelId("two")]);
 	const result = (await listing).json<{ data: { id: string }[] }>();
 	assert.deepEqual(result.data.map(({ id }) => id), ["other/two"]);
+});
+
+test("overlapping cold catalogs share bounded parallel discovery and honor an account removed mid-flight", async (t) => {
+	const gate = Promise.withResolvers<void>();
+	const calls: string[] = [];
+	const executors = Array.from({ length: 6 }, (_, i) => {
+		const base = stubExecutor(`test-${i}`, () => jsonUpstream(chatCompletion()));
+		return { ...base, async listModels() {
+			calls.push(base.provider);
+			await gate.promise;
+			return [modelId("available")];
+		} };
+	});
+	const { app, db, secrets } = await makeApp(t, executors);
+	for (const { provider } of executors) addAccount(db, secrets, { id: provider, provider });
+	const listing = () => app.inject({ method: "GET", url: "/v1/models" });
+	const first = listing();
+	const second = listing();
+	try {
+		// Drain Fastify injection before checking the blocked discovery workers.
+		const turn = Promise.withResolvers<void>();
+		setImmediate(turn.resolve);
+		await turn.promise;
+		assert.deepEqual(calls, ["test-0", "test-1", "test-2", "test-3"]);
+		deleteAccount(db, "test-0");
+	} finally {
+		gate.resolve();
+		await Promise.all([first, second]);
+	}
+	const ids = (res: Awaited<typeof first>) => res.json<{ data: { id: string }[] }>().data.map((m) => m.id);
+	const expected = ["test-1/available", "test-2/available", "test-3/available", "test-4/available", "test-5/available"];
+	assert.deepEqual(ids(await first), expected);
+	assert.deepEqual(ids(await second), expected);
+	assert.equal(calls.length, 6);
+});
+
+test("a catalog deadline releases the listing even if one provider ignores cancellation", async (t) => {
+	const stalled = stubExecutor("stalled", () => jsonUpstream(chatCompletion()));
+	const working = stubExecutor("working", () => jsonUpstream(chatCompletion()), { models: ["available"] });
+	const started = Promise.withResolvers<AbortSignal>();
+	const { app, db, secrets } = await makeApp(t, [working, {
+		...stalled,
+		async listModels({ signal }) {
+			started.resolve(signal);
+			return Promise.withResolvers<ModelId[]>().promise;
+		},
+	}]);
+	addAccount(db, secrets, { id: "working", provider: "working" });
+	const warm = await app.inject("/v1/models");
+	assert.deepEqual(warm.json<{ data: { id: string }[] }>().data.map((m) => m.id), ["working/available"]);
+	addAccount(db, secrets, { id: "stalled", provider: "stalled" });
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const listing = app.inject("/v1/models");
+	const signal = await started.promise;
+	t.mock.timers.tick(30_000);
+	const result = (await listing).json<{ data: { id: string }[] }>();
+	assert.equal(signal.aborted, true);
+	assert.deepEqual(result.data.map((m) => m.id), ["working/available"]);
+});
+
+test("a failed catalog refresh keeps the last good catalog for the same account only", async (t) => {
+	let clock = 1_000;
+	let fail = false;
+	const base = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const { app, db, secrets } = await makeApp(t, [{ ...base, async listModels() {
+		if (fail) throw new Error("upstream temporarily unavailable");
+		return [modelId("prior")];
+	} }], () => clock);
+	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+	const names = async () => (await app.inject({ method: "GET", url: "/v1/models" }))
+		.json<{ data: { id: string }[] }>().data.map((m) => m.id);
+	assert.deepEqual(await names(), ["nvidia/prior"]);
+	clock += 11 * 60_000;
+	fail = true;
+	assert.deepEqual(await names(), ["nvidia/prior"]);
+	deleteAccount(db, "acct-a");
+	addAccount(db, secrets, { id: "acct-b", provider: "nvidia" });
+	assert.deepEqual(await names(), []);
+	fail = false;
+	assert.deepEqual(await names(), ["nvidia/prior"]);
 });
 
 test("catalog does not advertise a provider name shadowed by an alias", async (t) => {

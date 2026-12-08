@@ -123,7 +123,7 @@ test("clean one-attempt success loads candidates once and skips account-state wr
 	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
 	const h = makeHarness(t, [executor]);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
-	const candidateLoads = countStatements(h.db, "WHERE provider_id = ?\n\t\tORDER BY priority ASC, id ASC");
+	const candidateLoads = countStatements(h.db, "LEFT JOIN account_state");
 	const accountStateWrites = countStatements(h.db, "INSERT INTO account_state");
 
 	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
@@ -147,7 +147,7 @@ test("429 on account A retries on account B and benches only that model", async 
 	const h = makeHarness(t, [executor]);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
-	const candidateLoads = countStatements(h.db, "WHERE provider_id = ?\n\t\tORDER BY priority ASC, id ASC");
+	const candidateLoads = countStatements(h.db, "LEFT JOIN account_state");
 
 	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
 	assert.equal(res.kind, "json");
@@ -380,6 +380,26 @@ test("session stickiness keeps one account across requests", async (t) => {
 		input("openai-chat", chatBody("nvidia/test-model"), { "x-session-id": "sticky-2" }),
 	);
 	assert.equal(executor.calls[2]!.account.id, "acct-b");
+});
+
+test("a bound session ignores other-model benches but respects its model and account benches", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account }) => jsonUpstream(chatCompletion(account.id)));
+	const h = makeHarness(t, [executor]);
+	for (const id of ["acct-a", "acct-b", "acct-c"]) addAccount(h.db, h.secrets, { id, provider: "nvidia" });
+	const until = Date.now() + 60_000;
+	const bench = createModelState({ retryAfter: until, reason: "quota" });
+	saveAccountState(h.db, "acct-a", createAccountState({ models: [[modelId("another-model"), bench]] }));
+	saveAccountState(h.db, "acct-b", createAccountState({ accountRetryAfter: until, accountReason: "unauthorized" }));
+	const send = async () => {
+		const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), { "x-session-id": "bench-session" }));
+		assert.equal(res.kind === "json" && res.status, 200);
+	};
+	await send();
+	await send();
+	saveAccountState(h.db, "acct-a", createAccountState({ models: [[modelId("test-model"), bench], [modelId("another-model"), bench]] }));
+	await send();
+	assert.deepEqual(executor.calls.map(({ account }) => account.id), ["acct-a", "acct-a", "acct-c"]);
+	assert.deepEqual(loadAccountState(h.db, "acct-a").models.get(modelId("another-model")), bench);
 });
 
 test("provider alias resolves agy to antigravity", async (t) => {

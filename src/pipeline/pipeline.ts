@@ -1,10 +1,7 @@
 // /v1 pipeline facade: prepares requests, delegates the attempt loop to
 // loop.ts, and adapts outcomes to JSON or SSE responses.
-import type { ProviderId } from "../domain/ids.ts";
 import type { ClientProtocol } from "../protocols/types.ts";
 import type { SseEvent } from "../protocols/sse.ts";
-import { credentialFor } from "../credentials/store.ts";
-import { getProvider, listProviderModels } from "../storage/providers.ts";
 import { clientError, isCodexResponsesClient, streamErrorEvent } from "./errors.ts";
 import { runAttempts, type LoopResult } from "./loop.ts";
 import {
@@ -14,9 +11,7 @@ import {
 	type AttemptOutcome,
 } from "./outcomes.ts";
 import {
-	loadCandidates,
 	prepareRequest,
-	resolveProviderName,
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
@@ -30,7 +25,7 @@ import {
 	type PipelineDeps,
 } from "./deps.ts";
 import { createUsageTracker } from "../routing/usage.ts";
-import { mediaCapabilities } from "../providers/media.ts";
+import { createModelListing } from "./models.ts";
 
 export type { PipelineInput } from "./prepare.ts";
 
@@ -65,8 +60,6 @@ export type Pipeline = {
 	listModels(): Promise<ModelListEntry[]>;
 };
 
-const MODELS_CACHE_TTL_MS = 10 * 60_000;
-const MODELS_TIMEOUT_MS = 30_000;
 const JSON_BODY_LIMIT = 64 * 1024 * 1024;
 
 function headerValue(
@@ -103,7 +96,6 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 	const { db } = deps;
 	const usage = deps.usage ?? createUsageTracker();
 	const selectors = createSelectorCache(db, now, { usage, secrets: deps.secrets });
-	const modelsCache = new Map<ProviderId, { at: number; entries: ModelListEntry[] }>();
 
 	return {
 		async handleJson(input) {
@@ -335,61 +327,6 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			};
 		},
 
-		async listModels() {
-			const discovered = new Map<ProviderId, readonly ModelListEntry[]>();
-			for (const [provider, executor] of deps.executors) {
-				const record = getProvider(db, provider);
-				if (record !== null && !record.enabled) continue;
-				const candidates = loadCandidates(db, provider).filter((c) => c.account.enabled);
-				if (candidates.length === 0) continue;
-				const cached = modelsCache.get(provider);
-				if (cached !== undefined && now() - cached.at < MODELS_CACHE_TTL_MS) {
-					discovered.set(provider, cached.entries);
-					continue;
-				}
-				try {
-					const account = candidates[0]!.account;
-					const ctx = {
-						account,
-						credential: credentialFor(
-							{ db, secrets: deps.secrets, fetch: deps.oauthFetch, now },
-							account,
-						),
-						signal: AbortSignal.timeout(MODELS_TIMEOUT_MS),
-					};
-					const ids = await executor.listModels(ctx);
-					const created = Math.floor(now() / 1000);
-					const entries = ids.map((id) => {
-						const capabilities = mediaCapabilities(provider, id);
-						return {
-							id: `${provider}/${id}`,
-							object: "model" as const,
-							created,
-							owned_by: String(provider),
-							...(capabilities.length === 0 ? {} : { capabilities }),
-						};
-					});
-					modelsCache.set(provider, { at: now(), entries });
-					discovered.set(provider, entries);
-				} catch {
-					// A provider whose model list fails is skipped, not fatal.
-				}
-			}
-			// Read switches after all discovery awaits: an earlier provider can
-			// change while a later provider's upstream catalog is loading.
-			const out: ModelListEntry[] = [];
-			for (const [provider, entries] of discovered) {
-				if (resolveProviderName(db, provider) !== provider) continue;
-				if (getProvider(db, provider)?.enabled === false) continue;
-				const disabled = new Set<string>();
-				for (const { model, enabled } of listProviderModels(db, provider)) {
-					if (!enabled) disabled.add(`${provider}/${model}`);
-				}
-				for (const entry of entries) {
-					if (!disabled.has(entry.id)) out.push(entry);
-				}
-			}
-			return out.sort((a, b) => a.id.localeCompare(b.id));
-		},
+		listModels: createModelListing(deps, now),
 	};
 }
