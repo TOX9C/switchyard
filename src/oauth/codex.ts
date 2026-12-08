@@ -222,13 +222,14 @@ export function parseCodexAuthJson(raw: string): {
 	if (data.auth_mode !== undefined && data.auth_mode !== "chatgpt") {
 		throw new Error("codex auth file has an unsupported auth mode");
 	}
-	const tokens = data.auth_mode === "chatgpt" || isRecord(data.tokens) ? data.tokens : data;
+	const nested = data.tokens;
+	const tokens = data.auth_mode === "chatgpt" || (isRecord(nested) && nested.access_token !== undefined) ? nested : data;
 	if (!isRecord(tokens)) throw new Error("codex auth file has no access_token");
 	const accessToken = tokens.access_token;
 	if (typeof accessToken !== "string" || accessToken.trim() === "") {
 		throw new Error("codex auth file has no access_token");
 	}
-	if (/[^A-Za-z0-9._~+/=-]/.test(accessToken)) {
+	if (!/^[A-Za-z0-9._~+/-]+=*$/.test(accessToken)) {
 		throw new Error("codex auth file has an invalid access_token");
 	}
 	const refreshToken = tokens.refresh_token;

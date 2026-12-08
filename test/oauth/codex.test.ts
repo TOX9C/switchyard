@@ -222,7 +222,7 @@ test("importToken accepts legacy nested files without auth_mode or id_token", as
 });
 
 test("importToken falls back to account_id when id_token is absent", async () => {
-	const authJson = JSON.stringify({ access_token: "at", account_id: "acc_only", email: "a@b.c" });
+	const authJson = JSON.stringify({ access_token: "at", account_id: "acc_only", email: "a@b.c", tokens: {} });
 	const signed = await codexSignInFlow.importToken!(DEPS, authJson);
 	assert.equal(signed.identity, "acc_only");
 	assert.equal(signed.email, "a@b.c");
@@ -240,6 +240,8 @@ test("parseCodexAuthJson rejects blank or unsupported access tokens", () => {
 		{ auth_mode: "chatgpt", tokens: { access_token: " " }, access_token: "dummy-flat" },
 		{ auth_mode: "chatgpt", tokens: { access_token: "dummy\nmalformed" } },
 		{ access_token: "dummy token" },
+		{ access_token: "====" },
+		{ access_token: "bad=padding" },
 		{ auth_mode: "apikey", OPENAI_API_KEY: "dummy-api-key" },
 		{ auth_mode: "apikey", tokens: { access_token: "dummy-access" } },
 		{ auth_mode: "apikey", access_token: "dummy-flat" },
