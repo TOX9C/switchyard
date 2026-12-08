@@ -81,23 +81,23 @@ export function createBindingCache(options: {
 }
 
 export type ResolveResult = {
-	// Binding disposition: "new" bound this request, "kept" kept the existing
-	// binding (the serving account may differ under rebindOn "quota"),
-	// "rebound" moved the binding, null when there is no session.
+	// "kept" may serve temporarily on a different account.
 	tag: "new" | "kept" | "rebound" | null;
-	// Account to dispatch to; null means nothing can serve right now.
-	accountId: AccountId | null;
 	// Account the session is bound to after resolve.
 	boundAccountId: AccountId | null;
-	// Earliest retry delay when accountId is null.
-	retryAfterMs: number | null;
-};
+} & (
+	| { accountId: AccountId; retryAfterMs: null }
+	| { accountId: null; retryAfterMs: number | null; waitingForSlot: boolean; retryRound: boolean }
+);
 
 export type ResolveInput = {
 	sessionId: string | null;
 	provider: ProviderId;
 	model: ModelId;
 	candidates: readonly Candidate[];
+	// These gate attempts, but do not change binding eligibility or health.
+	attempted?: ReadonlySet<AccountId>;
+	slotFull?: (accountId: AccountId) => boolean;
 	now: number;
 	rebindOn: RebindOn;
 	selector: Selector;
@@ -108,10 +108,6 @@ function bindingKey(provider: ProviderId, sessionId: string, model: ModelId): st
 	return `${provider}::${sessionId}::${model.toLowerCase()}`;
 }
 
-function untilMs(until: number | null, now: number): number {
-	return until === null ? 0 : Math.max(0, until - now);
-}
-
 // Reasons that count as transient for rebindOn "quota": upstream fails over
 // for 408/5xx/empty-stream/buffer-limit without moving the binding, and
 // rebinds on quota, auth and model-support failures.
@@ -120,79 +116,49 @@ function isTransientBlock(reason: string): boolean {
 }
 
 export function resolve(input: ResolveInput): ResolveResult {
-	const { sessionId, provider, model, candidates, now, rebindOn, selector, bindings } = input;
+	const { sessionId, provider, model, candidates, attempted, slotFull, now, rebindOn, selector, bindings } = input;
 	const sid = sessionId?.trim() ?? "";
-
-	if (sid === "") {
-		const result = selector.pick(provider, model, candidates, now);
-		if (result.kind === "blocked") {
-			return { tag: null, accountId: null, boundAccountId: null, retryAfterMs: result.retryAfterMs };
-		}
-		return { tag: null, accountId: result.account.id, boundAccountId: null, retryAfterMs: null };
-	}
-
-	const key = bindingKey(provider, sid, model);
-	const bound = bindings.get(key, now);
-
-	const boundCandidate = bound === null
-		? undefined
-		: candidates.find((candidate) => candidate.account.id === bound);
-	const boundBlock = boundCandidate === undefined
-		? null
-		: blockReason(boundCandidate.account, boundCandidate.state, model, now);
-	const boundUnavailable = bound !== null && (boundCandidate === undefined || boundBlock !== null);
-
-	if (bound !== null && !boundUnavailable) {
+	const key = sid === "" ? null : bindingKey(provider, sid, model);
+	const bound = key === null ? null : bindings.get(key, now);
+	const boundCandidate = bound === null ? undefined : candidates.find(({ account }) => account.id === bound);
+	const boundBlock = boundCandidate === undefined ? null : blockReason(boundCandidate.account, boundCandidate.state, model, now);
+	if (bound !== null && boundCandidate !== undefined && boundBlock === null && !attempted?.has(bound) && !slotFull?.(bound)) {
 		return { tag: "kept", accountId: bound, boundAccountId: bound, retryAfterMs: null };
 	}
 
-	if (boundUnavailable) {
-		if (rebindOn === "never") {
-			return {
-				tag: "kept",
-				accountId: null,
-				boundAccountId: bound,
-				retryAfterMs: boundBlock === null ? null : untilMs(boundBlock.until, now),
-			};
+	const eligible = bound !== null && rebindOn === "never"
+		? (boundCandidate === undefined ? [] : [boundCandidate])
+		: candidates;
+	const ready = (attempted?.size ?? 0) > 0 || slotFull !== undefined
+		? eligible.filter(({ account }) => !attempted?.has(account.id) && !slotFull?.(account.id))
+		: eligible;
+	const result = selector.pick(provider, model, ready, now);
+	if (result.kind === "picked") {
+		const accountId = result.account.id;
+		if (key === null) return { tag: null, accountId, boundAccountId: null, retryAfterMs: null };
+		// A healthy but unavailable bound key is not grounds for rebinding.
+		if (boundCandidate !== undefined && (boundBlock === null || (rebindOn === "quota" && isTransientBlock(boundBlock.reason)))) {
+			return { tag: "kept", accountId, boundAccountId: bound, retryAfterMs: null };
 		}
-		const transientFailover =
-			rebindOn === "quota" && boundBlock !== null && isTransientBlock(boundBlock.reason);
-		const result = selector.pick(provider, model, candidates, now);
-		if (result.kind === "blocked") {
-			return {
-				tag: "kept",
-				accountId: null,
-				boundAccountId: bound,
-				retryAfterMs: result.retryAfterMs,
-			};
-		}
-		if (transientFailover) {
-			// Fail over for this request only; the binding stays put.
-			return {
-				tag: "kept",
-				accountId: result.account.id,
-				boundAccountId: bound,
-				retryAfterMs: null,
-			};
-		}
-		bindings.set(key, result.account.id, now);
-		return {
-			tag: "rebound",
-			accountId: result.account.id,
-			boundAccountId: result.account.id,
-			retryAfterMs: null,
-		};
+		bindings.set(key, accountId, now);
+		return { tag: bound === null ? "new" : "rebound", accountId, boundAccountId: accountId, retryAfterMs: null };
 	}
 
-	const result = selector.pick(provider, model, candidates, now);
-	if (result.kind === "blocked") {
-		return { tag: null, accountId: null, boundAccountId: null, retryAfterMs: result.retryAfterMs };
+	// Resolve wait reasons from policy-eligible keys, including ones filtered out of the pick.
+	let retryAfterMs: number | null = null;
+	let waitingForSlot = false;
+	let retryRound = false;
+	for (const candidate of eligible) {
+		const { account, state } = candidate;
+		const tried = attempted?.has(account.id) ?? false;
+		const block = candidate === boundCandidate ? boundBlock : blockReason(account, state, model, now);
+		if (block !== null) {
+			if (block.until !== null) retryAfterMs = Math.min(retryAfterMs ?? Infinity, block.until - now);
+		} else if (slotFull?.(account.id)) {
+			waitingForSlot = true;
+		} else if (tried) {
+			retryRound = true;
+		}
 	}
-	bindings.set(key, result.account.id, now);
-	return {
-		tag: "new",
-		accountId: result.account.id,
-		boundAccountId: result.account.id,
-		retryAfterMs: null,
-	};
+	return { tag: bound === null ? null : "kept", accountId: null, boundAccountId: bound, retryAfterMs, waitingForSlot, retryRound };
 }

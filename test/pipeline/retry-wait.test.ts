@@ -7,7 +7,9 @@ import { createUsageTracker } from "../../src/routing/usage.ts";
 import type { Executor } from "../../src/providers/types.ts";
 import { accountId, modelId } from "../../src/domain/ids.ts";
 import { isModelQueueFull, retryDelayMs } from "../../src/pipeline/retry-wait.ts";
-import { loadAccountState } from "../../src/storage/accounts.ts";
+import { createAccountState, createModelState } from "../../src/domain/state.ts";
+import { loadAccountState, saveAccountState } from "../../src/storage/accounts.ts";
+import { setProviderModelEnabled, syncProviderModels, upsertProvider } from "../../src/storage/providers.ts";
 import {
 	addAccount,
 	chatBody,
@@ -244,4 +246,154 @@ test("a blocked streaming slot times out with keep-alives without aborting activ
 	}
 	const result = await active;
 	assert.equal(result.kind === "json" && result.status, 200);
+});
+
+for (const policy of ["any", "quota", "never"]) {
+	test(`saturated binding under ${policy} keeps the original key for the next call`, async (t) => {
+		const generation = Promise.withResolvers<void>();
+		const executor = stubExecutor("nvidia", async ({ account }) => {
+			if (executor.calls.length === 1) await generation.promise;
+			return jsonUpstream(chatCompletion(account.id));
+		});
+		const h = harness(t, executor);
+		putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+		putSetting(h.db, "routing.rebindOn", policy);
+		addAccount(h.db, h.secrets, { id: "a", provider: "nvidia", priority: -1 });
+		addAccount(h.db, h.secrets, { id: "b", provider: "nvidia" });
+		const headers = { "x-session-id": "shared" };
+		const request = (signal?: AbortSignal) => h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), headers, signal));
+		const active = request();
+		const controller = new AbortController();
+		const concurrent = request(controller.signal);
+		try {
+			const beforeRelease = await Promise.race([concurrent, setImmediate("queued")]);
+			if (policy === "never") assert.equal(beforeRelease, "queued");
+			else assert.equal(typeof beforeRelease === "object" && beforeRelease.kind === "json" && beforeRelease.status, 200);
+			generation.resolve();
+			const results = await Promise.all([active, concurrent]);
+			assert.deepEqual(results.map((result) => result.kind === "json" && result.status), [200, 200]);
+			const later = await request();
+			assert.equal(later.kind === "json" && later.status, 200);
+			assert.deepEqual(executor.calls.map(({ account }) => account.id), policy === "never" ? ["a", "a", "a"] : ["a", "b", "a"]);
+		} finally {
+			controller.abort();
+			generation.resolve();
+			await Promise.all([active, concurrent]);
+		}
+	});
+}
+
+test("a saturated strict binding still reports its quota bench", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = harness(t, executor, 100);
+	const now = 1000;
+	const usage = createUsageTracker();
+	const pipeline = createPipeline({ ...h.deps, now: () => now, usage });
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	putSetting(h.db, "routing.rebindOn", "never");
+	const bound = addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+	const request = (signal?: AbortSignal) => input("openai-chat", chatBody("nvidia/test-model"), { "x-session-id": "strict" }, signal);
+	await pipeline.handleJson(request());
+	usage.notePick(bound.id, now);
+	saveAccountState(h.db, bound.id, createAccountState({
+		models: [[modelId("test-model"), createModelState({ reason: "quota", retryAfter: now + 2000 })]],
+	}), now);
+	const controller = new AbortController();
+	const pending = pipeline.handleJson(request(controller.signal));
+	try {
+		const result = await Promise.race([pending, setImmediate("queued")]);
+		assert.equal(typeof result === "object" && result.kind === "json" && result.status, 429);
+		assert.equal(typeof result === "object" && result.kind === "json" && result.retryAfterSeconds, 2);
+	} finally {
+		controller.abort();
+		await pending;
+	}
+});
+
+for (const status of [529, 429, 401, 404]) {
+	test(`quota policy distinguishes transient failure from a durable bench (upstream ${status})`, async (t) => {
+		const executor = stubExecutor("nvidia", () => executor.calls.length === 1
+			? jsonUpstream({ error: { message: "fixture rejection" } }, { status })
+			: jsonUpstream(chatCompletion()));
+		const h = harness(t, executor, 0);
+		const a = addAccount(h.db, h.secrets, { id: "a", provider: "nvidia", priority: -1 });
+		addAccount(h.db, h.secrets, { id: "b", provider: "nvidia" });
+		putSetting(h.db, "routing.rebindOn", "quota");
+		const request = input("openai-chat", chatBody("nvidia/test-model"), { "x-session-id": "benched" });
+		const first = await h.pipeline.handleJson(request);
+		saveAccountState(h.db, a.id, createAccountState(), Date.now());
+		const second = await h.pipeline.handleJson(request);
+		assert.deepEqual([first, second].map((result) => result.kind === "json" && result.status), [200, 200]);
+		assert.deepEqual(executor.calls.map(({ account }) => account.id), ["a", "b", status === 529 ? "a" : "b"]);
+	});
+}
+
+test("a tried key can serve when its bench lifts while the other slot is still full", async (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+	const executor = stubExecutor("nvidia", () => executor.calls.length === 1
+		? jsonUpstream({ error: { message: "overloaded" } }, { status: 529, headers: { "retry-after": "1" } })
+		: jsonUpstream(chatCompletion()));
+	const h = harness(t, executor, 1500);
+	h.deps.now = () => Date.now();
+	h.deps.retryDelayMs = () => 2000;
+	const usage = createUsageTracker();
+	const pipeline = createPipeline({ ...h.deps, usage });
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+	const busy = addAccount(h.db, h.secrets, { id: "b", provider: "nvidia" });
+	usage.notePick(busy.id, Date.now());
+	const controller = new AbortController();
+	const pending = pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), {}, controller.signal));
+	try {
+		await setImmediate();
+		t.mock.timers.tick(1000);
+		const result = await Promise.race([pending, setImmediate("queued")]);
+		assert.equal(typeof result === "object" && result.kind === "json" && result.status, 200);
+		assert.deepEqual(executor.calls.map(({ account }) => account.id), ["a", "a"]);
+	} finally {
+		controller.abort();
+		await pending;
+	}
+});
+
+for (const flag of ["provider", "model"]) {
+	test(`disabling the ${flag} during retry backoff prevents another upstream attempt`, async (t) => {
+		t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+		const executor = stubExecutor("nvidia", () => executor.calls.length === 1 ? queueFull() : jsonUpstream(chatCompletion()));
+		const h = harness(t, executor, 100);
+		h.deps.retryDelayMs = () => 25;
+		h.deps.now = () => Date.now();
+		const pipeline = createPipeline(h.deps);
+		addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+		const model = modelId("test-model");
+		syncProviderModels(h.db, "nvidia", [model]);
+		const pending = pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+		await setImmediate();
+		if (flag === "provider") upsertProvider(h.db, { id: "nvidia", enabled: false });
+		else setProviderModelEnabled(h.db, "nvidia", model, false);
+		t.mock.timers.tick(25);
+		const result = await pending;
+		assert.equal(result.kind === "json" && result.status, 404);
+		assert.equal(executor.calls.length, 1);
+	});
+}
+
+test("provider disable rejects a queued slot without interrupting the admitted generation", async (t) => {
+	const generation = Promise.withResolvers<void>();
+	const executor = stubExecutor("nvidia", async () => {
+		await generation.promise;
+		return jsonUpstream(chatCompletion());
+	});
+	const h = harness(t, executor);
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+	const request = input("openai-chat", chatBody("nvidia/test-model"));
+	const active = h.pipeline.handleJson(request);
+	const pending = h.pipeline.handleJson(request);
+	upsertProvider(h.db, { id: "nvidia", enabled: false });
+	generation.resolve();
+	const [done, rejected] = await Promise.all([active, pending]);
+	assert.equal(done.kind === "json" && done.status, 200);
+	assert.equal(rejected.kind === "json" && rejected.status, 404);
+	assert.equal(executor.calls.length, 1);
 });
