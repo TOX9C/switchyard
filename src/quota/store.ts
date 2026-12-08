@@ -66,29 +66,21 @@ export function insertQuotaSamples(
 	return written;
 }
 
-// Latest sample per (account, pool, model) — the current quota picture.
-export function latestQuotaSamples(db: DatabaseSync, accountId?: string): QuotaSample[] {
-	const rows = (
-		accountId === undefined
-			? db.prepare(`
-				SELECT s.* FROM quota_samples s
-				JOIN (SELECT provider_id, account_id, pool, model, MAX(at) AS at
-				      FROM quota_samples GROUP BY provider_id, account_id, pool, model) latest
-				  ON latest.provider_id = s.provider_id AND latest.account_id = s.account_id
-				 AND latest.pool = s.pool AND latest.model = s.model AND latest.at = s.at
-				ORDER BY s.provider_id, s.account_id, s.pool, s.model
-			`).all()
-			: db.prepare(`
-				SELECT s.* FROM quota_samples s
-				JOIN (SELECT provider_id, account_id, pool, model, MAX(at) AS at
-				      FROM quota_samples WHERE account_id = ?
-				      GROUP BY provider_id, account_id, pool, model) latest
-				  ON latest.provider_id = s.provider_id AND latest.account_id = s.account_id
-				 AND latest.pool = s.pool AND latest.model = s.model AND latest.at = s.at
-				WHERE s.account_id = ?
-				ORDER BY s.provider_id, s.account_id, s.pool, s.model
-			`).all(accountId, accountId)
-	) as Row[];
+// Latest observation as of now per window, only for enabled accounts on
+// enabled providers. Expired observations can still identify history-only pools.
+export function latestQuotaSamples(db: DatabaseSync, now: number, accountId?: string): QuotaSample[] {
+	const scope = accountId === undefined ? "" : "AND a.id = ?";
+	const rows = db.prepare(`
+		WITH latest AS (
+			SELECT q.provider_id, q.account_id, q.pool, q.model, MAX(q.at) AS at
+			FROM accounts a JOIN providers p ON p.id = a.provider_id
+			JOIN quota_samples q ON q.account_id = a.id AND q.provider_id = p.id
+			WHERE a.enabled = 1 AND p.enabled = 1 AND q.at <= ? ${scope}
+			GROUP BY q.provider_id, q.account_id, q.pool, q.model
+		)
+		SELECT q.* FROM latest JOIN quota_samples q USING (provider_id, account_id, pool, model, at)
+		ORDER BY q.provider_id, q.account_id, q.pool, q.model
+	`).all(now, ...(accountId === undefined ? [] : [accountId]));
 	return rows.map(sampleFromRow);
 }
 

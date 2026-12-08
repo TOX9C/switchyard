@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { openDb } from "../../src/storage/db.ts";
 import { insertQuotaSamples } from "../../src/quota/store.ts";
 import { projectPools } from "../../src/quota/project.ts";
 import type { QuotaWindow } from "../../src/quota/types.ts";
+import { upsertAccount, upsertProviderForTest } from "./helpers.ts";
 
 const H = 3_600_000;
 const NOW = 1_800_000_000_000;
@@ -12,7 +14,9 @@ function windowAt(used: number, resetAt: number | null): QuotaWindow {
 	return { pool: "claude-code:weekly", model: null, usedFraction: used, remaining: 1 - used, limit: null, resetAt };
 }
 
-function seed(db: ReturnType<typeof openDb>, samples: Array<{ at: number; used: number }>, resetAt: number | null): void {
+function seed(db: DatabaseSync, samples: Array<{ at: number; used: number }>, resetAt: number | null): void {
+	upsertProviderForTest(db, "claude-code");
+	upsertAccount(db, { id: "acc-1", provider: "claude-code", label: "Account", secret: "sealed" });
 	for (const s of samples) {
 		insertQuotaSamples(db, "claude-code", "acc-1", s.at, [windowAt(s.used, resetAt)]);
 	}
@@ -71,7 +75,9 @@ test("projectPools empties before reset when burn is fast", () => {
 
 test("projectPools aggregates accounts in one pool", () => {
 	const db = openDb(":memory:");
+	upsertProviderForTest(db, "claude-code");
 	for (const [account, used] of [["a1", 0.2], ["a2", 0.4]] as const) {
+		upsertAccount(db, { id: account, provider: "claude-code", label: account, secret: "sealed" });
 		insertQuotaSamples(db, "claude-code", account, NOW - H, [windowAt(0.1, null)]);
 		insertQuotaSamples(db, "claude-code", account, NOW, [windowAt(used, null)]);
 	}

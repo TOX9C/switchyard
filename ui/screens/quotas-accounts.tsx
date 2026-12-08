@@ -51,11 +51,9 @@ function GroupCard(props: { group: AccountGroup; now: number }): JSX.Element {
 					{group.rows.map((r) => (
 						<div class="q-at-row" role="row" key={r.accountId}>
 							<span class="q-at-name mono" role="rowheader" title={r.accountId}>{r.label}</span>
-							{r.sampled ? (
-								r.cells.map((cell, i) => <WindowCell key={group.columns[i]!.pool} cell={cell} name={group.columns[i]!.name} now={props.now} />)
-							) : (
-								<span class="q-at-na q-at-span" role="cell">Not sampled yet</span>
-							)}
+							{r.fresh
+								? r.cells.map((cell, i) => <WindowCell key={group.columns[i]!.pool} cell={cell} name={group.columns[i]!.name} now={props.now} />)
+								: <span class="q-at-na q-at-span" role="cell">{r.sampled ? "No fresh quota windows" : "Not sampled yet"}</span>}
 						</div>
 					))}
 				</div>

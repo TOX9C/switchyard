@@ -120,7 +120,7 @@ export function QuotasScreen(): JSX.Element {
 	const accounts = allAccounts.filter((a) => tab === "" || a.providerId === tab);
 	const accountCount = accounts.length;
 	const unsampled = accounts.filter((a) => a.latestAt === null).map((a) => a.label ?? a.accountId);
-	const groups = useMemo(() => accountGroups(allAccounts, tab, providerLabel), [snapshot, tab]);
+	const groups = useMemo(() => accountGroups(allAccounts, tab, providerLabel, now), [snapshot, tab, now]);
 	const labels = useMemo(() => new Map(allAccounts.map((a) => [a.accountId, a.label ?? a.accountId])), [snapshot]);
 	const latest = accounts.reduce((m, a) => Math.max(m, a.latestAt ?? 0), 0);
 	const range = useMemo(() => dateWindow(now, shift), [now, shift]);

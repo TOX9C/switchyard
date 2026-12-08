@@ -22,3 +22,13 @@ export function accountId(value: string): AccountId {
 export function modelId(value: string): ModelId {
 	return requireNonEmpty(value, "model id") as ModelId;
 }
+
+export function qualifiedModelName(provider: string, model: string): string {
+	return `${provider}/${model}`;
+}
+
+// Calls store the client-facing router name; daily usage stores the upstream ID.
+export function upstreamModelFromCall(provider: string, model: string): string {
+	const prefix = `${provider}/`;
+	return model.startsWith(prefix) ? model.slice(prefix.length) : model;
+}

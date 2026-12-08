@@ -3,7 +3,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Account } from "../domain/account.ts";
 import type { Call } from "../domain/call.ts";
-import { modelId, providerId, type AccountId, type ModelId, type ProviderId } from "../domain/ids.ts";
+import { modelId, providerId, qualifiedModelName, type AccountId, type ModelId, type ProviderId } from "../domain/ids.ts";
 import type { ClientProtocol, Protocol, Translator } from "../protocols/types.ts";
 import { translatorFor } from "../protocols/registry.ts";
 import type { CodexSocketSession, Executor } from "../providers/types.ts";
@@ -29,7 +29,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export type ParsedModel = {
 	provider: ProviderId;
 	model: ModelId;
-	// Client-facing "provider/model" name stored on the Call and in usage.
+	// Client-facing "provider/model" name stored on the Call.
 	displayModel: string;
 };
 
@@ -45,12 +45,12 @@ export function parseModelName(raw: unknown, db: DatabaseSync): ParsedModel | nu
 	const slash = raw.indexOf("/");
 	if (slash <= 0 || slash === raw.length - 1) return null;
 	const segment = raw.slice(0, slash);
-	const rest = raw.slice(slash + 1);
+	const model = modelId(raw.slice(slash + 1));
 	const provider = resolveProviderName(db, segment);
 	return {
 		provider,
-		model: modelId(rest),
-		displayModel: `${provider}/${rest}`,
+		model,
+		displayModel: qualifiedModelName(provider, model),
 	};
 }
 

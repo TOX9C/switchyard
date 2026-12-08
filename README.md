@@ -21,12 +21,16 @@ both MIT.
   a notification, and they come back on their own once they work again.
 - **Quota management.** Startup, the 30-minute schedule, and manual refresh
   share one sampler; a manual refresh joins a running batch. History is kept
-  for 30 days. Windows older than two hours or past their reported reset are
-  stale; missing or stale snapshots are not reported as current exhaustion.
+  for 30 days, including samples from disabled or deleted accounts. Current
+  capacity, forecasts, and routing signals use enabled providers/accounts and
+  windows sampled within two hours that have not reached their reported reset.
 - **Usage.** Requests and tokens by provider, model, and account. The rolling
   24-hour report uses finished calls by start time; it excludes cancellations
   and lists pre-account routing rejections separately from account failures.
-  Log payload eviction does not remove the call rows used by this report.
+  Terminal call metadata and both rollups commit together. Log payload eviction
+  does not remove the call rows used by this report. USD figures are estimates
+  at current configured rates, not billed spend; unknown token rates are omitted
+  and surfaced as unpriced.
 - **Retries.** Temporary failures can rotate keys for up to ten minutes.
   The budget caps waits and new attempts, not a generation already underway.
 

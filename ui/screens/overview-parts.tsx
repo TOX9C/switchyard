@@ -242,7 +242,7 @@ export function QuotaHealth(props: {
 			? props.pools?.map((p) => ({
 					key: p.key,
 					name: p.name,
-					sub: [providerLabel(p.providerId), plural(p.accountCount, "account"), p.stale ? "Stale snapshot" : resets(p.nextResetAt)].filter(Boolean).join(" · "),
+					sub: [providerLabel(p.providerId), p.stale ? "Stale snapshot" : plural(p.accountCount, "account"), resets(p.nextResetAt)].filter(Boolean).join(" · "),
 					remaining: p.remaining,
 					tone: p.tone,
 				}))

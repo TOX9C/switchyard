@@ -222,7 +222,7 @@ export function OverviewScreen(): JSX.Element {
 				<StatTile
 					label="Estimated cost"
 					value={usageToday === null && today === null ? null : formatUsd(cost?.usd ?? null)}
-					detail={cost !== null && cost.unpricedTokens > 0 ? `${formatTokens(cost.unpricedTokens)} tokens unpriced` : "today, at list prices"}
+					detail={cost !== null && cost.unpricedTokens > 0 ? `${formatTokens(cost.unpricedTokens)} tokens unpriced` : "today, at current rates"}
 				/>
 				<StatTile
 					label="Failures, last hour"

@@ -201,7 +201,7 @@ test("account groups: one table per provider, columns shortest period first", ()
 		},
 	];
 	const label = (id: string) => ({ codex: "Codex", antigravity: "Antigravity" })[id] ?? id;
-	const groups = accountGroups(accounts, "", label);
+	const groups = accountGroups(accounts, "", label, NOW);
 
 	assert.deepEqual(groups.map((g) => g.providerId), ["antigravity", "codex"]);
 	const [ag, codex] = groups;
@@ -226,8 +226,11 @@ test("account groups: one table per provider, columns shortest period first", ()
 		],
 	);
 
-	assert.deepEqual(accountGroups(accounts, "codex", label).map((g) => g.providerId), ["codex"]);
-	assert.deepEqual(accountGroups(accounts, "nobody", label), []);
+	assert.deepEqual(accountGroups(accounts, "codex", label, NOW).map((g) => g.providerId), ["codex"]);
+	assert.deepEqual(accountGroups(accounts, "nobody", label, NOW), []);
+	const [expired] = accountGroups(accounts, "codex", label, NOW + 3 * HOUR);
+	assert.deepEqual(expired?.rows.map(({ sampled, fresh }) => [sampled, fresh]), [[true, false], [false, false], [true, false]]);
+	assert.deepEqual(expired?.columns, []);
 });
 
 test("reset detail pairs a countdown with the clock time, or the day when over a day away", () => {

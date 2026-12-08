@@ -4,6 +4,8 @@
 // and SSE subscribers instead of polling.
 import type { DatabaseSync } from "node:sqlite";
 import type { Attempt, Call, CallArtifact, CallState } from "../domain/call.ts";
+import { withTransaction } from "../storage/db.ts";
+import { recordCall, type UsageCall } from "../usage/rollup.ts";
 import {
 	callExists,
 	insertAttemptRow,
@@ -40,7 +42,7 @@ export type CallRecorder = {
 	begin(call: Call): Call;
 	update(id: string, patch: CallPatch): Call | null;
 	addAttempt(id: string, attempt: Attempt): Call | null;
-	finish(id: string, final: CallFinish, artifact: CallArtifact | null): Call | null;
+	finish(id: string, final: CallFinish, artifact: CallArtifact | null, usage?: UsageCall): Call | null;
 	subscribe(listener: (event: CallRecorderEvent) => void): () => void;
 	flush(): Promise<void>;
 };
@@ -161,12 +163,15 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 			emitUpsert(id);
 			return readCall(db, id);
 		},
-		finish(id, final, artifact) {
-			if (!callExists(db, id)) return null;
-			if (!updateCall(db, id, final)) return null;
-			const call = readCall(db, id);
-			emitUpsert(id);
-			if (call !== null && artifact !== null) scheduleArtifactWrite(call, artifact);
+		finish(id, final, artifact, usage) {
+			const call = withTransaction(db, () => {
+				if (!updateCall(db, id, final)) return null;
+				if (usage !== undefined) recordCall(db, usage);
+				return readCall(db, id);
+			});
+			if (call === null) return null;
+			emit({ type: "upsert", call });
+			if (artifact !== null) scheduleArtifactWrite(call, artifact);
 			scheduleRetention();
 			return call;
 		},

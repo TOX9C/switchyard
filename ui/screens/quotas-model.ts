@@ -1,6 +1,7 @@
 // Pure quota logic for the Quotas screen: pool naming, mean remaining
 // fraction, health levels, reset countdowns, provider tabs and accents, the
 // chart's date window and the saved view settings.
+import { isFreshQuotaWindow } from "../../src/quota/types.ts";
 import type { PoolProjection, QuotaAccountView } from "../api/types.ts";
 import { UNKNOWN } from "../format.ts";
 import type { FutureUsage } from "./quotas-projection.ts";
@@ -148,6 +149,7 @@ export type AccountRow = {
 	readonly accountId: string;
 	readonly label: string;
 	readonly sampled: boolean;
+	readonly fresh: boolean;
 	readonly cells: readonly (AccountCell | null)[];
 };
 export type AccountGroup = { readonly providerId: string; readonly columns: readonly AccountColumn[]; readonly rows: readonly AccountRow[] };
@@ -173,9 +175,9 @@ function columnName(pool: string, providerId: string, providerName: string): str
 
 // The window that binds the account in a pool: highest used, ties to the
 // soonest reset. Same reduction the server's pool projection applies.
-function bindingCell(account: QuotaAccountView, pool: string): AccountCell | null {
+function bindingCell(windows: QuotaAccountView["windows"], pool: string): AccountCell | null {
 	let best: AccountCell | null = null;
-	for (const w of account.windows) {
+	for (const w of windows) {
 		if (w.pool !== pool) continue;
 		const used = w.usedFraction ?? (w.remaining === null ? null : 1 - w.remaining);
 		if (used === null) continue;
@@ -187,20 +189,22 @@ function bindingCell(account: QuotaAccountView, pool: string): AccountCell | nul
 
 // One table per provider (only `tab`'s when set, "" for all), ordered by
 // display name; rows by account label.
-export function accountGroups(accounts: readonly QuotaAccountView[], tab: string, label: (providerId: string) => string): AccountGroup[] {
+export function accountGroups(accounts: readonly QuotaAccountView[], tab: string, label: (providerId: string) => string, now: number): AccountGroup[] {
 	const shown = accounts.filter((a) => tab === "" || a.providerId === tab);
 	const providers = [...new Set(shown.map((a) => a.providerId))].sort((a, b) => label(a).localeCompare(label(b)));
 	return providers.map((providerId) => {
-		const members = shown.filter((a) => a.providerId === providerId);
-		const columns = [...new Set(members.flatMap((a) => a.windows.map((w) => w.pool)))]
+		const members = shown.filter((a) => a.providerId === providerId)
+			.map((account) => ({ account, windows: account.windows.filter((w) => isFreshQuotaWindow(w, now)) }));
+		const columns = [...new Set(members.flatMap(({ windows }) => windows.map((w) => w.pool)))]
 			.map((pool) => ({ pool, name: columnName(pool, providerId, label(providerId)) }))
 			.sort((a, b) => poolPeriod(a.pool) - poolPeriod(b.pool) || a.name.localeCompare(b.name));
 		const rows = members
-			.map((a) => ({
+			.map(({ account: a, windows }) => ({
 				accountId: a.accountId,
 				label: a.label ?? a.accountId,
 				sampled: a.latestAt !== null,
-				cells: columns.map((c) => bindingCell(a, c.pool)),
+				fresh: windows.length > 0,
+				cells: columns.map((c) => bindingCell(windows, c.pool)),
 			}))
 			.sort((a, b) => a.label.localeCompare(b.label));
 		return { providerId, columns, rows };

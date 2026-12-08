@@ -2,9 +2,9 @@
 // token/request/timing counters; the report tree merges grains per
 // provider → model → account node.
 import type { DatabaseSync } from "node:sqlite";
+import { qualifiedModelName, upstreamModelFromCall } from "../domain/ids.ts";
 import {
 	estimateCost,
-	loadPriceBook,
 	resolvePrice,
 	type CostBuckets,
 	type PriceBook,
@@ -180,7 +180,8 @@ export function callRows(db: DatabaseSync, fromMs: number, toMs: number, timeZon
 		const key = JSON.stringify([row.provider, row.account_id, row.model, row.client_protocol]);
 		let g = grains.get(key);
 		if (g === undefined) {
-			g = grain(String(row.provider), String(row.account_id), String(row.model), null);
+			const provider = String(row.provider);
+			g = grain(provider, String(row.account_id), upstreamModelFromCall(provider, String(row.model)), null);
 			g.clientProtocol = String(row.client_protocol);
 			grains.set(key, g);
 		}
@@ -236,10 +237,11 @@ export function grainCost(
 	book: PriceBook,
 ): UsageCost {
 	if (g.model === "") return { usd: null, unpricedTokens: 0 };
-	let resolved = prices.get(g.model);
+	const key = modelNodeKey(g.provider, g.model);
+	let resolved = prices.get(key);
 	if (resolved === undefined) {
-		resolved = resolvePrice(db, g.model, book);
-		prices.set(g.model, resolved);
+		resolved = resolvePrice(db, key, book, g.model);
+		prices.set(key, resolved);
 	}
 	const estimate = estimateCost(resolved === null ? null : resolved.price, grainBuckets(g));
 	return { usd: estimate.usd, unpricedTokens: estimate.unpricedTokens };
@@ -296,7 +298,7 @@ export function addGrain(node: Node, g: Grain, cost: UsageCost): void {
 }
 
 export function modelNodeKey(provider: string, model: string): string {
-	return `${provider}/${model === "" ? "(all models)" : model}`;
+	return qualifiedModelName(provider, model === "" ? "(all models)" : model);
 }
 
 function sortValue(node: UsageGroupNode, sort: UsageSort): number | string | null {

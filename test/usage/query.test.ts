@@ -202,6 +202,27 @@ test("24h totals, groups and series use exactly the same calls and separate rout
 	db.close();
 });
 
+test("rolling and historical grains use the same scoped price and preserve the upstream model namespace", () => {
+	const db = setup();
+	insertCallRow(db, NOW - 1);
+	db.exec(`UPDATE calls SET model = 'nvidia/vendor/llama';
+		INSERT INTO daily_usage(day, provider_id, account_id, model, client_protocol, requests,
+			input_uncached, cache_read, output_non_reasoning, reasoning)
+		VALUES('2026-01-15','nvidia','nvidia--main--key-a','vendor/llama','openai-chat',1,6,4,1,5);
+		INSERT INTO pricing_overrides(model, input, output, source, updated_at)
+		VALUES('nvidia/vendor/llama',2,3,'manual',1),('vendor/llama',88,99,'manual',1)`);
+	for (const range of ["24h", "today", "7d"] as const) {
+		const report = queryUsage(db, range, { now: NOW, timeZone: "UTC", priceBook: BOOK });
+		const [model] = report.groups[0]!.children;
+		assert.equal(model?.key, "nvidia/vendor/llama", range);
+		assert.deepEqual(model?.cost, { usd: 38 / 1_000_000, unpricedTokens: 0 }, range);
+		assert.equal(report.totals.requests, 1, range);
+		assert.equal(report.totals.input.total, 10, range);
+	}
+	assert.equal(db.prepare("SELECT model FROM daily_usage").get()?.model, "vendor/llama");
+	db.close();
+});
+
 test("cost math prices cache buckets and flags unpriced models", () => {
 	const db = setup();
 	recordCall(db, call(), { timeZone: "UTC" });
@@ -234,8 +255,7 @@ test("unclassified tokens are never priced", () => {
 	const t = report.totals;
 	assert.equal(t.inconsistentRequests, 1);
 	assert.equal(t.unclassified, 42);
-	// Priced model, but only unclassified tokens -> $0 estimate, all flagged.
-	assert.equal(t.cost.usd, 0);
+	assert.equal(t.cost.usd, null);
 	assert.equal(t.cost.unpricedTokens, 42);
 	db.close();
 });
