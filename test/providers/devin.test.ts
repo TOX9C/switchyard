@@ -235,6 +235,26 @@ test("Devin SSE pauses Connect body reads when the caller stops reading and canc
 	assert.equal(cancelled, true);
 });
 
+test("closing Devin SSE during a split frame cancels the upstream reader", { timeout: 2_000 }, async () => {
+	const readingRemainder = Promise.withResolvers<void>();
+	let cancelled = false;
+	const frame = wrapConnectEnvelope(framePayload({ text: "first" }));
+	const source = new ReadableStream<Uint8Array>({
+		start(controller) { controller.enqueue(frame.subarray(0, 2)); },
+		pull() { readingRemainder.resolve(); },
+		cancel() { cancelled = true; },
+	}, { highWaterMark: 0 });
+	const { fetchImpl } = recordingFetch(() => new Response(source));
+	const res = await createDevinExecutor({ fetch: fetchImpl }).execute(call({ stream: true }), ctx());
+	const reader = res.body!.getReader();
+	await reader.read(); // assistant role
+	const pending = reader.read();
+	await readingRemainder.promise;
+	await reader.cancel();
+	assert.deepEqual(await pending, { value: undefined, done: true });
+	assert.equal(cancelled, true);
+});
+
 test("tool call frames become tool_calls in the completion", async () => {
 	// Field 6 = tool call delta submessage {1:id,2:name,3:arguments}.
 	const tc = concat([bytesField(1, "call_1"), bytesField(2, "my_tool"), bytesField(3, "{\"a\":1}")]);
