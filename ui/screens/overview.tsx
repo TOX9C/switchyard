@@ -131,7 +131,7 @@ export function OverviewScreen(): JSX.Element {
 		});
 	}, [allAttention]);
 
-	const pools = useMemo(() => (quota === null ? null : poolHealth(quota.pools)), [quota]);
+	const pools = useMemo(() => (quota === null ? null : poolHealth(quota.pools, now)), [quota, now]);
 	const accounts = useMemo(() => (quota === null ? null : accountHealth(quota.accounts, now)), [quota, now]);
 
 	const clearBench = async (item: AttentionItem) => {

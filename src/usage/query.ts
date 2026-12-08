@@ -1,6 +1,4 @@
-// Usage rollup queries. Day-grain ranges read daily_usage; the 24h range reads
-// the calls table so groups and cost stay exact (hourly_usage only carries
-// requests/failures/token totals and feeds the hourly series).
+// Day-grain ranges read daily_usage; the rolling 24h report reads calls.
 //
 // Imported history has two grains in daily_usage (see
 // scripts/import-switchyard/usage.ts):
@@ -80,6 +78,8 @@ export type UsageReport = {
 	fromDay: string | null;
 	toDay: string | null;
 	totals: UsageAggregate & { cost: UsageCost };
+	// Failed calls that never reached an account; measured only for 24h.
+	routingRejections: number | null;
 	series: UsageSeriesPoint[];
 	groups: UsageGroupNode[];
 };
@@ -103,7 +103,8 @@ export function queryUsage(db: DatabaseSync, range: UsageRange, options: UsageQu
 	const { fromDay, toDay } = dayBounds(range, now, timeZone);
 	const bucket: UsageBucket = range === "today" || range === "24h" ? "hour" : "day";
 
-	const grains = range === "24h" ? callRows(db, now - DAY_MS) : dailyRows(db, fromDay, toDay);
+	const rolling = range === "24h" ? callRows(db, now - DAY_MS, now, timeZone) : null;
+	const grains = rolling?.grains ?? dailyRows(db, fromDay, toDay);
 
 	const totalsNode: Node = emptyNode();
 	const root: Node = emptyNode();
@@ -146,10 +147,10 @@ export function queryUsage(db: DatabaseSync, range: UsageRange, options: UsageQu
 				unpricedTokens: totalsNode.unpricedTokens,
 			},
 		},
-		series:
-			bucket === "hour"
-				? hourlySeries(db, now, timeZone, range)
-				: dailySeries([...dayMap.values()], fromDay, toDay),
+		routingRejections: rolling?.routingRejections ?? null,
+		series: rolling?.series ?? (bucket === "hour"
+			? hourlySeries(db, now, timeZone)
+			: dailySeries([...dayMap.values()], fromDay, toDay)),
 		groups: [...root.children.entries()]
 			.map(([key, node]) => finalize(node, key, sort, dir))
 			.sort((a, b) => compareNodes(a, b, sort, dir)),

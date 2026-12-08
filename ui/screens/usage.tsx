@@ -167,7 +167,8 @@ export function UsageScreen(): JSX.Element {
 	};
 
 	const notes = report === null ? [] : honestNotes(report);
-	const noData = report !== null && report.totals.requests === 0 && report.groups.length === 0;
+	const rejections = report?.routingRejections ?? 0;
+	const noData = report !== null && report.totals.requests === 0 && report.groups.length === 0 && rejections === 0;
 	const stale = loading && report !== null;
 
 	return (
@@ -214,6 +215,9 @@ export function UsageScreen(): JSX.Element {
 			{report !== null && !noData && (
 				<>
 					<StatRow report={report} pricing={pricing} />
+					{rejections > 0 && (
+						<Banner tone="warn">{plural(rejections, "routing rejection")} before an account was selected. Not included in account usage.</Banner>
+					)}
 					{report.series.length > 0 && <UsageHero report={report} stale={stale} />}
 					<UsageList
 						key={groupBy}

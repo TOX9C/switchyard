@@ -74,10 +74,11 @@ export async function main(): Promise<void> {
 		bindings,
 		dataDir: config.dataDir,
 		allowedHosts: config.allowedHosts,
+		quotaSampler: sampler,
 	});
 	const stopSampler = sampler.start();
 	await app.listen({ host: config.host, port: config.port });
-	void sampler.tick();
+	void sampler.tick("scheduled");
 
 	let shuttingDown = false;
 	const shutdown = async (signal: string): Promise<void> => {

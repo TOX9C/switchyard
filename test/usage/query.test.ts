@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { TokenBreakdown } from "../../src/domain/usage.ts";
 import { openDb } from "../../src/storage/db.ts";
@@ -151,31 +152,53 @@ test("range 30d window and all range have no lower bound", () => {
 	db.close();
 });
 
-function insertCallRow(db: ReturnType<typeof openDb>, startedAt: number, model = "llama"): void {
+function insertCallRow(db: DatabaseSync, startedAt: number, state = "done", accountId: string | null = "nvidia--main--key-a"): void {
 	db.prepare(
 		`INSERT INTO calls(id, state, started_at, ended_at, client, client_protocol, stream,
 			provider, model, account_id, tokens_quality, tokens_total,
 			tokens_input_total, tokens_input_uncached, tokens_input_cache_read, tokens_input_cache_write,
 			tokens_output_total, tokens_output_non_reasoning, tokens_output_reasoning, tokens_unclassified)
-		VALUES(?, 'done', ?, ?, 'test', 'openai-chat', 0,
-			'nvidia', ?, 'nvidia--main--key-a', 'complete', 16,
+		VALUES(?, ?, ?, ?, 'test', 'openai-chat', 0,
+			'nvidia', 'llama', ?, 'complete', 16,
 			10, 6, 4, 0, 6, 1, 5, 0)`,
-	).run(`call-${startedAt}-${model}`, startedAt, startedAt + 1000, model);
+	).run(`call-${startedAt}`, state, startedAt, startedAt + 1, accountId);
 }
 
-test("range 24h reads the calls table and reports hourly buckets", () => {
+test("24h totals, groups and series use exactly the same calls and separate routing rejections", () => {
 	const db = setup();
-	insertCallRow(db, NOW - 60_000); // inside 24h
-	insertCallRow(db, NOW - 25 * 60 * 60 * 1000); // outside 24h
-	// daily_usage also has a row for the old call; it must not leak into 24h.
-	recordCall(db, call({ now: NOW - 25 * 60 * 60 * 1000 }), { timeZone: "UTC" });
+	const h = 3_600_000;
+	const now = NOW + h / 2;
+	const start = now - 24 * h;
+	insertCallRow(db, start - 1);
+	insertCallRow(db, start);
+	insertCallRow(db, now - h, "failed");
+	insertCallRow(db, now - 5, "failed", null);
+	insertCallRow(db, now - 4, "cancelled");
+	insertCallRow(db, now - 3, "cancelled", null);
+	insertCallRow(db, now - 2, "done", null);
+	insertCallRow(db, now);
+	insertCallRow(db, now + 1, "failed", null);
+	recordCall(db, call({ now, ok: false }), { timeZone: "UTC" });
 
-	const report = queryUsage(db, "24h", { now: NOW, timeZone: "UTC", priceBook: BOOK });
+	const report = queryUsage(db, "24h", { now, timeZone: "UTC", priceBook: BOOK });
 	assert.equal(report.bucket, "hour");
-	assert.equal(report.totals.requests, 1);
-	assert.equal(report.series.length, 24);
-	// calls carry no timing columns, so means stay null on this range.
+	assert.equal(report.totals.requests, 2);
+	assert.equal(report.totals.failures, 1);
+	assert.equal(report.totals.input.total, 20);
+	assert.equal(report.totals.output.total, 12);
+	assert.equal(report.routingRejections, 1);
+	assert.equal(report.groups[0]?.children[0]?.children[0]?.failures, 1);
+	assert.equal(report.groups[0]?.children[0]?.children.length, 1);
+	assert.equal(report.series.length, 25);
+	assert.deepEqual(report.series.filter((p) => p.requests !== 0).map((p) => [p.at, p.requests, p.failures, p.inputTokens, p.outputTokens]), [
+		["2026-01-14T12:00", 1, 0, 10, 6],
+		["2026-01-15T11:00", 1, 1, 10, 6],
+	]);
 	assert.equal(report.totals.meanLatencyMs, null);
+	const today = queryUsage(db, "today", { now, timeZone: "UTC", priceBook: BOOK });
+	assert.equal(today.totals.requests, 1);
+	assert.equal(today.totals.failures, 1);
+	assert.equal(today.routingRejections, null);
 	db.close();
 });
 

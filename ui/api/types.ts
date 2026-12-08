@@ -146,6 +146,7 @@ export type UsageReport = {
 	fromDay: string | null;
 	toDay: string | null;
 	totals: UsageAggregate & { cost: UsageCost };
+	routingRejections: number | null;
 	series: UsageSeriesPoint[];
 	groups: UsageGroupNode[];
 };
@@ -164,7 +165,7 @@ export type QuotaAccountView = {
 	accountId: string;
 	providerId: string;
 	label: string | null;
-	latestAt: number;
+	latestAt: number | null;
 	windows: QuotaWindowView[];
 };
 
@@ -186,6 +187,7 @@ export type PoolProjection = {
 	nextResetAt: number | null;
 	periodMs: number | null;
 	latestAt: number;
+	staleAt: number;
 	accounts: PoolAccountProjection[];
 };
 
@@ -197,8 +199,10 @@ export type QuotaSnapshot = {
 
 export type QuotaRefreshResult = QuotaSnapshot & {
 	ok: boolean;
+	status: "completed" | "busy" | "failed";
+	joined: boolean;
 	windows: number;
-	errors: { accountId: string; error: string }[];
+	errors: { providerId: string; accountId: string; category: "credential" | "timeout" | "read" | "store"; error: string }[];
 	accountsSampled: number;
 };
 

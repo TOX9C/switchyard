@@ -1,6 +1,7 @@
 import type { OverviewResponse, PoolProjection, QuotaAccountView } from "../api/types.ts";
 import { formatRelative } from "../format.ts";
 import { LOW_REMAINING, poolName, poolRemaining } from "./quotas-model.ts";
+import { quotaStaleAt } from "../../src/quota/types.ts";
 
 // Pure view model for the Overview screen: pool and account quota health,
 // the attention list, and figure splitting for stat tiles.
@@ -15,6 +16,7 @@ export type PoolHealth = {
 	remaining: number | null;
 	accountCount: number;
 	nextResetAt: number | null;
+	stale: boolean;
 	tone: HealthTone;
 };
 
@@ -26,6 +28,7 @@ export type AccountHealth = {
 	remaining: number | null;
 	tightestPool: string | null;
 	resetAt: number | null;
+	snapshot: "fresh" | "stale" | "missing";
 	tone: HealthTone;
 };
 
@@ -60,17 +63,19 @@ function byTightest(a: { remaining: number | null }, b: { remaining: number | nu
 	return a.remaining - b.remaining;
 }
 
-export function poolHealth(pools: readonly PoolProjection[]): PoolHealth[] {
+export function poolHealth(pools: readonly PoolProjection[], now: number): PoolHealth[] {
 	return pools
 		.map((p) => {
-			const remaining = poolRemaining(p);
+			const stale = now >= p.staleAt;
+			const remaining = stale ? null : poolRemaining(p);
 			return {
 				key: `${p.providerId}:${p.pool}`,
 				name: poolName(p.pool, p.providerId),
 				providerId: p.providerId,
 				remaining,
 				accountCount: p.accountCount,
-				nextResetAt: p.nextResetAt,
+				nextResetAt: stale ? null : p.nextResetAt,
+				stale,
 				tone: healthTone(remaining),
 			};
 		})
@@ -82,13 +87,13 @@ export function accountHealth(accounts: readonly QuotaAccountView[], now: number
 		.map((a) => {
 			const poolLevel = a.windows.filter((w) => w.model === null);
 			const windows = poolLevel.length > 0 ? poolLevel : a.windows;
+			const stale = windows.some((w) => now >= quotaStaleAt(w.at, w.resetAt));
+			const snapshot: AccountHealth["snapshot"] = windows.length === 0 ? "missing" : stale ? "stale" : "fresh";
 			let tightest: { remaining: number; pool: string; resetAt: number | null } | null = null;
-			for (const w of windows) {
-				if (w.usedFraction === null) continue;
-				const reset = w.resetAt !== null && w.resetAt <= now;
-				const remaining = reset ? 1 : 1 - clamp01(w.usedFraction);
-				if (tightest === null || remaining < tightest.remaining) {
-					tightest = { remaining, pool: w.pool, resetAt: reset ? null : w.resetAt };
+			for (const w of stale ? [] : windows) {
+				const remaining = w.usedFraction === null ? w.remaining : 1 - clamp01(w.usedFraction);
+				if (remaining !== null && (tightest === null || remaining < tightest.remaining)) {
+					tightest = { remaining, pool: w.pool, resetAt: w.resetAt };
 				}
 			}
 			const remaining = tightest?.remaining ?? null;
@@ -99,6 +104,7 @@ export function accountHealth(accounts: readonly QuotaAccountView[], now: number
 				remaining,
 				tightestPool: tightest === null ? null : poolName(tightest.pool, a.providerId),
 				resetAt: tightest?.resetAt ?? null,
+				snapshot,
 				tone: healthTone(remaining),
 			};
 		})
