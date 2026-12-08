@@ -10,8 +10,10 @@ export function getQuota(burnHours?: number, signal?: AbortSignal): Promise<Quot
 	return get<QuotaSnapshot>(`/api/quota${qs({ burnHours })}`, signal);
 }
 
-export function refreshQuota(burnHours?: number): Promise<QuotaRefreshResult> {
-	return post<QuotaRefreshResult>(`/api/quota/refresh${qs({ burnHours })}`, {});
+// providerId limits the sample to that provider's accounts; omit it to
+// sample every account.
+export function refreshQuota(burnHours?: number, providerId?: string): Promise<QuotaRefreshResult> {
+	return post<QuotaRefreshResult>(`/api/quota/refresh${qs({ burnHours, providerId })}`, {});
 }
 
 export function getPoolSeries(

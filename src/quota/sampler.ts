@@ -62,7 +62,9 @@ export type QuotaSamplerDeps = {
 };
 
 export type QuotaSampler = {
-	tick(source?: "scheduled"): Promise<QuotaTickResult>;
+	// providerId limits a manual sample to that provider's accounts; omitted
+	// samples every quota account.
+	tick(source?: "scheduled", providerId?: string): Promise<QuotaTickResult>;
 	start(): () => void;
 };
 
@@ -88,8 +90,9 @@ function readerFor(provider: string): ((ctx: Parameters<QuotaReader>[0]) => Prom
 	return (ctx) => readOpencodeQuota(ctx, provider);
 }
 
-export function quotaAccounts(db: DatabaseSync): Account[] {
-	return Object.keys(READERS).flatMap((provider) => listAccountsByProvider(db, provider).filter((account) => account.enabled));
+export function quotaAccounts(db: DatabaseSync, providerId?: string): Account[] {
+	const providers = providerId === undefined ? Object.keys(READERS) : Object.keys(READERS).filter((p) => p === providerId);
+	return providers.flatMap((provider) => listAccountsByProvider(db, provider).filter((account) => account.enabled));
 }
 
 export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
@@ -102,7 +105,8 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 		fetch: deps.oauthFetch ?? defaultOAuthFetch,
 		now,
 	};
-	let inFlight: Promise<QuotaTickResult> | null = null;
+	// providerId is undefined for a sample of every account.
+	let inFlight: { providerId: string | undefined; promise: Promise<QuotaTickResult> } | null = null;
 	let lastPrune = 0;
 
 	// One account: refresh its credential, read its windows, store them.
@@ -125,9 +129,9 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 		}
 	};
 
-	const sample = async (): Promise<QuotaTickResult> => {
+	const sample = async (providerId: string | undefined): Promise<QuotaTickResult> => {
 		try {
-			const accounts = quotaAccounts(deps.db);
+			const accounts = quotaAccounts(deps.db, providerId);
 			const outcomes = await mapLimit(accounts, SAMPLE_CONCURRENCY, sampleAccount);
 			const errors = outcomes.filter((o): o is QuotaSampleError => "error" in o);
 			const windows = outcomes.reduce((n, o) => n + ("windows" in o ? o.windows : 0), 0);
@@ -138,19 +142,34 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 		}
 	};
 
-	const tick: QuotaSampler["tick"] = async (source) => {
-		if (inFlight !== null && source !== "scheduled") return { ...await inFlight, joined: true };
-		let result: QuotaTickResult;
-		if (inFlight !== null) {
-			result = { status: "busy", accounts: 0, windows: 0, errors: [] };
-		} else {
-			inFlight = sample();
-			try {
-				result = await inFlight;
-			} finally {
-				inFlight = null;
-			}
+	const run = async (providerId: string | undefined): Promise<QuotaTickResult> => {
+		const promise = sample(providerId);
+		inFlight = { providerId, promise };
+		try {
+			return await promise;
+		} finally {
+			inFlight = null;
 		}
+	};
+
+	// A manual tick joins an in-flight sample that covers its provider, and
+	// otherwise waits for it to finish before sampling its own.
+	const manual = async (providerId: string | undefined): Promise<QuotaTickResult> => {
+		while (inFlight !== null) {
+			const current = inFlight;
+			if (current.providerId === undefined || current.providerId === providerId) {
+				return { ...await current.promise, joined: true };
+			}
+			await current.promise;
+		}
+		return run(providerId);
+	};
+
+	const tick: QuotaSampler["tick"] = async (source, providerId) => {
+		let result: QuotaTickResult;
+		if (source !== "scheduled") result = await manual(providerId);
+		else if (inFlight !== null) result = { status: "busy", accounts: 0, windows: 0, errors: [] };
+		else result = await run(undefined);
 		if (source === "scheduled" || result.status === "failed") {
 			console.info(JSON.stringify({
 				event: "quota_sample", status: result.status, accounts: result.accounts,

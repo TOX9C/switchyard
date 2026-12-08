@@ -129,10 +129,10 @@ export function QuotasScreen(): JSX.Element {
 	const onRefresh = async () => {
 		setRefreshing(true);
 		try {
-			const res = await refreshQuota(prefs.burnHours);
+			const res = await refreshQuota(prefs.burnHours, tab === "" ? undefined : tab);
 			setSnapshot(res);
 			setError(null);
-			const base = `${res.joined ? "Shared sample completed. " : ""}Sampled ${res.accountsSampled} accounts, ${res.windows} windows`;
+			const base = `${res.joined ? "Shared sample completed. " : ""}Sampled ${res.accountsSampled} ${tab === "" ? "" : `${providerLabel(tab)} `}account${res.accountsSampled === 1 ? "" : "s"}, ${res.windows} windows`;
 			if (res.status === "busy") toast("Quota sampling is already running.");
 			else if (res.status === "failed") toast("Quota sampling failed. Showing the last recorded data.", "bad");
 			else if (res.errors.length > 0) toast(`${base}. ${res.errors.length} failed: ${res.errors[0]!.error}`, "bad");
@@ -159,7 +159,7 @@ export function QuotasScreen(): JSX.Element {
 				) : undefined
 			}
 			actions={
-				<Button variant="primary" size="sm" onClick={() => void onRefresh()} disabled={refreshing} title="Sample every account's quota now">
+				<Button variant="primary" size="sm" onClick={() => void onRefresh()} disabled={refreshing} title={tab === "" ? "Sample every account's quota now" : `Sample ${providerLabel(tab)} quotas now`}>
 					<Icon name="refresh" size={12} /> {refreshing ? "Sampling…" : "Sample now"}
 				</Button>
 			}
