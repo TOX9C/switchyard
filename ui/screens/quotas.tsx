@@ -5,8 +5,9 @@ import type { PoolProjection, QuotaSnapshot } from "../api/types.ts";
 import { Button, Card, Chip, EmptyState, Icon, Page, PopoverChip, providerLabel, Skeleton, toast } from "../components.tsx";
 import { formatRelative } from "../format.ts";
 import { Banner } from "./usage-banner.tsx";
+import { AccountTables } from "./quotas-accounts.tsx";
 import { PoolCard } from "./quotas-card.tsx";
-import { dateWindow, healthCounts, parsePrefs, poolName, providerTabs, type ViewPrefs } from "./quotas-model.ts";
+import { accountGroups, dateWindow, healthCounts, parsePrefs, poolName, providerTabs, type ViewPrefs } from "./quotas-model.ts";
 import { ProviderTabs, QuotaToolbar } from "./quotas-toolbar.tsx";
 
 const PREFS_KEY = "switchyard.quotas.view";
@@ -119,6 +120,7 @@ export function QuotasScreen(): JSX.Element {
 	const accounts = allAccounts.filter((a) => tab === "" || a.providerId === tab);
 	const accountCount = accounts.length;
 	const unsampled = accounts.filter((a) => a.latestAt === null).map((a) => a.label ?? a.accountId);
+	const groups = useMemo(() => accountGroups(allAccounts, tab, providerLabel), [snapshot, tab]);
 	const labels = useMemo(() => new Map(allAccounts.map((a) => [a.accountId, a.label ?? a.accountId])), [snapshot]);
 	const latest = accounts.reduce((m, a) => Math.max(m, a.latestAt ?? 0), 0);
 	const range = useMemo(() => dateWindow(now, shift), [now, shift]);
@@ -200,6 +202,7 @@ export function QuotasScreen(): JSX.Element {
 					)}
 				</div>
 			)}
+			{snapshot !== null && groups.length > 0 && <AccountTables groups={groups} now={now} />}
 		</Page>
 	);
 }
