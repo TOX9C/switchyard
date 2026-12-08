@@ -25,7 +25,7 @@ import {
 	chatCompletion,
 } from "../pipeline/helpers.ts";
 import type { Executor } from "../../src/providers/types.ts";
-import { modelId, type ProviderId } from "../../src/domain/ids.ts";
+import { modelId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
 import { putSetting } from "../../src/storage/settings.ts";
 
 function tempDir(t: TestContext): { dir: string; db: DatabaseSync; dataDir: string; secrets: SecretBox } {
@@ -137,6 +137,30 @@ test("model switches update a warm /v1 catalog and stale aliased requests get a 
 	]);
 	setProviderModelEnabled(db, "nvidia", modelId("one"), true);
 	assert.deepEqual(await modelNames(), ["nvidia/one", "nvidia/two"]);
+});
+
+test("catalog uses switches changed while another provider is discovering models", async (t) => {
+	const first = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()), { models: ["one"] });
+	const second = stubExecutor("other", () => jsonUpstream(chatCompletion()));
+	const discovering = Promise.withResolvers<void>();
+	const discovered = Promise.withResolvers<ModelId[]>();
+	const { app, db, secrets } = await makeApp(t, [first, {
+		...second,
+		async listModels() {
+			discovering.resolve();
+			return discovered.promise;
+		},
+	}]);
+	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+	syncProviderModels(db, "nvidia", [modelId("one")]);
+	assert.equal((await app.inject({ method: "GET", url: "/v1/models" })).statusCode, 200);
+	addAccount(db, secrets, { id: "acct-b", provider: "other" });
+	const listing = app.inject({ method: "GET", url: "/v1/models" });
+	await discovering.promise;
+	setProviderModelEnabled(db, "nvidia", modelId("one"), false);
+	discovered.resolve([modelId("two")]);
+	const result = (await listing).json<{ data: { id: string }[] }>();
+	assert.deepEqual(result.data.map(({ id }) => id), ["other/two"]);
 });
 
 test("api usage route is mounted", async (t) => {

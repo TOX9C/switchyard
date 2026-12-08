@@ -11,6 +11,7 @@ import { createBindingCache } from "../../src/routing/bindings.ts";
 import { openDb } from "../../src/storage/db.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { setProviderModelEnabled, syncProviderModels } from "../../src/storage/providers.ts";
+import { putSetting } from "../../src/storage/settings.ts";
 import { modelId } from "../../src/domain/ids.ts";
 import { readArtifactFile } from "../../src/logs/artifact.ts";
 import { addAccount, chatCompletion, jsonUpstream, stubExecutor, streamOf, TEST_SECRET_ENV, type StubExecutor } from "../pipeline/helpers.ts";
@@ -194,10 +195,12 @@ test("MCP reports unknown methods and upstream failures", async (t) => {
 
 test("MCP tools respect disabled provider models", async (t) => {
 	const { app, db, executor } = await makeApp(t);
+	putSetting(db, "provider_alias.nim", "nvidia");
 	syncProviderModels(db, "nvidia", [modelId("nvidia/magpie-tts-multilingual")]);
 	setProviderModelEnabled(db, "nvidia", modelId("nvidia/magpie-tts-multilingual"), false);
-	const response = await callTool(app, "text_to_speech", { text: "hello" });
+	const response = await callTool(app, "text_to_speech", { text: "hello", model: "nim/nvidia/magpie-tts-multilingual" });
 	assert.equal(response.result?.isError, true);
 	assert.match(JSON.stringify(response.result?.content), /model .* is disabled/);
 	assert.equal(executor.calls.length, 0);
+	assert.equal(db.prepare("SELECT failure FROM calls").get()?.failure, "unknown_model");
 });

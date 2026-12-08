@@ -527,6 +527,26 @@ test("a client disconnect cancels a request waiting for a key slot", async (t) =
 	assert.equal(executor.calls.length, 1);
 });
 
+test("a queued request sees a model disable before acquiring an account", async (t) => {
+	const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+	const executor = stubExecutor("nvidia", async () => {
+		await gate;
+		return jsonUpstream(chatCompletion());
+	});
+	const h = makeHarness(t, [executor]);
+	putSetting(h.db, "routing.maxConcurrent.nvidia", 1);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	const model = modelId("test-model");
+	syncProviderModels(h.db, "nvidia", [model]);
+	const first = h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	const queued = h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	setProviderModelEnabled(h.db, "nvidia", model, false);
+	release();
+	const results = await Promise.all([first, queued]);
+	assert.deepEqual(results.map((r) => r.kind === "json" ? r.status : r.kind), [200, 404]);
+	assert.equal(executor.calls.length, 1);
+});
+
 test("handleMedia returns binary audio unchanged and propagates its operation", async (t) => {
 	const bytes = new Uint8Array([0, 255, 128, 65]);
 	const executor = stubExecutor("nvidia", () => ({

@@ -330,24 +330,15 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 		},
 
 		async listModels() {
-			const out: ModelListEntry[] = [];
+			const discovered = new Map<ProviderId, readonly ModelListEntry[]>();
 			for (const [provider, executor] of deps.executors) {
 				const record = getProvider(db, provider);
 				if (record !== null && !record.enabled) continue;
 				const candidates = loadCandidates(db, provider).filter((c) => c.account.enabled);
 				if (candidates.length === 0) continue;
-				const appendEnabled = (entries: readonly ModelListEntry[]): void => {
-					const disabled = new Set<string>();
-					for (const { model, enabled } of listProviderModels(db, provider)) {
-						if (!enabled) disabled.add(`${provider}/${model}`);
-					}
-					for (const entry of entries) {
-						if (!disabled.has(entry.id)) out.push(entry);
-					}
-				};
 				const cached = modelsCache.get(provider);
 				if (cached !== undefined && now() - cached.at < MODELS_CACHE_TTL_MS) {
-					appendEnabled(cached.entries);
+					discovered.set(provider, cached.entries);
 					continue;
 				}
 				try {
@@ -373,9 +364,22 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 						};
 					});
 					modelsCache.set(provider, { at: now(), entries });
-					appendEnabled(entries);
+					discovered.set(provider, entries);
 				} catch {
 					// A provider whose model list fails is skipped, not fatal.
+				}
+			}
+			// Read switches after all discovery awaits: an earlier provider can
+			// change while a later provider's upstream catalog is loading.
+			const out: ModelListEntry[] = [];
+			for (const [provider, entries] of discovered) {
+				if (getProvider(db, provider)?.enabled === false) continue;
+				const disabled = new Set<string>();
+				for (const { model, enabled } of listProviderModels(db, provider)) {
+					if (!enabled) disabled.add(`${provider}/${model}`);
+				}
+				for (const entry of entries) {
+					if (!disabled.has(entry.id)) out.push(entry);
 				}
 			}
 			return out.sort((a, b) => a.id.localeCompare(b.id));

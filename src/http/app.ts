@@ -38,7 +38,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	const app = buildServer({ allowedHosts: deps.allowedHosts ?? [] });
 	const pipeline = deps.pipeline ?? createPipeline(deps);
 	await app.register(v1Routes(pipeline));
-	await app.register(mcpRoutes(pipeline));
+	await app.register(mcpRoutes(pipeline, deps.db));
 	await app.register(usageRoutes(deps.db));
 	await app.register(
 		pricingRoutes({
