@@ -6,16 +6,18 @@ import {
 	Card,
 	EmptyState,
 	Icon,
+	IconButton,
 	ProviderLogo,
 	providerLabel,
 	Ring,
 	SegmentedControl,
+	Sheet,
 	Skeleton,
 	Sparkline,
 	StatusDot,
 } from "../components.tsx";
 import { formatDuration, formatRelative, UNKNOWN } from "../format.ts";
-import { splitFigure, visibleAttentionItems } from "./overview-model.ts";
+import { splitFigure } from "./overview-model.ts";
 import type { AccountHealth, AttentionItem, PoolHealth } from "./overview-model.ts";
 
 // Presentational pieces of the Overview screen. Data loading lives in
@@ -84,71 +86,66 @@ export function StatTile(props: {
 	);
 }
 
-export function AttentionBanner(props: {
+function AttentionRow(props: { item: AttentionItem; busy: string | null; onClear: (item: AttentionItem) => void }): JSX.Element {
+	const { item } = props;
+	const body = (
+		<>
+			<StatusDot tone={item.tone} />
+			<ProviderLogo id={item.provider} size={18} />
+			<span class="ov-attn-title truncate" title={item.title}>{item.title}</span>
+			<span class="ov-attn-detail truncate" title={item.detail}>{item.detail}</span>
+		</>
+	);
+	if (item.href !== undefined) {
+		return (
+			<a class="ov-attn-row ov-attn-link" href={item.href}>
+				{body}
+				<Icon name="chevronRight" size={12} class="ov-chev" />
+			</a>
+		);
+	}
+	const clearable = item.kind === "account" || item.kind === "model";
+	return (
+		<div class="ov-attn-row">
+			{body}
+			{clearable && (
+				<Button size="sm" variant="plain" disabled={props.busy !== null} onClick={() => props.onClear(item)}>
+					{props.busy === item.key ? "Clearing…" : "Clear bench"}
+				</Button>
+			)}
+		</div>
+	);
+}
+
+export function attentionLabel(count: number): string {
+	return count === 1 ? "1 needs attention" : `${count} need attention`;
+}
+
+export function AttentionSheet(props: {
+	open: boolean;
+	onClose: () => void;
 	items: readonly AttentionItem[];
 	busy: string | null;
 	onClear: (item: AttentionItem) => void;
 	onClearAll: () => void;
 }): JSX.Element {
-	const [expanded, setExpanded] = useState(false);
-	const bad = props.items.some((i) => i.tone === "bad");
-	const visible = visibleAttentionItems(props.items, expanded);
 	return (
-		<section class={`ov-attn${bad ? " ov-attn-bad" : ""}`} aria-label="Needs attention">
-			<header class="ov-attn-h">
-				<Icon name="alert" size={16} />
-				<h2>{props.items.length === 1 ? "1 item needs attention" : `${props.items.length} items need attention`}</h2>
-				<div class="ov-attn-actions">
-					<Button size="sm" variant="plain" disabled={props.busy !== null} onClick={props.onClearAll}>
-						{props.busy === "all" ? "Clearing…" : "Clear all"}
-					</Button>
-				</div>
+		<Sheet open={props.open} onClose={props.onClose} label="Needs attention">
+			<header class="ov-sheet-h" data-sheet-drag>
+				<h2>{attentionLabel(props.items.length)}</h2>
+				<Button size="sm" variant="plain" disabled={props.busy !== null || props.items.length === 0} onClick={props.onClearAll}>
+					{props.busy === "all" ? "Clearing…" : "Clear all"}
+				</Button>
+				<IconButton icon="x" title="Close" onClick={props.onClose} />
 			</header>
-			<ul class="ov-attn-list" id="attention-items">
-				{visible.map((item) => {
-					const body = (
-						<>
-							<StatusDot tone={item.tone} />
-							<ProviderLogo id={item.provider} size={18} />
-							<span class="ov-attn-title truncate" title={item.title}>{item.title}</span>
-							<span class="ov-attn-detail truncate" title={item.detail}>{item.detail}</span>
-						</>
-					);
-					const clearable = item.kind === "account" || item.kind === "model";
-					return (
-						<li key={item.key}>
-							{item.href !== undefined ? (
-								<a class="ov-attn-row ov-attn-link" href={item.href}>
-									{body}
-									<Icon name="chevronRight" size={12} class="ov-chev" />
-								</a>
-							) : (
-								<div class="ov-attn-row">
-									{body}
-									{clearable && (
-										<Button size="sm" variant="plain" disabled={props.busy !== null} onClick={() => props.onClear(item)}>
-											{props.busy === item.key ? "Clearing…" : "Clear bench"}
-										</Button>
-									)}
-								</div>
-							)}
-						</li>
-					);
-				})}
+			<ul class="ov-attn-list ap-body ov-sheet-b">
+				{props.items.map((item) => (
+					<li key={item.key}>
+						<AttentionRow item={item} busy={props.busy} onClear={props.onClear} />
+					</li>
+				))}
 			</ul>
-			{props.items.length > 2 && (
-				<button
-					type="button"
-					class="ov-attn-toggle"
-					aria-expanded={expanded}
-					aria-controls="attention-items"
-					onClick={() => setExpanded((value) => !value)}
-				>
-					<Icon name={expanded ? "chevronUp" : "chevronDown"} size={12} />
-					{expanded ? "Show less" : `Show ${props.items.length - 2} more`}
-				</button>
-			)}
-		</section>
+		</Sheet>
 	);
 }
 

@@ -9,6 +9,7 @@ export {
 	Card,
 	CardHeader,
 	Chip,
+	ChipButton,
 	Collapsible,
 	EmptyState,
 	LiveDot,
@@ -21,5 +22,6 @@ export {
 export type { StatusTone } from "./components/display.tsx";
 export { Page } from "./components/page.tsx";
 export { Popover } from "./components/popover.tsx";
+export { PopoverChip } from "./components/popover-chip.tsx";
 export { Sheet } from "./components/sheet.tsx";
 export { toast, ToastHost } from "./components/toast.tsx";

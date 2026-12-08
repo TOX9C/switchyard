@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import type { ComponentChildren, JSX } from "preact";
+import type { ComponentChildren, JSX, Ref } from "preact";
 import { Icon } from "../icons.tsx";
 
 // Status tones shared by chips, dots and rings.
@@ -33,6 +33,29 @@ export function CardHeader(props: { title: string; sub?: string; right?: Compone
 
 export function Chip(props: { children?: ComponentChildren; tone?: StatusTone }): JSX.Element {
 	return <span class={`chip chip-${props.tone ?? "dim"}`}>{props.children}</span>;
+}
+
+// A chip that opens something: a sheet or a popover. Same height as Chip,
+// so a title row doesn't move when one replaces the other.
+export function ChipButton(props: {
+	children?: ComponentChildren;
+	tone?: StatusTone;
+	onClick: () => void;
+	expanded: boolean;
+	btnRef?: Ref<HTMLButtonElement>;
+}): JSX.Element {
+	return (
+		<button
+			type="button"
+			ref={props.btnRef}
+			class={`chip chip-${props.tone ?? "dim"} chip-btn`}
+			aria-haspopup="dialog"
+			aria-expanded={props.expanded}
+			onClick={props.onClick}
+		>
+			{props.children}
+		</button>
+	);
 }
 
 export function StatusDot(props: { tone?: StatusTone; title?: string }): JSX.Element {

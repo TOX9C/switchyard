@@ -3,7 +3,7 @@ import type { JSX } from "preact";
 import { getUsage } from "../api/usage.ts";
 import { getPricing, refreshPricing, type PricingResponse } from "../api/pricing.ts";
 import type { UsageDir, UsageRange, UsageReport, UsageSort } from "../api/types.ts";
-import { Button, Card, EmptyState, Icon, Page, SegmentedControl, Skeleton, toast } from "../components.tsx";
+import { Button, Card, EmptyState, Icon, Page, PopoverChip, SegmentedControl, Skeleton, toast } from "../components.tsx";
 import { formatCount, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
 import { Banner } from "./usage-banner.tsx";
 import { UsageHero } from "./usage-hero.tsx";
@@ -101,6 +101,25 @@ function honestNotes(report: UsageReport): string[] {
 	return notes;
 }
 
+function NotesChip(props: { report: UsageReport }): JSX.Element | null {
+	const t = props.report.totals;
+	const notes = honestNotes(props.report);
+	const rejections = props.report.routingRejections ?? 0;
+	if (notes.length === 0 && rejections === 0) return null;
+	const chip =
+		notes.length === 0
+			? plural(rejections, "routing rejection")
+			: notes.length === 1 && t.unknownUsageRequests > 0
+				? `${formatCount(t.unknownUsageRequests)} without usage`
+				: "Imported history";
+	return (
+		<PopoverChip label="Usage notes" chip={<><Icon name="info" size={12} />{chip}</>}>
+			{notes.length > 0 && <span>Imported history is counted as recorded, not estimated: {notes.join(" · ")}.</span>}
+			{rejections > 0 && <span>{plural(rejections, "routing rejection")} before an account was selected. Not included in account usage.</span>}
+		</PopoverChip>
+	);
+}
+
 export function UsageScreen(): JSX.Element {
 	const [range, setRange] = useState<UsageRange>("today");
 	const [groupBy, setGroupBy] = useState<GroupBy>("provider");
@@ -166,7 +185,6 @@ export function UsageScreen(): JSX.Element {
 		}
 	};
 
-	const notes = report === null ? [] : honestNotes(report);
 	const rejections = report?.routingRejections ?? 0;
 	const noData = report !== null && report.totals.requests === 0 && report.groups.length === 0 && rejections === 0;
 	const stale = loading && report !== null;
@@ -175,6 +193,7 @@ export function UsageScreen(): JSX.Element {
 		<Page
 			title="Usage"
 			subtitle={report !== null ? rangeSubtitle(report) : undefined}
+			accessory={report !== null && <NotesChip report={report} />}
 			actions={
 				<>
 					<SegmentedControl label="Range" options={RANGES} value={range} onChange={setRange} />
@@ -187,11 +206,6 @@ export function UsageScreen(): JSX.Element {
 			{error !== null && (
 				<Banner tone="bad" action={<Button size="sm" onClick={() => setNonce((n) => n + 1)}>Retry</Button>}>
 					Couldn't load usage. {error}
-				</Banner>
-			)}
-			{notes.length > 0 && (
-				<Banner tone="warn">
-					Imported history is counted as recorded, not estimated: {notes.join(" · ")}.
 				</Banner>
 			)}
 
@@ -215,9 +229,6 @@ export function UsageScreen(): JSX.Element {
 			{report !== null && !noData && (
 				<>
 					<StatRow report={report} pricing={pricing} />
-					{rejections > 0 && (
-						<Banner tone="warn">{plural(rejections, "routing rejection")} before an account was selected. Not included in account usage.</Banner>
-					)}
 					{report.series.length > 0 && <UsageHero report={report} stale={stale} />}
 					<UsageList
 						key={groupBy}

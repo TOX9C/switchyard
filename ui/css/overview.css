@@ -42,70 +42,38 @@
 	color: var(--fg-2);
 }
 
-/* attention banner: first thing on the page when anything is wrong */
+/* "Needs attention" sheet, opened from the title-row chip */
 
-.ov-attn {
-	margin-bottom: 14px;
-	padding: 12px 8px 6px;
-	border-radius: var(--r-card);
-	background: color-mix(in srgb, var(--orange) 9%, var(--surface));
-	box-shadow: var(--edge), 0 0 0 0.5px color-mix(in srgb, var(--orange) 40%, transparent), var(--shadow);
-}
-
-.ov-attn-bad {
-	background: color-mix(in srgb, var(--red) 8%, var(--surface));
-	box-shadow: var(--edge), 0 0 0 0.5px color-mix(in srgb, var(--red) 38%, transparent), var(--shadow);
-}
-
-.ov-attn-h {
+.ov-sheet-h {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	padding: 0 10px 8px;
-	color: var(--orange-text);
+	padding: 14px 14px 12px 20px;
+	box-shadow: inset 0 -0.5px 0 var(--sep);
 }
 
-.ov-attn-bad .ov-attn-h {
-	color: var(--red-text);
-}
-
-.ov-attn-h h2 {
+.ov-sheet-h h2 {
+	flex: 1;
+	min-width: 0;
 	margin: 0;
 	font: var(--text-title);
 	letter-spacing: var(--track-title);
-	color: var(--fg);
 }
 
-.ov-attn-actions {
-	display: flex;
-	align-items: center;
-	margin-left: auto;
+.ov-sheet-b.ov-attn-list {
+	padding: 6px 10px 20px;
 }
 
-.ov-attn-toggle {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 6px;
-	width: 100%;
-	min-height: 30px;
-	padding: 0 10px;
+.ov-stat-link {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	vertical-align: bottom;
+	padding: 0;
 	border: 0;
-	border-radius: var(--r-row);
-	background: transparent;
-	color: var(--fg-2);
-	font: var(--text-body);
+	background: none;
+	color: var(--accent-text);
 	cursor: pointer;
-}
-
-.ov-attn-toggle:hover {
-	background: var(--fill-2);
-	color: var(--fg);
-}
-
-.ov-attn-toggle:focus-visible {
-	outline: 2px solid var(--accent);
-	outline-offset: -2px;
 }
 
 .ov-attn-list,

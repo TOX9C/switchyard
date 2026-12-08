@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getQuota, refreshQuota } from "../api/quota.ts";
 import type { PoolProjection, QuotaSnapshot } from "../api/types.ts";
-import { Button, Card, Chip, EmptyState, Icon, Page, providerLabel, Skeleton, toast } from "../components.tsx";
+import { Button, Card, Chip, EmptyState, Icon, Page, PopoverChip, providerLabel, Skeleton, toast } from "../components.tsx";
 import { formatRelative } from "../format.ts";
 import { Banner } from "./usage-banner.tsx";
 import { PoolCard } from "./quotas-card.tsx";
@@ -40,14 +40,29 @@ function useNow(ms: number): number {
 	return now;
 }
 
-function Summary(props: { pools: readonly PoolProjection[]; now: number }): JSX.Element {
+function Summary(props: {
+	pools: readonly PoolProjection[];
+	unsampled: readonly string[];
+	now: number;
+	refreshing: boolean;
+	onRefresh: () => void;
+}): JSX.Element {
 	const c = healthCounts(props.pools, props.now);
+	const n = props.unsampled.length;
 	return (
 		<div class="q-summary" aria-label="Pool health">
-			<Chip tone="ok">{c.healthy} healthy</Chip>
+			{props.pools.length > 0 && <Chip tone="ok">{c.healthy} healthy</Chip>}
 			{c.low > 0 && <Chip tone="warn">{c.low} low</Chip>}
 			{c.exhausted > 0 && <Chip tone="bad">{c.exhausted} exhausted</Chip>}
 			{c.stale > 0 && <Chip tone="warn">{c.stale} stale</Chip>}
+			{n > 0 && (
+				<PopoverChip label="Accounts not sampled" chip={<>{n} not sampled<Icon name="chevronDown" size={11} /></>}>
+					<span>No quota snapshot yet for {props.unsampled.join(", ")}.</span>
+					<Button size="sm" onClick={props.onRefresh} disabled={props.refreshing}>
+						{props.refreshing ? "Sampling…" : "Sample now"}
+					</Button>
+				</PopoverChip>
+			)}
 		</div>
 	);
 }
@@ -103,7 +118,7 @@ export function QuotasScreen(): JSX.Element {
 	const pools = allPools.filter((p) => tab === "" || p.providerId === tab).sort(byDisplayName);
 	const accounts = allAccounts.filter((a) => tab === "" || a.providerId === tab);
 	const accountCount = accounts.length;
-	const missing = accounts.filter((a) => a.latestAt === null).length;
+	const unsampled = accounts.filter((a) => a.latestAt === null).map((a) => a.label ?? a.accountId);
 	const labels = useMemo(() => new Map(allAccounts.map((a) => [a.accountId, a.label ?? a.accountId])), [snapshot]);
 	const latest = accounts.reduce((m, a) => Math.max(m, a.latestAt ?? 0), 0);
 	const range = useMemo(() => dateWindow(now, shift), [now, shift]);
@@ -138,7 +153,11 @@ export function QuotasScreen(): JSX.Element {
 		<Page
 			title="Quotas"
 			subtitle={subtitle}
-			accessory={snapshot !== null && pools.length > 0 ? <Summary pools={pools} now={now} /> : undefined}
+			accessory={
+				snapshot !== null && (pools.length > 0 || unsampled.length > 0) ? (
+					<Summary pools={pools} unsampled={unsampled} now={now} refreshing={refreshing} onRefresh={() => void onRefresh()} />
+				) : undefined
+			}
 			actions={
 				<Button variant="primary" size="sm" onClick={() => void onRefresh()} disabled={refreshing} title="Sample every account's quota now">
 					<Icon name="refresh" size={12} /> {refreshing ? "Sampling…" : "Sample now"}
@@ -149,9 +168,6 @@ export function QuotasScreen(): JSX.Element {
 				<Banner tone="bad" action={<Button size="sm" onClick={() => setNonce((n) => n + 1)}>Retry</Button>}>
 					Couldn't load quotas. {error}
 				</Banner>
-			)}
-			{missing > 0 && (
-				<Banner tone="warn">No quota snapshot for {missing} {missing === 1 ? "account" : "accounts"} yet.</Banner>
 			)}
 
 			{snapshot === null && error === null && <LoadingState />}
