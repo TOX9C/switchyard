@@ -127,9 +127,8 @@ export type CodexClaims = {
 
 export const CODEX_DEFAULT_PLAN = "free";
 
-// Parses the JWT payload without signature verification, as cliproxy does
-// after the token endpoint has already validated the token.
-export function parseCodexIdToken(token: string | null): CodexClaims | null {
+// Unverified JWT claims are hints for account metadata and refresh scheduling only.
+function parseJwtPayload(token: string | null): Record<string, unknown> | null {
 	if (token === null) return null;
 	const parts = token.split(".");
 	if (parts.length !== 3) return null;
@@ -139,7 +138,12 @@ export function parseCodexIdToken(token: string | null): CodexClaims | null {
 	} catch {
 		return null;
 	}
-	if (!isRecord(payload)) return null;
+	return isRecord(payload) ? payload : null;
+}
+
+export function parseCodexIdToken(token: string | null): CodexClaims | null {
+	const payload = parseJwtPayload(token);
+	if (payload === null) return null;
 	const auth = payload["https://api.openai.com/auth"];
 	const authInfo = isRecord(auth) ? auth : {};
 	const str = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -201,7 +205,7 @@ function signedInFrom(
 
 // --- ~/.codex/auth.json import ---------------------------------------------
 
-// CodexTokenStorage JSON written by the Codex CLI.
+// Current Codex CLI auth files keep ChatGPT credentials under tokens; legacy exports are flat.
 export function parseCodexAuthJson(raw: string): {
 	accessToken: string;
 	refreshToken: string | null;
@@ -215,31 +219,36 @@ export function parseCodexAuthJson(raw: string): {
 		throw new Error("codex auth file is not valid JSON");
 	}
 	if (!isRecord(data)) throw new Error("codex auth file must be a JSON object");
-	const accessToken = data.access_token;
+	if (data.auth_mode !== undefined && data.auth_mode !== "chatgpt") {
+		throw new Error("codex auth file has an unsupported auth mode");
+	}
+	const tokens = data.auth_mode === "chatgpt" ? data.tokens : data;
+	if (!isRecord(tokens)) throw new Error("codex auth file has no access_token");
+	const accessToken = tokens.access_token;
 	if (typeof accessToken !== "string" || accessToken.trim() === "") {
 		throw new Error("codex auth file has no access_token");
 	}
-	const refreshToken = data.refresh_token;
-	const idToken = data.id_token;
+	const refreshToken = tokens.refresh_token;
+	const idToken = tokens.id_token;
 	const claims = typeof idToken === "string" ? parseCodexIdToken(idToken) : null;
 	const meta: Record<string, string> = {};
 	const put = (key: string, value: unknown) => {
 		if (typeof value === "string" && value.trim() !== "") meta[key] = value;
 	};
 	put("id_token", idToken);
-	put("account_id", claims?.accountId || data.account_id);
+	put("account_id", claims?.accountId || tokens.account_id);
 	put("email", data.email ?? claims?.email);
 	put("plan_type", data.plan_type ?? claims?.planType);
-	let expiresAt: number | null = null;
-	const expired = data.expired;
-	if (typeof expired === "string" && expired !== "") {
-		const parsed = Date.parse(expired);
-		if (!Number.isNaN(parsed)) expiresAt = parsed;
+	let expiresAt = typeof data.expired === "string" ? Date.parse(data.expired) : NaN;
+	if (!Number.isFinite(expiresAt)) {
+		const exp = parseJwtPayload(accessToken)?.exp;
+		// JWT NumericDate is in seconds, bounded by JavaScript's Date range. last_refresh is not an expiry.
+		expiresAt = typeof exp === "number" && exp > 0 && exp <= 8.64e12 ? exp * 1000 : NaN;
 	}
 	return {
 		accessToken,
 		refreshToken: typeof refreshToken === "string" && refreshToken.trim() !== "" ? refreshToken : null,
-		expiresAt,
+		expiresAt: Number.isFinite(expiresAt) ? expiresAt : null,
 		meta,
 	};
 }

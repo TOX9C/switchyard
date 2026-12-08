@@ -170,9 +170,10 @@ test("refreshCodexToken rejects an incomplete token response", async () => {
 });
 
 test("importToken parses ~/.codex/auth.json and derives identity from id_token", async () => {
+	const accessToken = makeJwt({ exp: 1_800_000_000 });
 	const authJson = JSON.stringify({
 		id_token: ID_TOKEN,
-		access_token: "at-file",
+		access_token: accessToken,
 		refresh_token: "rt-file",
 		account_id: "acc_file",
 		email: "file@example.com",
@@ -185,10 +186,40 @@ test("importToken parses ~/.codex/auth.json and derives identity from id_token",
 	assert.equal(signed.email, "dev@example.com");
 	assert.equal(signed.credential.kind, "oauth");
 	if (signed.credential.kind !== "oauth") return;
-	assert.equal(signed.credential.accessToken, "at-file");
+	assert.equal(signed.credential.accessToken, accessToken);
 	assert.equal(signed.credential.refreshToken, "rt-file");
 	assert.equal(signed.credential.expiresAt, Date.parse("2030-01-01T00:00:00Z"));
 	assert.equal(signed.credential.meta.plan_type, "pro");
+});
+
+test("importToken accepts the nested Codex CLI auth file and uses the access-token exp", async () => {
+	const accessToken = makeJwt({ exp: 1_900_000_000 });
+	const signed = await codexSignInFlow.importToken!(DEPS, JSON.stringify({
+		auth_mode: "chatgpt",
+		tokens: {
+			access_token: accessToken,
+			refresh_token: "dummy-refresh",
+			id_token: ID_TOKEN,
+			account_id: "acc_nested",
+		},
+		last_refresh: "2026-01-01T00:00:00Z",
+	}));
+	assert.equal(signed.identity, "acc_123");
+	assert.equal(signed.email, "dev@example.com");
+	assert.equal(signed.credential.kind, "oauth");
+	if (signed.credential.kind !== "oauth") return;
+	assert.equal(signed.credential.accessToken, accessToken);
+	assert.equal(signed.credential.refreshToken, "dummy-refresh");
+	assert.equal(signed.credential.expiresAt, 1_900_000_000_000);
+	assert.equal(signed.credential.meta.id_token, ID_TOKEN);
+});
+
+test("importToken uses the nested account_id when the ID token is absent", async () => {
+	const signed = await codexSignInFlow.importToken!(DEPS, JSON.stringify({
+		auth_mode: "chatgpt",
+		tokens: { access_token: "dummy-access", account_id: "acc_nested" },
+	}));
+	assert.equal(signed.identity, "acc_nested");
 });
 
 test("importToken falls back to account_id when id_token is absent", async () => {
@@ -201,6 +232,19 @@ test("importToken falls back to account_id when id_token is absent", async () =>
 test("importToken rejects files without an access token", async () => {
 	await assert.rejects(codexSignInFlow.importToken!(DEPS, JSON.stringify({ refresh_token: "rt" })), /access_token/);
 	await assert.rejects(codexSignInFlow.importToken!(DEPS, "not json"), /not valid JSON/);
+});
+
+test("parseCodexAuthJson rejects blank or unsupported access tokens", () => {
+	for (const data of [
+		{ access_token: " \t" },
+		{ auth_mode: "chatgpt", tokens: { access_token: 123 } },
+		{ auth_mode: "chatgpt", tokens: { access_token: " " }, access_token: "dummy-flat" },
+		{ auth_mode: "apikey", OPENAI_API_KEY: "dummy-api-key" },
+		{ auth_mode: "apikey", tokens: { access_token: "dummy-access" } },
+		{ auth_mode: "apikey", access_token: "dummy-flat" },
+	]) {
+		assert.throws(() => parseCodexAuthJson(JSON.stringify(data)), /access_token|auth mode/);
+	}
 });
 
 test("parseCodexIdToken tolerates malformed tokens", () => {
@@ -218,4 +262,24 @@ test("parseCodexAuthJson keeps a null refresh token and expiry", () => {
 	assert.equal(parsed.accessToken, "at");
 	assert.equal(parsed.refreshToken, null);
 	assert.equal(parsed.expiresAt, null);
+});
+
+test("parseCodexAuthJson falls back from invalid explicit expiry to access-token exp", () => {
+	const parsed = parseCodexAuthJson(JSON.stringify({
+		access_token: makeJwt({ exp: 1_900_000_000 }),
+		expired: "not a timestamp",
+	}));
+	assert.equal(parsed.expiresAt, 1_900_000_000_000);
+});
+
+test("parseCodexAuthJson ignores unusable exp, ID-token exp and last_refresh", () => {
+	const unusableTokens = ["dummy-access", "a.!!!.c", ...["1900000000", -1, 0, 1e20].map((exp) => makeJwt({ exp }))];
+	for (const accessToken of unusableTokens) {
+		const parsed = parseCodexAuthJson(JSON.stringify({
+			access_token: accessToken,
+			id_token: makeJwt({ exp: 1_900_000_000 }),
+			last_refresh: "2026-01-01T00:00:00Z",
+		}));
+		assert.equal(parsed.expiresAt, null);
+	}
 });

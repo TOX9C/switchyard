@@ -59,6 +59,11 @@ rollback runbook.
 Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
 
+Codex OAuth import accepts current ChatGPT `auth.json` files with nested
+`tokens` and legacy exports with flat token fields. Switchyard uses a valid
+`expired` timestamp or the access token's `exp` claim for refresh scheduling,
+never `last_refresh`.
+
 ## Agent media tools (MCP)
 
 Switchyard exposes a stateless MCP endpoint at `http://127.0.0.1:20128/mcp`.
