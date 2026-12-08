@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { providerId } from "../domain/ids.ts";
-import type { UpstreamFetch } from "../net/proxy.ts";
+import type { UpstreamFetch } from "../net/egress.ts";
 import type { Protocol } from "../protocols/types.ts";
 import { createApiKeyExecutor, type EncodedBody } from "./apiKey.ts";
 import type { Executor, UpstreamCall } from "./types.ts";

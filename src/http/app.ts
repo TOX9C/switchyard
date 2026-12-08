@@ -1,7 +1,7 @@
 // Application composition: access guard + /health (server.ts), /v1 proxy
 // routes, and the /api usage/logs/quota routes.
 import type { FastifyInstance } from "fastify";
-import type { UpstreamFetch } from "../net/proxy.ts";
+import type { UpstreamFetch } from "../net/egress.ts";
 import { createPipeline } from "../pipeline/index.ts";
 import type { Pipeline, PipelineDeps } from "../pipeline/index.ts";
 import { fileURLToPath } from "node:url";

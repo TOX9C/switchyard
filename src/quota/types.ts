@@ -1,5 +1,5 @@
 import type { Account } from "../domain/account.ts";
-import type { UpstreamFetch } from "../net/proxy.ts";
+import type { UpstreamFetch } from "../net/egress.ts";
 import type { Credential } from "../providers/types.ts";
 
 // One observed quota window. `pool` names the bucket the window belongs to

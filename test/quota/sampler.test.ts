@@ -4,7 +4,7 @@ import { openDb } from "../../src/storage/db.ts";
 import { upsertAccount, upsertProviderForTest } from "./helpers.ts";
 import { createQuotaSampler } from "../../src/quota/sampler.ts";
 import { latestQuotaSamples, pruneQuotaSamples, QUOTA_RETENTION_MS } from "../../src/quota/store.ts";
-import type { UpstreamFetch } from "../../src/net/proxy.ts";
+import type { UpstreamFetch } from "../../src/net/egress.ts";
 import type { SecretBox } from "../../src/storage/secrets.ts";
 import { sealedSecret } from "../../src/domain/account.ts";
 
