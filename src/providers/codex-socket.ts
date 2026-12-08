@@ -43,16 +43,40 @@ export function createCodexSocket(factory: CodexSocketFactory = (url, headers) =
 			if (socket === undefined) {
 				const { url, headers, accountSecret: sealed } = await connect();
 				if (closed || signal.aborted) throw new Error("Codex WebSocket session closed");
-				socket = factory(url, headers);
-				socket.on("error", close);
-				socket.on("close", () => { closed = true; onDisconnect?.(); });
-				socket.once("upgrade", (res) => {
+				const next = factory(url, headers);
+				const opened = Promise.withResolvers<UpstreamResponse | null>();
+				const abortOpen = () => next.terminate();
+				const failOpen = () => opened.reject(new Error("Codex upstream WebSocket handshake failed"));
+				next.on("error", failOpen);
+				next.once("close", failOpen);
+				next.once("open", () => opened.resolve(null));
+				next.once("unexpected-response", (req, res) => {
+					const retry = res.headers["retry-after"];
+					opened.resolve({ status: res.statusCode ?? 502, headers: new Headers(typeof retry === "string" ? { "retry-after": retry } : undefined), body: null });
+					res.destroy();
+					req.destroy();
+					next.terminate();
+				});
+				signal.addEventListener("abort", abortOpen, { once: true });
+				next.once("upgrade", (res) => {
 					metadata = {};
 					for (const name of ["x-codex-turn-state", "x-models-etag", "openai-model", "x-reasoning-included"]) {
 						const value = res.headers[name];
 						if (typeof value === "string") metadata[name] = value;
 					}
 				});
+				try {
+					const refused = await opened.promise;
+					if (refused !== null) return refused;
+				} finally {
+					signal.removeEventListener("abort", abortOpen);
+				}
+				if (closed || signal.aborted || next.readyState !== WebSocket.OPEN) { next.terminate(); throw new Error("Codex WebSocket session closed"); }
+				next.off("error", failOpen);
+				next.off("close", failOpen);
+				next.on("error", close);
+				next.on("close", () => { closed = true; onDisconnect?.(); });
+				socket = next;
 				accountId = id;
 				accountSecret = sealed;
 			}
@@ -67,7 +91,6 @@ export function createCodexSocket(factory: CodexSocketFactory = (url, headers) =
 						finished = true;
 						activeId = undefined;
 						interruptPending = false;
-						peer.off("open", send);
 						peer.off("message", onMessage);
 						peer.off("close", onClose);
 						signal.removeEventListener("abort", onAbort);
@@ -111,8 +134,7 @@ export function createCodexSocket(factory: CodexSocketFactory = (url, headers) =
 					peer.on("message", onMessage);
 					peer.once("close", onClose);
 					signal.addEventListener("abort", onAbort, { once: true });
-					if (peer.readyState === WebSocket.OPEN) send();
-					else peer.once("open", send);
+					send();
 				},
 				cancel() { close(); },
 			}, { highWaterMark: SOCKET_PAYLOAD_LIMIT, size: (chunk) => chunk.byteLength });

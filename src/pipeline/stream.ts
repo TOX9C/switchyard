@@ -42,7 +42,10 @@ function upstreamSseError(data: string, nativeSocket: boolean): { message: strin
 		if (root === null || typeof root !== "object" || Array.isArray(root)) return null;
 		if (nativeSocket) {
 			if (root.type !== "error" && root.type !== "response.failed") return null;
-			const status = root.status ?? root.status_code;
+			const detail = root.error;
+			const code = detail !== null && typeof detail === "object" ? (detail as Record<string, unknown>).code : root.code;
+			// A cache miss or malformed turn is not evidence that the model/account is unavailable.
+			const status = code === "previous_response_not_found" ? 400 : root.status ?? root.status_code ?? 502;
 			return { message: "Codex upstream rejected the WebSocket turn", ...(typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? { status } : {}) };
 		}
 		const error = root.error;
