@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { chatTranslators } from "../../../src/protocols/openai-chat/index.ts";
+import { get } from "../../../src/protocols/openai-chat/json.ts";
 import type { SseEvent } from "../../../src/protocols/sse.ts";
 import type { Translator } from "../../../src/protocols/types.ts";
 
@@ -135,7 +136,7 @@ test("openai-chat passthrough offers a replay notice only while output is reason
 test("openai-chat -> anthropic request translation", () => {
 	const t = translator("anthropic");
 	const body = load("request-basic.json");
-	const out = t.request(body, { model: "claude-sonnet-4-5-20250929", stream: true }) as Record<string, unknown>;
+	const out = t.request(body, { model: "claude-sonnet-4-5-20250929", stream: true, clientRequest: body }) as Record<string, unknown>;
 	assert.equal(out["model"], "claude-sonnet-4-5-20250929");
 	assert.equal(out["stream"], true);
 	assert.equal(out["max_tokens"], 1024);
@@ -175,8 +176,7 @@ test("openai-chat -> anthropic request translation", () => {
 
 test("anthropic non-stream response -> chat.completion", () => {
 	const t = translator("anthropic");
-	t.request({ model: "m", messages: [] }, ctxNonStream); // stash request for name restore
-	const resp = t.response(load("claude-messages-response.json"), ctxNonStream);
+	const resp = t.response(load("claude-messages-response.json"), { ...ctxNonStream, clientRequest: { model: "m", messages: [] } });
 	const body = resp.body as Record<string, unknown>;
 	assert.equal(body["object"], "chat.completion");
 	const choices = body["choices"] as Record<string, unknown>[];
@@ -197,8 +197,7 @@ test("anthropic non-stream response -> chat.completion", () => {
 
 test("anthropic stream -> chat.completion.chunk events", () => {
 	const t = translator("anthropic");
-	t.request({ model: "m", messages: [], tools: [{ type: "function", function: { name: "get_weather" } }] }, ctx);
-	const st = t.stream(ctx);
+	const st = t.stream({ ...ctx, clientRequest: { model: "m", messages: [], tools: [{ type: "function", function: { name: "get_weather" } }] } });
 	const events = sseEventsFromText(loadText("claude-sse-stream.txt"));
 	const emitted: Record<string, unknown>[] = [];
 	for (const e of events) {
@@ -232,8 +231,7 @@ test("anthropic stream -> chat.completion.chunk events", () => {
 
 test("anthropic stream truncation without message_stop", () => {
 	const t = translator("anthropic");
-	t.request({ model: "m", messages: [] }, ctx);
-	const st = t.stream(ctx);
+	const st = t.stream({ ...ctx, clientRequest: { model: "m", messages: [] } });
 	st.push({ event: "message_start", data: JSON.stringify({ type: "message_start", message: { id: "m1", model: "claude-x", usage: { input_tokens: 1, output_tokens: 1 } } }) });
 	const end = st.finish();
 	assert.equal(end.terminated, false);
@@ -245,7 +243,7 @@ test("anthropic stream truncation without message_stop", () => {
 test("openai-chat -> gemini request translation", () => {
 	const t = translator("gemini");
 	const body = load("request-basic.json");
-	const out = t.request(body, { model: "gemini-2.5-flash", stream: true }) as Record<string, unknown>;
+	const out = t.request(body, { model: "gemini-2.5-flash", stream: true, clientRequest: body }) as Record<string, unknown>;
 	assert.equal(out["model"], "gemini-2.5-flash");
 	const contents = out["contents"] as Record<string, unknown>[];
 	assert.ok(contents.length >= 2);
@@ -286,8 +284,7 @@ test("openai-chat -> gemini request translation", () => {
 
 test("gemini non-stream response -> chat.completion", () => {
 	const t = translator("gemini");
-	t.request({ model: "m", messages: [] }, ctxNonStream);
-	const resp = t.response(load("gemini-response.json"), ctxNonStream);
+	const resp = t.response(load("gemini-response.json"), { ...ctxNonStream, clientRequest: { model: "m", messages: [] } });
 	const body = resp.body as Record<string, unknown>;
 	assert.equal(body["object"], "chat.completion");
 	assert.equal(body["model"], "gemini-2.5-flash");
@@ -308,8 +305,7 @@ test("gemini non-stream response -> chat.completion", () => {
 
 test("gemini stream -> chat.completion.chunk with partialArgs tool call", () => {
 	const t = translator("gemini");
-	t.request({ model: "m", messages: [] }, ctx);
-	const st = t.stream(ctx);
+	const st = t.stream({ ...ctx, clientRequest: { model: "m", messages: [] } });
 	const events = sseEventsFromText(loadText("gemini-sse-stream.txt"));
 	const emitted: Record<string, unknown>[] = [];
 	for (const e of events) {
@@ -344,10 +340,58 @@ test("gemini stream -> chat.completion.chunk with partialArgs tool call", () => 
 
 test("gemini stream truncation: finishReason without usage stays unterminated", () => {
 	const t = translator("gemini");
-	t.request({ model: "m", messages: [] }, ctx);
-	const st = t.stream(ctx);
+	const st = t.stream({ ...ctx, clientRequest: { model: "m", messages: [] } });
 	// candidate with finishReason but no usageMetadata -> not terminal
 	st.push({ event: null, data: JSON.stringify({ candidates: [{ index: 0, finishReason: "STOP" }] }) });
 	const end = st.finish();
 	assert.equal(end.terminated, false);
 });
+
+function toolRequest(name: string) {
+	return { model: ctx.model, messages: [{ role: "user", content: "Check the weather" }], tools: [{ type: "function", function: { name } }] };
+}
+
+for (const [target, jsonFixture, streamFixture] of [
+	["anthropic", "claude-messages-response.json", "claude-sse-stream.txt"],
+	["gemini", "gemini-response.json", "gemini-sse-stream.txt"],
+]) {
+	test(`${target} JSON restores names for interleaved Chat requests`, () => {
+		const t = translator(target);
+		// Both distinct names map to get_weather upstream.
+		const a = toolRequest("get/weather");
+		const b = toolRequest("get weather");
+		t.request(a, { ...ctxNonStream, clientRequest: a });
+		t.request(b, { ...ctxNonStream, clientRequest: b });
+		const names = [a, b].map((clientRequest) => {
+			const { body } = t.response(load(jsonFixture), { ...ctxNonStream, clientRequest });
+			return get(body, "choices.0.message.tool_calls.0.function.name");
+		});
+		assert.deepEqual(names, ["get/weather", "get weather"]);
+	});
+
+	test(`${target} Chat streams restore names across interleaving and retry`, () => {
+		const t = translator(target);
+		const a = toolRequest("get/weather");
+		const b = toolRequest("get weather");
+		t.request(a, { ...ctx, clientRequest: a });
+		t.request(b, { ...ctx, clientRequest: b });
+		const firstAttempt = t.stream({ ...ctx, clientRequest: a });
+		assert.equal(firstAttempt.finish().terminated, false);
+
+		// The pipeline translates the request once, then creates a stream per attempt.
+		const other = t.stream({ ...ctx, clientRequest: b });
+		const retry = t.stream({ ...ctx, clientRequest: a });
+		const events = sseEventsFromText(loadText(streamFixture));
+		const names = [retry, other].map((stream) => {
+			const names = new Set<string>();
+			for (const event of events) {
+				for (const { data } of stream.push(event)) {
+					const name = get(JSON.parse(data), "choices.0.delta.tool_calls.0.function.name");
+					if (typeof name === "string") names.add(name);
+				}
+			}
+			return [...names];
+		});
+		assert.deepEqual(names, [["get/weather"], ["get weather"]]);
+	});
+}

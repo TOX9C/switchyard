@@ -1,7 +1,7 @@
 // Ported from CLIProxyAPI internal/translator/claude/openai/responses @ 47f18e4
 import type { SseEvent } from "../sse.ts";
 import type { RawUsage, StreamEnd, StreamTranslator, TranslateContext } from "../types.ts";
-import { arr, makeSse, parseJson, rec, requestEcho, responseBase, stashedRequest, str, type Rec } from "./util.ts";
+import { arr, makeSse, parseJson, rec, requestEcho, responseBase, str, type Rec } from "./util.ts";
 import { claudeUsageToResponses } from "./anthropic-response.ts";
 
 type Block = {
@@ -31,7 +31,7 @@ export function claudeStreamToResponses(ctx: TranslateContext): StreamTranslator
 	const blocks = new Map<number, Block>();
 	let outputSeq = 0;
 	let itemSeq = 0;
-	const echo = requestEcho(stashedRequest(ctx));
+	const echo = requestEcho(rec(ctx.clientRequest));
 
 	const ev = (type: string, fields: Rec): SseEvent => makeSse(type, fields, seq++);
 	const responseObject = (status: string): Rec => {

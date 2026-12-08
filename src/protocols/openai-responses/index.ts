@@ -1,7 +1,6 @@
 // Ported from CLIProxyAPI internal/translator/openai/openai/responses @ 47f18e4
 import type { RawUsage, StreamTranslator, Translator, TranslateContext } from "../types.ts";
 import type { SseEvent } from "../sse.ts";
-import { stashRequest, type Rec } from "./util.ts";
 import { requestToChat } from "./openai-chat-request.ts";
 import { responseFromChat } from "./openai-chat-response.ts";
 import { chatStreamToResponses } from "./openai-chat-stream.ts";
@@ -13,17 +12,10 @@ import { responseFromGemini } from "./gemini-response.ts";
 import { geminiStreamToResponses } from "./gemini-stream.ts";
 import { responsesPassthrough } from "./passthrough.ts";
 
-function remember(body: unknown, ctx: TranslateContext): void {
-	stashRequest(ctx, body);
-}
-
 export const responsesToChat: Translator = {
 	from: "openai-responses",
 	to: "openai-chat",
-	request(body: unknown, ctx: TranslateContext): unknown {
-		remember(body, ctx);
-		return requestToChat(body, ctx);
-	},
+	request: requestToChat,
 	response(body: unknown, ctx: TranslateContext): { body: unknown; usage: RawUsage | null } {
 		return responseFromChat(body, ctx);
 	},
@@ -35,10 +27,7 @@ export const responsesToChat: Translator = {
 export const responsesToAnthropic: Translator = {
 	from: "openai-responses",
 	to: "anthropic",
-	request(body: unknown, ctx: TranslateContext): unknown {
-		remember(body, ctx);
-		return requestToClaude(body, ctx);
-	},
+	request: requestToClaude,
 	response(body: unknown, ctx: TranslateContext): { body: unknown; usage: RawUsage | null } {
 		return responseFromClaude(body, ctx);
 	},
@@ -50,10 +39,7 @@ export const responsesToAnthropic: Translator = {
 export const responsesToGemini: Translator = {
 	from: "openai-responses",
 	to: "gemini",
-	request(body: unknown, ctx: TranslateContext): unknown {
-		remember(body, ctx);
-		return requestToGemini(body, ctx);
-	},
+	request: requestToGemini,
 	response(body: unknown, ctx: TranslateContext): { body: unknown; usage: RawUsage | null } {
 		return responseFromGemini(body, ctx);
 	},

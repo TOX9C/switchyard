@@ -1201,9 +1201,9 @@ class GeminiStreamTranslator implements StreamTranslator {
 	private terminated = false;
 	private sawFinishCandidate = false;
 
-	constructor(ctx: TranslateContext, originalRequest: unknown) {
+	constructor(ctx: TranslateContext) {
 		this.modelName = ctx.model;
-		this.p = newGeminiStreamParams(originalRequest);
+		this.p = newGeminiStreamParams(ctx.clientRequest);
 	}
 
 	push(event: SseEvent): SseEvent[] {
@@ -1264,28 +1264,21 @@ class GeminiStreamTranslator implements StreamTranslator {
 	}
 }
 
-let pendingGeminiRequest: unknown = null;
-
 export const geminiTranslator: Translator = {
 	from: "openai-chat",
 	to: "gemini",
-	request(body, _ctx) {
-		pendingGeminiRequest = body;
-		return convertOpenAIRequestToGemini(_ctx.model, body);
+	request(body, ctx) {
+		return convertOpenAIRequestToGemini(ctx.model, body);
 	},
 	response(body, ctx) {
-		const original = pendingGeminiRequest;
-		pendingGeminiRequest = null;
 		const parsed = typeof body === "string" ? parseJson(body) : body;
-		const translated = convertGeminiResponseToOpenAINonStream(ctx.model, original, parsed);
+		const translated = convertGeminiResponseToOpenAINonStream(ctx.model, ctx.clientRequest, parsed);
 		const usageRaw = get(parsed, "usageMetadata");
 		const usage: RawUsage | null = usageRaw !== undefined ? { protocol: "gemini", usage: usageRaw } : null;
 		return { body: translated, usage };
 	},
 	stream(ctx) {
-		const original = pendingGeminiRequest;
-		pendingGeminiRequest = null;
-		return new GeminiStreamTranslator(ctx, original);
+		return new GeminiStreamTranslator(ctx);
 	},
 };
 

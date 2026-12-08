@@ -1,5 +1,5 @@
 // Ported from CLIProxyAPI internal/translator/claude/openai/responses @ 47f18e4
-import { arr, num, rec, requestEcho, responseBase, stashedRequest, str, textOfParts, type Rec } from "./util.ts";
+import { arr, num, rec, requestEcho, responseBase, str, textOfParts, type Rec } from "./util.ts";
 import type { RawUsage, TranslateContext } from "../types.ts";
 
 export function claudeUsageToResponses(usage: Rec): Rec {
@@ -31,7 +31,7 @@ function stopReasonToStatus(reason: string): { status: string; details?: Rec } {
 
 export function responseFromClaude(body: unknown, ctx: TranslateContext): { body: unknown; usage: RawUsage | null } {
 	const claude = rec(body);
-	const echo = requestEcho(stashedRequest(ctx));
+	const echo = requestEcho(rec(ctx.clientRequest));
 	const output: Rec[] = [];
 	let seq = 0;
 	for (const blockRaw of arr(claude.content)) {

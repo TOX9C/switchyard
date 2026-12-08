@@ -934,9 +934,9 @@ class ClaudeStreamTranslator implements StreamTranslator {
 	private sawMessageStop = false;
 	private toolCallStreamed = false;
 
-	constructor(ctx: TranslateContext, originalRequest: unknown) {
+	constructor(ctx: TranslateContext) {
 		this.modelName = ctx.model;
-		this.originalRequest = originalRequest;
+		this.originalRequest = ctx.clientRequest;
 	}
 
 	push(event: SseEvent): SseEvent[] {
@@ -979,31 +979,22 @@ class ClaudeStreamTranslator implements StreamTranslator {
 	}
 }
 
-// The Translator interface does not pass the client request body to
-// response()/stream(); executors call request() first, so we stash it here.
-let pendingOriginalRequest: unknown = null;
-
 export const claudeTranslator: Translator = {
 	from: "openai-chat",
 	to: "anthropic",
 	request(body, ctx) {
-		pendingOriginalRequest = body;
 		return convertOpenAIRequestToClaude(ctx.model, body, ctx.stream);
 	},
 	response(body, ctx) {
-		const original = pendingOriginalRequest;
-		pendingOriginalRequest = null;
 		const parsed = typeof body === "string" ? parseJson(body) : body;
-		const translated = convertClaudeResponseToOpenAINonStream(ctx.model, original, parsed);
+		const translated = convertClaudeResponseToOpenAINonStream(ctx.model, ctx.clientRequest, parsed);
 		// raw upstream usage
 		const usageRaw = get(parsed, "usage");
 		const usage: RawUsage | null = usageRaw !== undefined ? { protocol: "anthropic", usage: usageRaw } : null;
 		return { body: translated, usage };
 	},
 	stream(ctx) {
-		const original = pendingOriginalRequest;
-		pendingOriginalRequest = null;
-		return new ClaudeStreamTranslator(ctx, original);
+		return new ClaudeStreamTranslator(ctx);
 	},
 };
 

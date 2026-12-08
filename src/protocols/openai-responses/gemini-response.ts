@@ -1,5 +1,5 @@
 // Ported from CLIProxyAPI internal/translator/gemini/openai/responses @ 47f18e4
-import { arr, num, rec, requestEcho, responseBase, stashedRequest, str, type Rec } from "./util.ts";
+import { arr, num, rec, requestEcho, responseBase, str, type Rec } from "./util.ts";
 import { buildGeminiFunctionDeclarations, unmapGeminiToolName } from "./gemini-tools.ts";
 import type { RawUsage, TranslateContext } from "../types.ts";
 
@@ -31,8 +31,9 @@ export function responseFromGemini(body: unknown, ctx: TranslateContext): { body
 	const gemini = rec(body);
 	const candidate = rec(arr(gemini.candidates)[0]);
 	const content = rec(candidate.content);
-	const { maps } = buildGeminiFunctionDeclarations(stashedRequest(ctx));
-	const echo = requestEcho(stashedRequest(ctx));
+	const clientRequest = rec(ctx.clientRequest);
+	const { maps } = buildGeminiFunctionDeclarations(clientRequest);
+	const echo = requestEcho(clientRequest);
 	const output: Rec[] = [];
 	let seq = 0;
 	for (const partRaw of arr(content.parts)) {

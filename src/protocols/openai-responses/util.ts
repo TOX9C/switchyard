@@ -207,13 +207,3 @@ export function usageNumber(usage: Rec, path: string): number | null {
 export function usageObject(value: unknown): Rec {
 	return rec(value);
 }
-
-const requestByContext = new WeakMap<TranslateContext, Rec>();
-
-export function stashRequest(ctx: TranslateContext, body: unknown): void {
-	requestByContext.set(ctx, rec(body));
-}
-
-export function stashedRequest(ctx: TranslateContext): Rec {
-	return requestByContext.get(ctx) ?? {};
-}

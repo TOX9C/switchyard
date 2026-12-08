@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { SseEvent } from "../../../src/protocols/sse.ts";
-import type { Rec } from "../../../src/protocols/openai-responses/util.ts";
+import { arr, rec, type Rec } from "../../../src/protocols/openai-responses/util.ts";
 import { responsesTranslators } from "../../../src/protocols/openai-responses/index.ts";
 
 const fixture = (name: string): unknown =>
@@ -23,9 +23,9 @@ const sseLines = (name: string): SseEvent[] =>
 			return { event, data };
 		});
 
-const ctx = { model: "upstream-model", stream: true };
 const byTarget = new Map(responsesTranslators.map((translator) => [translator.to, translator]));
 const request = fixture("request.json");
+const ctx = { model: "upstream-model", stream: true, clientRequest: request };
 const types = (events: SseEvent[]): string[] =>
 	events.map((event) => {
 		try {
@@ -87,7 +87,7 @@ test("openai-chat request maps instructions, input, tools, choice and reasoning"
 test("openai-chat response and stream translate terminal usage", () => {
 	const translator = byTarget.get("openai-chat");
 	assert.ok(translator);
-	const nonStream = translator.response(fixture("chat-response.json"), ctx);
+	const nonStream = translator.response(fixture("chat-response.json"), { ...ctx, stream: false });
 	const response = nonStream.body as Rec;
 	assert.equal(response.status, "completed");
 	assert.equal((response.output as Rec[]).length, 3);
@@ -139,7 +139,7 @@ test("anthropic request maps system, messages, tools and thinking", () => {
 test("anthropic response and stream translate terminal usage", () => {
 	const translator = byTarget.get("anthropic");
 	assert.ok(translator);
-	const nonStream = translator.response(fixture("anthropic-response.json"), ctx);
+	const nonStream = translator.response(fixture("anthropic-response.json"), { ...ctx, stream: false });
 	const response = nonStream.body as Rec;
 	assert.equal(response.status, "completed");
 	assert.equal((response.output as Rec[]).length, 3);
@@ -208,16 +208,13 @@ test("gemini request maps contents, system instruction, tools and thinking", () 
 test("gemini response and stream translate terminal usage", () => {
 	const translator = byTarget.get("gemini");
 	assert.ok(translator);
-	translator.request(request, ctx);
-	const nonStream = translator.response(fixture("gemini-response.json"), ctx);
+	const nonStream = translator.response(fixture("gemini-response.json"), { ...ctx, stream: false });
 	const response = nonStream.body as Rec;
 	assert.equal(response.status, "completed");
 	assert.equal((response.output as Rec[]).length, 3);
 	assert.equal(nonStream.usage?.protocol, "gemini");
 
-	const streamCtx = { model: "upstream-model", stream: true };
-	translator.request(request, streamCtx);
-	const stream = translator.stream(streamCtx);
+	const stream = translator.stream(ctx);
 	const emitted: SseEvent[] = [];
 	for (const event of sseLines("gemini-stream.txt")) emitted.push(...stream.push(event));
 	const streamTypes = types(emitted);
@@ -234,10 +231,50 @@ test("gemini response and stream translate terminal usage", () => {
 test("gemini stream reports truncation without finishReason", () => {
 	const translator = byTarget.get("gemini");
 	assert.ok(translator);
-	const streamCtx = { model: "upstream-model", stream: true };
-	translator.request(request, streamCtx);
-	const stream = translator.stream(streamCtx);
+	const stream = translator.stream(ctx);
 	stream.push({ event: null, data: JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "partial" }] } }] }) });
 	const end = stream.finish();
 	assert.equal(end.terminated, false);
+});
+
+for (const [target, fixturePrefix] of [["openai-chat", "chat"], ["anthropic", "anthropic"], ["gemini", "gemini"]] as const) {
+	test(`${target} Responses echoes metadata across fresh contexts`, () => {
+		const translator = byTarget.get(target);
+		assert.ok(translator);
+		const metadata = { trace: "client-request" };
+		const clientRequest = { model: ctx.model, input: "hello", metadata };
+		const nonStreamCtx = { model: ctx.model, stream: false, clientRequest };
+		translator.request(clientRequest, nonStreamCtx);
+		const { body } = translator.response(fixture(`${fixturePrefix}-response.json`), { ...nonStreamCtx });
+		const streamCtx = { ...nonStreamCtx, stream: true };
+		translator.request(clientRequest, streamCtx);
+		const stream = translator.stream({ ...streamCtx });
+		const emitted = sseLines(`${fixturePrefix}-stream.txt`).flatMap((event) => stream.push(event));
+		const responseEvents = emitted.filter(({ event }) => event === "response.created" || event === "response.completed");
+		assert.deepEqual(responseEvents.map(({ event }) => event), ["response.created", "response.completed"]);
+		assert.deepEqual(
+			[rec(body).metadata, ...responseEvents.map(({ data }) => rec(rec(JSON.parse(data)).response).metadata)],
+			[metadata, metadata, metadata],
+		);
+	});
+}
+
+test("Gemini Responses restores sanitized tool names across fresh contexts", () => {
+	const translator = byTarget.get("gemini");
+	assert.ok(translator);
+	const clientRequest = { model: ctx.model, input: "hello", tools: [{ type: "function", name: "calendar/create event" }] };
+	const nonStreamCtx = { model: ctx.model, stream: false, clientRequest };
+	translator.request(clientRequest, nonStreamCtx);
+	const { body } = translator.response(fixture("gemini-response.json"), { ...nonStreamCtx });
+	const streamCtx = { ...nonStreamCtx, stream: true };
+	translator.request(clientRequest, streamCtx);
+	const stream = translator.stream({ ...streamCtx });
+	const emitted = sseLines("gemini-stream.txt").flatMap((event) => stream.push(event));
+	const completed = emitted.find(({ event }) => event === "response.completed");
+	assert.ok(completed);
+	const toolName = (response: unknown) => arr(rec(response).output).map(rec).find(({ type }) => type === "function_call")?.name;
+	assert.deepEqual(
+		[toolName(body), toolName(rec(JSON.parse(completed.data)).response)],
+		["calendar/create event", "calendar/create event"],
+	);
 });

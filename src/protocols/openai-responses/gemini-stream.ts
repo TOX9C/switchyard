@@ -1,7 +1,7 @@
 // Ported from CLIProxyAPI internal/translator/gemini/openai/responses @ 47f18e4
 import type { SseEvent } from "../sse.ts";
 import type { RawUsage, StreamEnd, StreamTranslator, TranslateContext } from "../types.ts";
-import { arr, makeSse, parseJson, rec, requestEcho, responseBase, stashedRequest, str, type Rec } from "./util.ts";
+import { arr, makeSse, parseJson, rec, requestEcho, responseBase, str, type Rec } from "./util.ts";
 import { buildGeminiFunctionDeclarations, unmapGeminiToolName } from "./gemini-tools.ts";
 import { geminiUsageToResponses } from "./gemini-response.ts";
 
@@ -30,8 +30,9 @@ export function geminiStreamToResponses(ctx: TranslateContext): StreamTranslator
 	let responseId = "";
 	let createdAt = Math.floor(Date.now() / 1000);
 	let model = ctx.model;
-	const { maps } = buildGeminiFunctionDeclarations(stashedRequest(ctx));
-	const echo = requestEcho(stashedRequest(ctx));
+	const clientRequest = rec(ctx.clientRequest);
+	const { maps } = buildGeminiFunctionDeclarations(clientRequest);
+	const echo = requestEcho(clientRequest);
 	const items = new Map<string, Item>();
 	let outputSeq = 0;
 	let itemSeq = 0;

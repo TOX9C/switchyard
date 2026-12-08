@@ -1,5 +1,5 @@
 // Ported from CLIProxyAPI internal/translator/openai/openai/responses @ 47f18e4
-import { arr, num, rec, requestEcho, responseBase, stashedRequest, str, textOfParts, usageNumber, type Rec } from "./util.ts";
+import { arr, num, rec, requestEcho, responseBase, str, textOfParts, usageNumber, type Rec } from "./util.ts";
 import type { RawUsage, TranslateContext } from "../types.ts";
 
 export function chatUsageToResponses(raw: unknown): Rec | undefined {
@@ -51,7 +51,7 @@ function incompleteDetails(finishReason: string): { status: string; details?: Re
 
 export function responseFromChat(body: unknown, ctx: TranslateContext): { body: unknown; usage: RawUsage | null } {
 	const chat = rec(body);
-	const echo = requestEcho(stashedRequest(ctx));
+	const echo = requestEcho(rec(ctx.clientRequest));
 	const choice = rec(arr(chat.choices)[0]);
 	const message = rec(choice.message ?? choice.delta);
 	const output: Rec[] = [];
