@@ -5,7 +5,8 @@ import type { ClientProtocol } from "../protocols/types.ts";
 import type { SseEvent } from "../protocols/sse.ts";
 import { credentialFor } from "../credentials/store.ts";
 import { getProvider, listProviderModels } from "../storage/providers.ts";
-import { clientError, isCodexResponsesClient, responsesFailure, streamErrorEvent } from "./errors.ts";
+import { responsesFailure } from "../protocols/openai-responses/failure.ts";
+import { clientError, isCodexResponsesClient, streamErrorEvent } from "./errors.ts";
 import { runAttempts, type LoopResult } from "./loop.ts";
 import {
 	message,
@@ -262,10 +263,11 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					idleTimeoutMs: idleMs,
 					upstreamResponses,
 					forwardUpstreamError,
+					forwardFirstUpstreamError: input.codexSocket !== undefined,
 				});
 				if (pumped.clientGone || signal.aborted) return { kind: "cancelled" };
 				if (pumped.upstreamErrorStatus !== null) {
-					forwardedUpstreamError = forwardUpstreamError && pumped.wroteClientEvent;
+					forwardedUpstreamError = pumped.forwardedUpstreamError;
 					return {
 						kind: "http",
 						status: pumped.upstreamErrorStatus,
@@ -331,14 +333,14 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				keepAliveMs: kaMs,
 			});
 			if (result.kind === "cancelled" || result.kind === "success") return { kind: "done" };
+			if (forwardedUpstreamError && input.codexSocket === undefined) {
+				countingSink.flush?.();
+				return { kind: "done" };
+			}
 			// Post-commit failures (keep-alive sent or client bytes written)
 			// must end as an SSE error event, not an HTTP status.
 			if (countingSink.committed || result.wroteClientEvent) {
 				if (input.codexSocket !== undefined) return { kind: "error", status: result.status, message: result.message, retryAfterSeconds: result.retryAfterSeconds };
-				if (forwardedUpstreamError) {
-					countingSink.flush?.();
-					return { kind: "done" };
-				}
 				const codex = isCodexResponsesClient(
 					headerValue(prepared.headers, "user-agent"),
 					headerValue(prepared.headers, "originator"),

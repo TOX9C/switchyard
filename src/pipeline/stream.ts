@@ -3,7 +3,7 @@
 // stream is quiet, and accumulates capped copies for the call artifact.
 import { formatSse, parseSse, type SseEvent } from "../protocols/sse.ts";
 import type { RawUsage, StreamTranslator } from "../protocols/types.ts";
-import { responsesFailure } from "./errors.ts";
+import { responsesFailure } from "../protocols/openai-responses/failure.ts";
 
 export const KEEP_ALIVE_MS = 15_000;
 export const ARTIFACT_TEXT_LIMIT = 400_000;
@@ -34,6 +34,7 @@ export type StreamPumpResult = {
 	// returned so the caller can classify and record it.
 	readError: unknown;
 	upstreamErrorStatus: number | null;
+	forwardedUpstreamError: boolean;
 };
 
 function upstreamSseError(event: SseEvent, upstreamResponses: boolean): { message: string; status?: number } | null {
@@ -71,6 +72,8 @@ export async function pumpStream(options: {
 	idleTimeoutMs?: number;
 	upstreamResponses?: boolean;
 	forwardUpstreamError?: boolean;
+	// Socket clients need the native frame even if it is the first event.
+	forwardFirstUpstreamError?: boolean;
 }): Promise<StreamPumpResult> {
 	const keepAliveMs = options.keepAliveMs ?? KEEP_ALIVE_MS;
 	const now = options.now ?? (() => Date.now());
@@ -93,6 +96,7 @@ export async function pumpStream(options: {
 	let pending: Promise<IteratorResult<SseEvent>> | null = iterator.next();
 	let readError: unknown = null;
 	let upstreamErrorStatus: number | null = null;
+	let forwardedUpstreamError = false;
 	let firstByteSent = false;
 
 	const writeClient = (event: SseEvent): void => {
@@ -161,7 +165,10 @@ export async function pumpStream(options: {
 			}
 			const upstreamError = upstreamSseError(value, options.upstreamResponses === true);
 			if (upstreamError !== null) {
-				if (upstreamError.status !== undefined && options.forwardUpstreamError === true) writeClient(value);
+				if (upstreamError.status !== undefined && options.forwardUpstreamError && (wroteClientEvent || options.forwardFirstUpstreamError)) {
+					writeClient(value);
+					forwardedUpstreamError = !clientGone;
+				}
 				readError = new Error(upstreamError.message);
 				upstreamErrorStatus = upstreamError.status ?? null;
 				stall.abort();
@@ -182,9 +189,11 @@ export async function pumpStream(options: {
 	}
 
 	const end = options.translator.finish();
-	for (const out of end.events) {
-		writeClient(out);
-		if (clientGone) break;
+	if (upstreamErrorStatus === null) {
+		for (const out of end.events) {
+			writeClient(out);
+			if (clientGone) break;
+		}
 	}
 
 	return {
@@ -196,6 +205,7 @@ export async function pumpStream(options: {
 		clientGone,
 		readError,
 		upstreamErrorStatus,
+		forwardedUpstreamError,
 	};
 }
 

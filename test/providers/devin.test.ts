@@ -237,6 +237,22 @@ test("Devin refuses to complete without an intact Connect EOS trailer", { timeou
 	}
 });
 
+test("Devin rejects invalid Connect EOS JSON without completing the turn", async () => {
+	const data = wrapConnectEnvelope(framePayload({ text: "partial", stop: 2 }));
+	for (const trailer of ['{"error":', "[]", '{"error":false}', ""]) {
+		const eos = wrapConnectEnvelope(new TextEncoder().encode(trailer), CONNECT_FLAG_END_STREAM);
+		const { fetchImpl } = recordingFetch(() => streamResponse(concat([data, eos])));
+		const executor = createDevinExecutor({ fetch: fetchImpl });
+		const unary = await executor.execute(call(), ctx());
+		assert.equal(unary.status, 502, trailer);
+		assert.match(JSON.parse(await readAll(unary)).error.message, /malformed Connect end-stream trailer/i);
+		const sse = await readAll(await executor.execute(call({ stream: true }), ctx()));
+		assert.match(sse, /"content":"partial"/);
+		assert.match(sse, /"error":.*malformed Connect end-stream trailer/i);
+		assert.doesNotMatch(sse, /\[DONE\]|"finish_reason":"stop"/);
+	}
+});
+
 test("tool call frames become tool_calls in the completion", async () => {
 	// Field 6 = tool call delta submessage {1:id,2:name,3:arguments}.
 	const tc = concat([bytesField(1, "call_1"), bytesField(2, "my_tool"), bytesField(3, "{\"a\":1}")]);

@@ -12,6 +12,7 @@ import {
 	WT_VARINT,
 } from "./devin-proto.ts";
 import { DEVIN_CLIENT_NAME, DEVIN_CLIENT_VERSION, generateDevinFingerprint } from "./devin-wire.ts";
+import { isRecord } from "./devin-request.ts";
 
 export type DevinToolCallDelta = {
 	id: string;
@@ -145,13 +146,15 @@ export function parseDevinFrame(payload: Uint8Array): DevinFrameResult {
 
 // ParseDevinTrailerError: EOS trailer frames carry a JSON Connect error.
 export function parseDevinTrailerError(payload: Uint8Array): { statusCode: number; error: Error | null } {
-	const text = new TextDecoder().decode(payload).trim();
-	if (text === "" || text === "{}") return { statusCode: 0, error: null };
 	try {
-		const trailer = JSON.parse(text) as { error?: { code?: string; message?: string } };
+		const trailer: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(payload));
+		if (!isRecord(trailer)) throw new Error();
 		if (trailer.error === undefined) return { statusCode: 0, error: null };
-		const code = (trailer.error.code ?? "").toLowerCase();
-		const message = trailer.error.message ?? "";
+		const error = trailer.error;
+		if (!isRecord(error) || (error.code !== undefined && typeof error.code !== "string") ||
+			(error.message !== undefined && typeof error.message !== "string")) throw new Error();
+		const code = (error.code ?? "").toLowerCase();
+		const message = error.message ?? "";
 		const msgLower = message.toLowerCase();
 		let httpCode = 502;
 		switch (code) {
@@ -185,7 +188,7 @@ export function parseDevinTrailerError(payload: Uint8Array): { statusCode: numbe
 		}
 		return { statusCode: httpCode, error: new Error(`devin upstream error (${code}): ${message}`) };
 	} catch {
-		return { statusCode: 0, error: null };
+		return { statusCode: 502, error: new Error("malformed Connect end-stream trailer") };
 	}
 }
 

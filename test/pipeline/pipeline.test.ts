@@ -430,6 +430,47 @@ test("native Responses forwards one nested failure, records failure and does not
 	assert.equal(executor.calls.length, 1);
 });
 
+test("a retryable first Responses failure swaps accounts without forwarding the failure", async (t) => {
+	const failure = { type: "error", code: "rate_limit_exceeded", message: "Synthetic quota" };
+	const completed = { type: "response.completed", response: { id: "resp_2", status: "completed", output: [] } };
+	const executor = stubExecutor("codex", ({ account }) => sseUpstream(
+		`data: ${JSON.stringify(account.id === "acct-a" ? failure : completed)}\n\n`,
+	), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex", priority: -1 });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+	const sink = collectSink();
+	const result = await h.pipeline.handleStream(input("openai-responses", { model: "codex/test-model", input: "hi", stream: true }), sink);
+	assert.equal(result.kind, "done");
+	assert.deepEqual(sink.events, [{ event: null, data: JSON.stringify(completed) }]);
+	assert.deepEqual(executor.calls.map(({ account }) => account.id), ["acct-a", "acct-b"]);
+	assert.equal(loadAccountState(h.db, "acct-a").models.get(modelId("test-model"))?.reason, "quota");
+});
+
+test("code-only Responses request failures do not commit, retry or bench", async (t) => {
+	for (const code of ["invalid_value", "previous_response_not_found"]) {
+		await t.test(code, async (t) => {
+			const error = { code, message: "Synthetic invalid request" };
+			const executor = stubExecutor("codex", ({ call }) => call.stream
+				? sseUpstream(`event: response.failed\ndata: ${JSON.stringify({ response: { status: "failed", error } })}\n\n`)
+				: jsonUpstream({ status: "failed", error }), { protocol: "openai-responses" });
+			const h = makeHarness(t, [executor]);
+			addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex", priority: -1 });
+			addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+			const sink = collectSink();
+			const request = { model: "codex/test-model", input: "hi" };
+			const stream = await h.pipeline.handleStream(input("openai-responses", { ...request, stream: true }), sink);
+			assert.deepEqual(stream, { kind: "error", status: 400, message: error.message, retryAfterSeconds: null });
+			assert.equal(sink.committed, false);
+			assert.deepEqual(sink.events, []);
+			const json = await h.pipeline.handleJson(input("openai-responses", request));
+			assert.equal(json.kind === "json" && json.status, 400);
+			assert.deepEqual(executor.calls.map(({ account }) => account.id), ["acct-a", "acct-a"]);
+			assert.equal(loadAccountState(h.db, "acct-a").models.size, 0);
+		});
+	}
+});
+
 test("native Responses JSON distinguishes a failed response from success", async (t) => {
 	const executor = stubExecutor("codex", () => jsonUpstream({ id: "resp_1", object: "response", status: "failed", error: { code: "server_error", message: "Synthetic JSON failure" } }), { protocol: "openai-responses" });
 	const h = makeHarness(t, [executor]);
