@@ -14,7 +14,6 @@ import { TEST_SECRET_ENV } from "../pipeline/helpers.ts";
 
 async function makeApp(t: TestContext): Promise<{ app: FastifyInstance }> {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-static-app-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const uiDir = join(dir, "ui");
 	mkdirSync(join(uiDir, "assets"), { recursive: true });
 	writeFileSync(join(uiDir, "index.html"), "<!doctype html><title>ui</title>");
@@ -23,7 +22,6 @@ async function makeApp(t: TestContext): Promise<{ app: FastifyInstance }> {
 	writeFileSync(join(uiDir, "assets", "ui.woff2"), "font fixture");
 	writeFileSync(join(uiDir, "site.webmanifest"), '{"name":"Switchyard"}');
 	const db = openDb(join(dir, "switchyard.sqlite"));
-	t.after(() => db.close());
 	const dataDir = join(dir, "data");
 	const app = await buildApp({
 		db,
@@ -34,7 +32,11 @@ async function makeApp(t: TestContext): Promise<{ app: FastifyInstance }> {
 		recorder: createCallRecorder({ db, dataDir }),
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
 	});
-	t.after(() => app.close());
+	t.after(async () => {
+		await app.close();
+		db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
 	return { app };
 }
 

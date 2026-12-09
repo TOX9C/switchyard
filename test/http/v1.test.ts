@@ -33,9 +33,8 @@ import type { Executor } from "../../src/providers/types.ts";
 import { modelId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
 import { putSetting } from "../../src/storage/settings.ts";
 
-function tempDir(t: TestContext): { dir: string; db: DatabaseSync; dataDir: string; secrets: SecretBox } {
+function tempDir(): { dir: string; db: DatabaseSync; dataDir: string; secrets: SecretBox } {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-http-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const db = openDb(join(dir, "switchyard.sqlite"));
 	return { dir, db, dataDir: join(dir, "data"), secrets: loadSecretBox(TEST_SECRET_ENV) };
 }
@@ -45,7 +44,7 @@ async function makeApp(
 	executors: Executor[],
 	oauthFetch?: OAuthFetch,
 ): Promise<{ app: FastifyInstance; db: DatabaseSync; dataDir: string; secrets: SecretBox }> {
-	const { db, dataDir, secrets } = tempDir(t);
+	const { dir, db, dataDir, secrets } = tempDir();
 	const map = new Map(executors.map((e) => [e.provider, e]));
 	const app = await buildApp({
 		db,
@@ -56,7 +55,11 @@ async function makeApp(
 		dataDir,
 		oauthFetch,
 	});
-	t.after(() => app.close());
+	t.after(async () => {
+		await app.close();
+		db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
 	return { app, db, dataDir, secrets };
 }
 
@@ -306,7 +309,6 @@ test("end-to-end streamed chat completion against a fake OpenAI upstream", async
 	const port = (upstream.address() as AddressInfo).port;
 
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const db = openDb(join(dir, "switchyard.sqlite"));
 	const dataDir = join(dir, "data");
 	const secrets = loadSecretBox(TEST_SECRET_ENV);
@@ -337,7 +339,11 @@ test("end-to-end streamed chat completion against a fake OpenAI upstream", async
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
 		dataDir,
 	});
-	t.after(() => app.close());
+	t.after(async () => {
+		await app.close();
+		db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
 	await app.listen({ host: "127.0.0.1", port: 0 });
 	const appPort = (app.server.address() as AddressInfo).port;
 

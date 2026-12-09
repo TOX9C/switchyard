@@ -9,6 +9,7 @@ import { accountId, modelId, providerId, type AccountId } from "../../src/domain
 import type { ClientProtocol } from "../../src/protocols/types.ts";
 import {
 	artifactRelativePath,
+	compressArtifact,
 	prepareArtifactForStorage,
 	writeArtifactFile,
 } from "../../src/logs/artifact.ts";
@@ -358,12 +359,12 @@ function callFromRow(
 	return { call, artifact };
 }
 
-export function importLogs(options: {
+export async function importLogs(options: {
 	oldDb: DatabaseSync;
 	newDb: DatabaseSync;
 	logsDb: DatabaseSync;
 	dataDir: string;
-}): LogImportCounts {
+}): Promise<LogImportCounts> {
 	const { oldDb, newDb, logsDb, dataDir } = options;
 	const counts: LogImportCounts = {
 		total: 0,
@@ -412,9 +413,10 @@ export function importLogs(options: {
 		counts.inserted += 1;
 		if (artifact !== null) {
 			try {
-				const stored = prepareArtifactForStorage(call, artifact);
-				const result = writeArtifactFile(dataDir, artifactRelativePath(call.startedAt, call.id), stored);
-				setArtifact(newDb, call.id, result.relativePath, result.bytes, result.sha256);
+				const { compressed, sha256 } = compressArtifact(prepareArtifactForStorage(call, artifact));
+				const path = artifactRelativePath(call.startedAt, call.id);
+				await writeArtifactFile(dataDir, path, compressed);
+				setArtifact(newDb, call.id, path, compressed.byteLength, sha256);
 			} catch {
 				counts.artifactErrors += 1;
 			}

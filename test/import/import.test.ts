@@ -133,14 +133,14 @@ function dumpTables(dbPath: string): Record<string, unknown> {
 	return out;
 }
 
-test("imports providers, accounts and credentials from the old database", () => {
+test("imports providers, accounts and credentials from the old database", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-import-"));
 	try {
 		const oldDb = join(dir, "old.db");
 		const toDir = join(dir, "new-data");
 		buildOldDb(oldDb);
 
-		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
+		const counts = await runImport({ fromDb: oldDb, toDir, env: env() });
 		assert.ok(counts);
 		// "amd" is a dropped provider: its provider row, config and both
 		// credential rows are skipped; usage history still imports verbatim.
@@ -206,14 +206,14 @@ test("imports providers, accounts and credentials from the old database", () => 
 	}
 });
 
-test("repeat import is a no-op even after an operator changes imported data", () => {
+test("repeat import is a no-op even after an operator changes imported data", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-import-"));
 	try {
 		const oldDb = join(dir, "old.db");
 		const toDir = join(dir, "new-data");
 		buildOldDb(oldDb);
 
-		runImport({ fromDb: oldDb, toDir, env: env() });
+		await runImport({ fromDb: oldDb, toDir, env: env() });
 		const dbPath = join(toDir, "switchyard.db");
 		const db = new DatabaseSync(dbPath);
 		db.exec("UPDATE providers SET label = 'Operator NVIDIA', enabled = 0 WHERE id = 'nvidia'");
@@ -221,7 +221,7 @@ test("repeat import is a no-op even after an operator changes imported data", ()
 		db.close();
 		const before = dumpTables(dbPath);
 
-		assert.equal(runImport({ fromDb: oldDb, toDir, env: {} }), null);
+		assert.equal(await runImport({ fromDb: oldDb, toDir, env: {} }), null);
 
 		const after = dumpTables(dbPath);
 		assert.deepEqual(after, before);
@@ -230,7 +230,7 @@ test("repeat import is a no-op even after an operator changes imported data", ()
 	}
 });
 
-test("imports quota_history into quota_samples", () => {
+test("imports quota_history into quota_samples", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-import-quota-"));
 	try {
 		const oldDb = join(dir, "old.db");
@@ -249,7 +249,7 @@ test("imports quota_history into quota_samples", () => {
 		ins.run("opencode:monthly", "missing/conn", t2, 0.9);
 		old.close();
 
-		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
+		const counts = await runImport({ fromDb: oldDb, toDir, env: env() });
 		assert.ok(counts);
 		assert.deepEqual(counts.quota, { total: 3, inserted: 2, skippedNoAccount: 1 });
 
@@ -281,7 +281,7 @@ test("imports quota_history into quota_samples", () => {
 		]);
 		db.close();
 
-		assert.equal(runImport({ fromDb: oldDb, toDir, env: env() }), null);
+		assert.equal(await runImport({ fromDb: oldDb, toDir, env: env() }), null);
 		const db2 = new DatabaseSync(join(toDir, "switchyard.db"), { readOnly: true });
 		const n = (db2.prepare("SELECT COUNT(*) AS n FROM quota_samples").get() as { n: number }).n;
 		db2.close();
@@ -322,20 +322,20 @@ test("startup retries a rolled-back import without changing the legacy files", (
 	db.close();
 });
 
-test("startup cannot resume an interrupted explicit import from a different source", (t) => {
+test("startup cannot resume an interrupted explicit import from a different source", async (t) => {
 	const { dir, fromDb, dbPath } = startupFixture(t);
 	const explicitSource = join(dir, "alternate.sqlite");
 	buildOldDb(explicitSource);
 	using old = new DatabaseSync(explicitSource);
 	old.exec("UPDATE credentials SET secret = 'invalid' WHERE key = 'nvidia/main/key-b'");
-	assert.throws(() => runImport({ fromDb: explicitSource, toDir: dir, env: env() }), /unrecognized old sealed secret/);
+	await assert.rejects(runImport({ fromDb: explicitSource, toDir: dir, env: env() }), /unrecognized old sealed secret/);
 	const wrongSource = startup(dir);
 	assert.equal(wrongSource.status, 1, wrongSource.stderr);
 	assert.match(wrongSource.stderr, /pending.*different source/);
 	assert.deepEqual(dumpTables(dbPath).providers, []);
 	assert.ok(existsSync(fromDb));
 	old.prepare("UPDATE credentials SET secret = ? WHERE key = 'nvidia/main/key-b'").run(oldSeal("nvapi-secret-b"));
-	assert.equal(runImport({ fromDb: explicitSource, toDir: dir, env: env() })?.accounts.inserted, 3);
+	assert.equal((await runImport({ fromDb: explicitSource, toDir: dir, env: env() }))?.accounts.inserted, 3);
 });
 
 test("startup handles interruption before database creation and after SQLite commit", (t) => {

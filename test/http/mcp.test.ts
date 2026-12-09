@@ -31,7 +31,6 @@ async function makeApp(
 	handler: (executor: StubExecutor) => UpstreamResponse | Promise<UpstreamResponse> = () => jsonUpstream({}),
 ): Promise<Harness> {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-mcp-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const db = openDb(join(dir, "switchyard.sqlite"));
 	const dataDir = join(dir, "data");
 	const secrets = loadSecretBox(TEST_SECRET_ENV);
@@ -45,7 +44,11 @@ async function makeApp(
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
 		dataDir,
 	});
-	t.after(() => app.close());
+	t.after(async () => {
+		await app.close();
+		db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
 	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
 	return { app, db, secrets, executor, recorder, dataDir };
 }

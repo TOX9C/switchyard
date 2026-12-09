@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { providerId } from "../../src/domain/ids.ts";
 import { createAccount, type Account } from "../../src/domain/account.ts";
 import type { Credential } from "../../src/providers/types.ts";
-import { openDb, withTransaction } from "../../src/storage/db.ts";
+import { openDb } from "../../src/storage/db.ts";
 import { getAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { getProvider, upsertProvider } from "../../src/storage/providers.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
@@ -206,7 +206,7 @@ function syncDirectory(path: string): void {
 	try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
-export function runImport(options: ImportOptions): ImportCounts | null {
+export async function runImport(options: ImportOptions): Promise<ImportCounts | null> {
 	const dbPath = resolve(options.toDir, "switchyard.db");
 	const pendingPath = `${dbPath}.import-pending`;
 	const inputsPath = join(pendingPath, "inputs.json");
@@ -271,12 +271,12 @@ export function runImport(options: ImportOptions): ImportCounts | null {
 	// Persist the complete marker before creating the target.
 	syncDirectory(dataDir);
 
-	const counts = importData(options, dbPath, oldBox, newBox);
+	const counts = await importData(options, dbPath, oldBox, newBox);
 	clearPending();
 	return counts;
 }
 
-function importData(options: ImportOptions, dbPath: string, oldBox: OldBox, newBox: SecretBox): ImportCounts | null {
+async function importData(options: ImportOptions, dbPath: string, oldBox: OldBox, newBox: SecretBox): Promise<ImportCounts | null> {
 	const logsPath = options.fromLogs ?? join(dirname(options.fromDb), "logs.sqlite");
 	using oldDb = new DatabaseSync(options.fromDb, { readOnly: true });
 	using logsDb = existsSync(logsPath) ? new DatabaseSync(logsPath, { readOnly: true }) : null;
@@ -312,8 +312,12 @@ function importData(options: ImportOptions, dbPath: string, oldBox: OldBox, newB
 		)
 		.all() as unknown as OldCredentialRow[];
 
-	return withTransaction(newDb, () => {
-		if (isComplete(newDb)) return null;
+	newDb.exec("BEGIN IMMEDIATE");
+	try {
+		if (isComplete(newDb)) {
+			newDb.exec("COMMIT");
+			return null;
+		}
 		if (hasApplicationData(newDb)) {
 			throw new Error(`pending legacy import target ${dbPath} contains data without a completion marker; see docs/cutover.md`);
 		}
@@ -382,13 +386,17 @@ function importData(options: ImportOptions, dbPath: string, oldBox: OldBox, newB
 		counts.quota = importQuotaHistory(oldDb, newDb);
 		counts.usage = importUsage(oldDb, newDb);
 		if (logsDb !== null) {
-			counts.logs = importLogs({ oldDb, newDb, logsDb, dataDir: options.toDir });
+			counts.logs = await importLogs({ oldDb, newDb, logsDb, dataDir: options.toDir });
 		}
 		// This table exists only if the copy and completion committed together.
 		newDb.exec(`CREATE TABLE ${COMPLETION_TABLE} (completed_at INTEGER NOT NULL)`);
 		newDb.prepare(`INSERT INTO ${COMPLETION_TABLE} (completed_at) VALUES (?)`).run(now);
+		newDb.exec("COMMIT");
 		return counts;
-	});
+	} catch (error) {
+		newDb.exec("ROLLBACK");
+		throw error;
+	}
 }
 
 const USAGE = "usage: node scripts/import-switchyard/main.ts --startup <data dir> | --from <old.db> [--logs <logs.sqlite>] --to <new data dir>";
@@ -446,7 +454,7 @@ const invoked = process.argv[1] !== undefined
 if (invoked) {
 	try {
 		const options = parseArgs(process.argv.slice(2));
-		const counts = runImport(options);
+		const counts = await runImport(options);
 		if (counts !== null) printSummary(counts);
 		else if (!options.startup) console.log("import-switchyard skipped: destination already initialized");
 	} catch (error) {

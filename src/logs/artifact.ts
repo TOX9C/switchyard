@@ -2,7 +2,8 @@
 // src/lib/logPayloads.ts @ d3f06ea6 (artifact layout, size-limit markers,
 // secret redaction), reshaped to CallArtifact and .json.zst files.
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import type { Call, CallArtifact } from "../domain/call.ts";
@@ -148,45 +149,40 @@ export function artifactRelativePath(startedAt: number, id: string): string {
 	return `calls/${yyyy}-${mm}-${dd}/${id}.json.zst`;
 }
 
-export type ArtifactWriteResult = {
-	relativePath: string;
-	bytes: number;
-	sha256: string;
-};
+export type CompressedArtifact = { compressed: Uint8Array; sha256: string };
 
-function ensurePrivateDir(dir: string): void {
-	mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+export function compressArtifact(payload: StoredCallArtifact): CompressedArtifact {
+	const compressed = zstdCompressSync(JSON.stringify(payload));
+	return { compressed, sha256: createHash("sha256").update(compressed).digest("hex") };
+}
+
+async function ensurePrivateDir(dir: string): Promise<void> {
+	await mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
 	try {
-		chmodSync(dir, PRIVATE_DIR_MODE);
+		await chmod(dir, PRIVATE_DIR_MODE);
 	} catch {
 		// Best effort: the file itself is still written 0600.
 	}
 }
 
-// Atomic write: serialize, compress, write temp, rename into place.
-export function writeArtifactFile(
+// The caller reserves the compressed size before the temp file hits disk.
+export async function writeArtifactFile(
 	dataDir: string,
 	relativePath: string,
-	payload: StoredCallArtifact,
-): ArtifactWriteResult {
+	compressed: Uint8Array,
+): Promise<void> {
 	const absPath = join(dataDir, relativePath);
 	const tmpPath = `${absPath}.${process.pid}.${Date.now()}.tmp`;
-	const serialized = JSON.stringify(payload);
-	const compressed = zstdCompressSync(serialized);
-	const sha256 = createHash("sha256").update(compressed).digest("hex");
 	try {
-		ensurePrivateDir(dirname(absPath));
-		writeFileSync(tmpPath, compressed, { mode: PRIVATE_FILE_MODE });
-		renameSync(tmpPath, absPath);
+		await ensurePrivateDir(dirname(absPath));
+		await writeFile(tmpPath, compressed, { mode: PRIVATE_FILE_MODE, flag: "wx" });
+		await rename(tmpPath, absPath);
 	} catch (error) {
-		try {
-			rmSync(tmpPath, { force: true });
-		} catch {
-			// Best effort cleanup only.
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+			await rm(tmpPath, { force: true }).catch(() => {});
 		}
 		throw error;
 	}
-	return { relativePath, bytes: compressed.length, sha256 };
 }
 
 export type ArtifactReadResult =

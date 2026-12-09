@@ -186,6 +186,16 @@ Enable `google/gemma-3-12b-it` before using the vision tool. Tools honor model
 routing switches and accept only cataloged models with the matching capability.
 Base64 audio/image input is limited to 16 MiB and is omitted from call artifacts.
 
+## Call log storage
+
+Call metadata is recorded in SQLite even if a payload is omitted. Payloads are
+prepared in the background and may be dropped when the recorder queue is full.
+`logs.retentionBytes` caps compressed artifact storage (including failures);
+`0` disables artifact storage. The recorder queues background retention at startup
+and after committed retention setting changes, even without traffic. Evicting a
+payload does not delete call or attempt metadata. Failed calls still have a separate
+metadata age limit.
+
 ## Layout
 
 | Path | What lives there |
