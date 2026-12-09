@@ -252,9 +252,12 @@ export async function runImport(options: ImportOptions): Promise<ImportCounts | 
 			throw new Error(`pending legacy import at ${dbPath} belongs to a different source; retry the original import`);
 		}
 		if (typeof recorded.logsRequired !== "boolean") throw new Error(`pending legacy import at ${dbPath} has invalid recorded inputs; see docs/cutover.md`);
+		if (!recorded.logsRequired && options.fromLogs !== undefined) {
+			throw new Error(`pending legacy import at ${dbPath} started without a logs database; retry the original import`);
+		}
 		logsRequired = recorded.logsRequired;
 	}
-	if ((logsRequired || options.fromLogs !== undefined) && !existsSync(fromLogs)) {
+	if (logsRequired && !existsSync(fromLogs)) {
 		throw new Error(`legacy logs database ${fromLogs} is missing; see docs/cutover.md`);
 	}
 

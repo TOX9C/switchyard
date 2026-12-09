@@ -338,11 +338,15 @@ test("startup cannot resume an interrupted explicit import from a different sour
 	assert.equal((await runImport({ fromDb: explicitSource, toDir: dir, env: env() }))?.accounts.inserted, 3);
 });
 
-test("startup handles interruption before database creation and after SQLite commit", (t) => {
+test("startup handles interruption before database creation and after SQLite commit", async (t) => {
 	const { dir, fromDb, dbPath, keyPath, pendingPath } = startupFixture(t);
 	// Ownership was published with its input paths, but no target exists yet.
 	mkdirSync(pendingPath);
-	writeFileSync(join(pendingPath, "inputs.json"), JSON.stringify({ fromDb, fromLogs: join(dir, "logs.sqlite"), logsRequired: false }));
+	const fromLogs = join(dir, "logs.sqlite");
+	writeFileSync(join(pendingPath, "inputs.json"), JSON.stringify({ fromDb, fromLogs, logsRequired: false }));
+	new DatabaseSync(fromLogs).close();
+	const withLogs = runImport({ fromDb, fromLogs, toDir: dir, env: env() });
+	await assert.rejects(withLogs, /started without a logs database/);
 	const first = startup(dir);
 	assert.equal(first.status, 0, first.stderr);
 	assert.match(first.stdout, /import-switchyard summary/);
