@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { SseEvent } from "../../../src/protocols/sse.ts";
-import type { Rec } from "../../../src/protocols/openai-responses/util.ts";
+import { arr, rec, type Rec } from "../../../src/protocols/openai-responses/util.ts";
 import { responsesTranslators } from "../../../src/protocols/openai-responses/index.ts";
 
 const fixture = (name: string): unknown =>
@@ -23,9 +23,9 @@ const sseLines = (name: string): SseEvent[] =>
 			return { event, data };
 		});
 
-const ctx = { model: "upstream-model", stream: true };
 const byTarget = new Map(responsesTranslators.map((translator) => [translator.to, translator]));
 const request = fixture("request.json");
+const ctx = { model: "upstream-model", stream: true, clientRequest: request };
 const types = (events: SseEvent[]): string[] =>
 	events.map((event) => {
 		try {
@@ -67,6 +67,28 @@ test("passthrough reports truncation without terminal event", () => {
 	assert.equal(end.usage, null);
 });
 
+test("stateless Responses adapters reject tool allowlists and continuation without widening or dropping them", () => {
+	const tools = ["lookup", "format"].map((name) => ({ type: "function", name }));
+	const tool_choice = { type: "allowed_tools", mode: "required", tools: [tools[0]] };
+	for (const target of ["openai-chat", "anthropic", "gemini"] as const) {
+		const translator = byTarget.get(target)!;
+		assert.throws(() => translator.request({ input: "hi", tools, tool_choice }, ctx), /allowed_tools/, target);
+		assert.throws(() => translator.request({ input: "hi", previous_response_id: "resp_1" }, ctx), /previous_response_id/, target);
+	}
+	const native = byTarget.get("openai-responses")!.request({ input: "hi", tools, tool_choice, previous_response_id: "resp_1" }, ctx) as Rec;
+	assert.equal(native.previous_response_id, "resp_1");
+	assert.deepEqual(native.tool_choice, tool_choice);
+});
+
+test("Responses serial tool use is enforced or rejected", () => {
+	const body = { input: "hi", tools: [{ type: "function", name: "lookup" }], parallel_tool_calls: false };
+	const chat = byTarget.get("openai-chat")!.request(body, ctx) as Rec;
+	assert.equal(chat.parallel_tool_calls, false);
+	const anthropic = byTarget.get("anthropic")!.request(body, ctx) as Rec;
+	assert.deepEqual(anthropic.tool_choice, { type: "auto", disable_parallel_tool_use: true });
+	assert.throws(() => byTarget.get("gemini")!.request(body, ctx), /parallel_tool_calls/);
+});
+
 test("openai-chat request maps instructions, input, tools, choice and reasoning", () => {
 	const translator = byTarget.get("openai-chat");
 	assert.ok(translator);
@@ -87,7 +109,7 @@ test("openai-chat request maps instructions, input, tools, choice and reasoning"
 test("openai-chat response and stream translate terminal usage", () => {
 	const translator = byTarget.get("openai-chat");
 	assert.ok(translator);
-	const nonStream = translator.response(fixture("chat-response.json"), ctx);
+	const nonStream = translator.response(fixture("chat-response.json"), { ...ctx, stream: false });
 	const response = nonStream.body as Rec;
 	assert.equal(response.status, "completed");
 	assert.equal((response.output as Rec[]).length, 3);
@@ -105,6 +127,26 @@ test("openai-chat response and stream translate terminal usage", () => {
 	const end = stream.finish();
 	assert.equal(end.terminated, true);
 	assert.equal(end.usage?.protocol, "openai-chat");
+});
+
+test("Chat finish reasons determine Responses incomplete status in JSON, DONE and EOF", () => {
+	const translator = byTarget.get("openai-chat")!;
+	for (const [finish_reason, reason] of [["length", "max_output_tokens"], ["max_tokens", "max_output_tokens"], ["content_filter", "content_filter"]]) {
+		const json = translator.response({ choices: [{ message: { content: "partial" }, finish_reason }] }, ctx).body as Rec;
+		assert.equal(json.status, "incomplete");
+		assert.deepEqual(json.incomplete_details, { reason });
+		for (const done of [true, false]) {
+			const stream = translator.stream(ctx);
+			stream.push({ event: null, data: '{"choices":[{"delta":{"content":"partial"}}]}' });
+			stream.push({ event: null, data: JSON.stringify({ choices: [{ delta: {}, finish_reason }] }) });
+			const terminal = (done ? stream.push({ event: null, data: "[DONE]" }) : stream.finish().events).at(-1)!;
+			assert.equal(terminal.event, "response.incomplete");
+			const { response } = JSON.parse(terminal.data);
+			assert.equal(response.status, "incomplete");
+			assert.deepEqual(response.incomplete_details, { reason });
+			assert.equal(stream.finish().terminated, true);
+		}
+	}
 });
 
 test("openai-chat stream reports truncation without finish or DONE", () => {
@@ -139,7 +181,7 @@ test("anthropic request maps system, messages, tools and thinking", () => {
 test("anthropic response and stream translate terminal usage", () => {
 	const translator = byTarget.get("anthropic");
 	assert.ok(translator);
-	const nonStream = translator.response(fixture("anthropic-response.json"), ctx);
+	const nonStream = translator.response(fixture("anthropic-response.json"), { ...ctx, stream: false });
 	const response = nonStream.body as Rec;
 	assert.equal(response.status, "completed");
 	assert.equal((response.output as Rec[]).length, 3);
@@ -208,16 +250,13 @@ test("gemini request maps contents, system instruction, tools and thinking", () 
 test("gemini response and stream translate terminal usage", () => {
 	const translator = byTarget.get("gemini");
 	assert.ok(translator);
-	translator.request(request, ctx);
-	const nonStream = translator.response(fixture("gemini-response.json"), ctx);
+	const nonStream = translator.response(fixture("gemini-response.json"), { ...ctx, stream: false });
 	const response = nonStream.body as Rec;
 	assert.equal(response.status, "completed");
 	assert.equal((response.output as Rec[]).length, 3);
 	assert.equal(nonStream.usage?.protocol, "gemini");
 
-	const streamCtx = { model: "upstream-model", stream: true };
-	translator.request(request, streamCtx);
-	const stream = translator.stream(streamCtx);
+	const stream = translator.stream(ctx);
 	const emitted: SseEvent[] = [];
 	for (const event of sseLines("gemini-stream.txt")) emitted.push(...stream.push(event));
 	const streamTypes = types(emitted);
@@ -234,10 +273,66 @@ test("gemini response and stream translate terminal usage", () => {
 test("gemini stream reports truncation without finishReason", () => {
 	const translator = byTarget.get("gemini");
 	assert.ok(translator);
-	const streamCtx = { model: "upstream-model", stream: true };
-	translator.request(request, streamCtx);
-	const stream = translator.stream(streamCtx);
+	const stream = translator.stream(ctx);
 	stream.push({ event: null, data: JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "partial" }] } }] }) });
 	const end = stream.finish();
 	assert.equal(end.terminated, false);
+});
+
+for (const [target, fixturePrefix] of [["openai-chat", "chat"], ["anthropic", "anthropic"], ["gemini", "gemini"]] as const) {
+	test(`${target} Responses echoes metadata across fresh contexts`, () => {
+		const translator = byTarget.get(target);
+		assert.ok(translator);
+		const metadata = { trace: "client-request" };
+		const clientRequest = { model: ctx.model, input: "hello", metadata };
+		const nonStreamCtx = { model: ctx.model, stream: false, clientRequest };
+		translator.request(clientRequest, nonStreamCtx);
+		const { body } = translator.response(fixture(`${fixturePrefix}-response.json`), { ...nonStreamCtx });
+		const streamCtx = { ...nonStreamCtx, stream: true };
+		translator.request(clientRequest, streamCtx);
+		const stream = translator.stream({ ...streamCtx });
+		const emitted = sseLines(`${fixturePrefix}-stream.txt`).flatMap((event) => stream.push(event));
+		const responseEvents = emitted.filter(({ event }) => event === "response.created" || event === "response.completed");
+		assert.deepEqual(responseEvents.map(({ event }) => event), ["response.created", "response.completed"]);
+		assert.deepEqual(
+			[rec(body).metadata, ...responseEvents.map(({ data }) => rec(rec(JSON.parse(data)).response).metadata)],
+			[metadata, metadata, metadata],
+		);
+	});
+}
+
+test("Gemini Responses restores sanitized tool names across fresh contexts", () => {
+	const translator = byTarget.get("gemini");
+	assert.ok(translator);
+	const clientRequest = { model: ctx.model, input: "hello", tools: [{ type: "function", name: "calendar/create event" }] };
+	const nonStreamCtx = { model: ctx.model, stream: false, clientRequest };
+	translator.request(clientRequest, nonStreamCtx);
+	const { body } = translator.response(fixture("gemini-response.json"), { ...nonStreamCtx });
+	const streamCtx = { ...nonStreamCtx, stream: true };
+	translator.request(clientRequest, streamCtx);
+	const stream = translator.stream({ ...streamCtx });
+	const emitted = sseLines("gemini-stream.txt").flatMap((event) => stream.push(event));
+	const completed = emitted.find(({ event }) => event === "response.completed");
+	assert.ok(completed);
+	const toolName = (response: unknown) => arr(rec(response).output).map(rec).find(({ type }) => type === "function_call")?.name;
+	assert.deepEqual(
+		[toolName(body), toolName(rec(JSON.parse(completed.data)).response)],
+		["calendar/create event", "calendar/create event"],
+	);
+});
+
+test("Gemini Responses restores namespaced function calls for replay", () => {
+	const translator = byTarget.get("gemini");
+	assert.ok(translator);
+	const tools = [{ type: "namespace", name: "calendar__", tools: [{ type: "function", name: "create_event" }] }];
+	const clientRequest = { input: "Book a meeting", tools };
+	const { body } = translator.response({ candidates: [{ content: { parts: [
+		{ functionCall: { id: "call-1", name: "calendar__create_event", args: { day: "Monday" } } },
+	] }, finishReason: "STOP" }] }, { ...ctx, stream: false, clientRequest });
+	const call = rec(arr(rec(body).output)[0]);
+	assert.equal(call.name, "create_event");
+	assert.equal(call.namespace, "calendar__");
+	const replay = rec(translator.request({ tools, input: [call, { type: "function_call_output", call_id: "call-1", output: "booked" }] }, ctx));
+	const calls = arr(replay.contents).flatMap((content) => arr(rec(content).parts));
+	assert.deepEqual(calls.map((part) => rec(rec(part).functionCall ?? rec(part).functionResponse).name), ["calendar__create_event", "calendar__create_event"]);
 });

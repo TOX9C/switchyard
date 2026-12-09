@@ -7,8 +7,8 @@ import type { Call, CallRecorderEvent } from "./types.ts";
 // request on the dashboard.
 
 export type LogsStreamHandlers = {
-	onUpsert: (call: Call) => void;
-	onDelete?: (ids: string[]) => void;
+	onUpsert: (call: Call, revision: string) => void;
+	onDelete?: (ids: string[], revision: string) => void;
 	onError?: () => void;
 	// The stream reopened after a gap (hidden tab, dropped connection) and
 	// events may have been missed: refetch.
@@ -45,8 +45,8 @@ export function createLogsHub(deps: LogsHubDeps): LogsHub {
 		} catch {
 			return; // Malformed event; ignore.
 		}
-		if (data.type === "upsert") each((h) => h.onUpsert(data.call));
-		if (data.type === "delete") each((h) => h.onDelete?.(data.ids));
+		if (data.type === "upsert") each((h) => h.onUpsert(data.call, data.revision));
+		if (data.type === "delete") each((h) => h.onDelete?.(data.ids, data.revision));
 	};
 
 	const connect = () => {

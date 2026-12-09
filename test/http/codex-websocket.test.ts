@@ -60,11 +60,12 @@ test("opt-in Codex WebSocket keeps incremental turns on one upstream socket", { 
 	assert.equal(JSON.parse((await first)[0].toString()).response.id, "resp_1");
 	const next = once(client, "message");
 	const delta = [{ type: "message", role: "user", content: [{ type: "input_text", text: "continue" }] }];
-	client.send(JSON.stringify({ type: "response.create", model: "codex/gpt-6.2-sol", previous_response_id: "resp_1", input: delta }));
+	client.send(JSON.stringify({ type: "response.create", model: "codex/gpt-6.2-sol", previous_response_id: "resp_1", input: delta, parallel_tool_calls: false }));
 	assert.equal(JSON.parse((await next)[0].toString()).response.id, "resp_2");
 	assert.equal(sockets, 1);
 	assert.equal(frames[0]?.generate, false);
 	assert.equal(frames[1]?.previous_response_id, "resp_1");
+	assert.equal(frames[1]?.parallel_tool_calls, false);
 	assert.equal(frames[1]?.model, "gpt-6.2-sol");
 	assert.equal(frames[1]?.stream, undefined);
 	assert.deepEqual(frames[1]?.input, delta);

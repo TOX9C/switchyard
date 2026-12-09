@@ -25,8 +25,8 @@ import { UsageScreen } from "./screens/usage.tsx";
 import { LogsScreen } from "./screens/logs.tsx";
 import { SettingsScreen } from "./screens/settings.tsx";
 import { get } from "./api/http.ts";
-import { listCalls } from "./api/logs.ts";
-import { getProviders } from "./api/providers.ts";
+import { getLogCount } from "./api/logs.ts";
+import { getProviderCount } from "./api/providers.ts";
 import { nextThemePref, onThemePref, readThemePref, setThemePref } from "./theme.ts";
 import type { ThemePref } from "./theme.ts";
 
@@ -125,12 +125,12 @@ function useNavCounts(): NavCounts {
 		let alive = true;
 		const poll = async () => {
 			try {
-				const res = await getProviders();
-				if (alive) setCounts((c) => ({ ...c, providers: res.providers.length }));
+				const { total } = await getProviderCount();
+				if (alive) setCounts((c) => ({ ...c, providers: total }));
 			} catch { /* keep last value */ }
 			try {
-				const page = await listCalls({ limit: 1 });
-				if (alive) setCounts((c) => ({ ...c, logs: page.total }));
+				const { total } = await getLogCount();
+				if (alive) setCounts((c) => ({ ...c, logs: total }));
 			} catch { /* keep last value */ }
 		};
 		void poll();

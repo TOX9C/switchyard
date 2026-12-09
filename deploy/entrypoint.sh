@@ -12,29 +12,29 @@ KEY_FILE="$DATA_DIR/switchyard-secret.key"
 
 if [ -z "${SWITCHYARD_SECRET_KEY:-}" ]; then
 	if [ ! -f "$KEY_FILE" ]; then
-		umask 077
-		head -c 32 /dev/urandom | base64 >"$KEY_FILE"
+		node --input-type=module - "$KEY_FILE" <<'NODE'
+import { randomBytes } from 'node:crypto';
+import { closeSync, fsyncSync, linkSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+const path = process.argv[2];
+const temp = `${path}.${randomBytes(8).toString('hex')}.tmp`;
+writeFileSync(temp, `${randomBytes(32).toString('base64')}\n`, { flag: 'wx', mode: 0o600, flush: true });
+try {
+	try { linkSync(temp, path); }
+	catch (error) { if (error.code !== 'EEXIST') throw error; }
+} finally {
+	unlinkSync(temp);
+}
+const dir = openSync(dirname(path), 'r');
+try { fsyncSync(dir); } finally { closeSync(dir); }
+NODE
 		echo "[entrypoint] generated new secret key at $KEY_FILE"
 	fi
 	SWITCHYARD_SECRET_KEY="$(tr -d '\n' <"$KEY_FILE")"
 	export SWITCHYARD_SECRET_KEY
 fi
 
-if [ ! -f "$DATA_DIR/switchyard.db" ] && [ -f "$DATA_DIR/direct.sqlite" ]; then
-	OLD_KEY_FILE="$DATA_DIR/secret.key"
-	if [ ! -f "$OLD_KEY_FILE" ]; then
-		echo "[entrypoint] $DATA_DIR/direct.sqlite exists but $OLD_KEY_FILE is missing; cannot import" >&2
-		exit 1
-	fi
-	OLD_SIZE=$(wc -c <"$OLD_KEY_FILE" | tr -d ' ')
-	if [ "$OLD_SIZE" != "32" ]; then
-		echo "[entrypoint] $OLD_KEY_FILE must be exactly 32 raw bytes (found $OLD_SIZE); cannot import" >&2
-		exit 1
-	fi
-	OLD_SECRET_KEY="$(od -An -v -tx1 "$OLD_KEY_FILE" | tr -d ' \n')"
-	export OLD_SECRET_KEY
-	echo "[entrypoint] importing old Switchyard database $DATA_DIR/direct.sqlite"
-	node /app/scripts/import-switchyard/main.ts --from "$DATA_DIR/direct.sqlite" --logs "$DATA_DIR/logs.sqlite" --to "$DATA_DIR"
-fi
+node /app/scripts/import-switchyard/main.ts --startup "$DATA_DIR"
 
 exec node /app/src/main.ts

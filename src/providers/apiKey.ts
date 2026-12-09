@@ -3,7 +3,7 @@ import { modelId, type ModelId } from "../domain/ids.ts";
 import type { UpstreamFetch, UpstreamFetchResponse } from "../net/egress.ts";
 import type { Protocol } from "../protocols/types.ts";
 import type { MediaOperation } from "./media.ts";
-import type { ExecuteContext, Executor, UpstreamCall, UpstreamResponse } from "./types.ts";
+import { ModelListingHttpError, type ExecuteContext, type Executor, type UpstreamCall, type UpstreamResponse } from "./types.ts";
 
 export type RouteSpec = {
 	baseUrl: string;
@@ -122,7 +122,7 @@ export function createApiKeyExecutor(options: ApiKeyExecutorOptions): Executor {
 				signal: ctx.signal,
 			});
 			if (res.status < 200 || res.status >= 300) {
-				throw new Error(`${options.provider}: model listing failed with HTTP ${res.status}`);
+				throw new ModelListingHttpError(res.status, `${options.provider}: model listing failed with HTTP ${res.status}`);
 			}
 			const data = (JSON.parse(await res.text()) as { data?: { id?: unknown }[] }).data ?? [];
 			return data

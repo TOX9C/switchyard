@@ -1,5 +1,5 @@
 // Ported from CLIProxyAPI internal/translator/gemini/openai/responses @ 47f18e4
-import { arr, bool, callId, inputItems, num, outputText, qualifyToolName, rec, reasoningText, str, textOfParts, type Rec } from "./util.ts";
+import { arr, bool, callId, inputItems, num, outputText, qualifyToolName, rec, reasoningText, statelessRequest, str, textOfParts, type Rec } from "./util.ts";
 import { buildGeminiFunctionDeclarations, mapGeminiToolName, type GeminiToolMaps } from "./gemini-tools.ts";
 import type { TranslateContext } from "../types.ts";
 
@@ -110,7 +110,7 @@ function toolChoiceConfig(body: Rec, maps: GeminiToolMaps): Rec | undefined {
 	const type = str(c.type);
 	if (type === "none") return { mode: "NONE" };
 	if (type === "required" || type === "any") return { mode: "ANY" };
-	if (type === "auto" || type === "allowed_tools") return { mode: "AUTO" };
+	if (type === "auto") return { mode: "AUTO" };
 	if (type === "function" || type === "custom") {
 		const name = str(rec(c.function).name) || str(rec(c.custom).name) || str(c.name);
 		const namespace = str(c.namespace) || str(rec(c.function).namespace) || str(rec(c.custom).namespace);
@@ -121,8 +121,12 @@ function toolChoiceConfig(body: Rec, maps: GeminiToolMaps): Rec | undefined {
 }
 
 export function requestToGemini(body: unknown, ctx: TranslateContext): Rec {
-	const b = rec(body);
+	const b = statelessRequest(body);
 	const { declarations, maps } = buildGeminiFunctionDeclarations(b);
+	const choice = toolChoiceConfig(b, maps);
+	if (b.parallel_tool_calls === false && declarations.length > 0 && choice?.mode !== "NONE") {
+		throw new Error("Gemini does not support parallel_tool_calls=false with enabled tools");
+	}
 	const contents: Rec[] = [];
 	const systemParts: Rec[] = [];
 	const instructions = str(b.instructions);
@@ -154,7 +158,6 @@ export function requestToGemini(body: unknown, ctx: TranslateContext): Rec {
 	const out: Rec = { contents };
 	if (systemParts.length > 0) out.systemInstruction = { parts: systemParts };
 	if (declarations.length > 0) out.tools = [{ functionDeclarations: declarations }];
-	const choice = toolChoiceConfig(b, maps);
 	if (choice && declarations.length > 0) out.toolConfig = { functionCallingConfig: choice };
 	const generationConfig: Rec = {};
 	const maxTokens = num(b.max_output_tokens) ?? num(b.max_tokens);

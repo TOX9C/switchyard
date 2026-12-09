@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { latestQuotaSamples, type QuotaSample } from "./store.ts";
-import { modelFamily } from "./types.ts";
+import { isFreshQuotaWindow, modelFamily } from "./types.ts";
 
 function isAntigravity(providerId: string): boolean {
 	return providerId === "antigravity" || providerId === "agy";
@@ -28,8 +28,8 @@ export function windowCovers(sample: QuotaSample, model: string): boolean {
 // soonest-reset strategy.
 export function resetAt(db: DatabaseSync, accountId: string, model: string, now: number = Date.now()): number | null {
 	let soonest: number | null = null;
-	for (const sample of latestQuotaSamples(db, accountId)) {
-		if (sample.resetAt === null || sample.resetAt <= now) continue;
+	for (const sample of latestQuotaSamples(db, now, accountId)) {
+		if (sample.resetAt === null || !isFreshQuotaWindow(sample, now)) continue;
 		if (!windowCovers(sample, model)) continue;
 		if (soonest === null || sample.resetAt < soonest) soonest = sample.resetAt;
 	}

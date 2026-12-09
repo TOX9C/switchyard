@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { loadAccountState, saveAccountState } from "../../src/storage/accounts.ts";
+import { loadAccountState, saveAccountState, upsertAccount } from "../../src/storage/accounts.ts";
 import { setProviderModelEnabled, syncProviderModels } from "../../src/storage/providers.ts";
 import { readCall } from "../../src/logs/rows.ts";
 import { createAccountState, createModelState } from "../../src/domain/state.ts";
 import { putSetting } from "../../src/storage/settings.ts";
 import { modelId } from "../../src/domain/ids.ts";
 import { EgressUnavailableError } from "../../src/net/egress.ts";
+import type { UpstreamResponse } from "../../src/providers/types.ts";
+import { createQuotaSampler } from "../../src/quota/sampler.ts";
 import {
 	addAccount,
 	chatBody,
@@ -80,6 +84,38 @@ test("openai-chat non-stream success writes call and usage rows", async (t) => {
 	assert.equal(usage[0]!.output_non_reasoning, 2);
 });
 
+test("an hourly rollup failure rolls back terminal state and never publishes a terminal event or artifact", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const { db, dataDir, recorder, pipeline, secrets } = makeHarness(t, [executor]);
+	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+	db.exec(`CREATE TRIGGER reject_hourly BEFORE INSERT ON hourly_usage
+		BEGIN SELECT RAISE(ABORT, 'synthetic rollup failure'); END`);
+	const terminal: string[] = [];
+	recorder.subscribe((event) => {
+		if (event.type === "upsert" && event.call.endedAt !== null) terminal.push(event.call.id);
+	});
+
+	await assert.rejects(pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"))), /synthetic rollup failure/);
+	await recorder.flush();
+	assert.equal(lastCall(db)?.state, "pending");
+	assert.equal(lastCall(db)?.tokens, null);
+	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM daily_usage").get()?.n, 0);
+	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM hourly_usage").get()?.n, 0);
+	assert.deepEqual(terminal, []);
+	assert.equal(existsSync(join(dataDir, "calls")), false);
+
+	db.exec("DROP TRIGGER reject_hourly");
+	let published: [boolean, unknown, unknown] | undefined;
+	recorder.subscribe((event) => {
+		if (event.type !== "upsert" || event.call.state !== "done") return;
+		published = [db.isTransaction, db.prepare("SELECT SUM(requests) AS n FROM daily_usage").get()?.n,
+			db.prepare("SELECT SUM(requests) AS n FROM hourly_usage").get()?.n];
+	});
+	await pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	await recorder.flush();
+	assert.deepEqual(published, [false, 1, 1]);
+});
+
 test("anthropic client protocol translates request and response", async (t) => {
 	const executor = stubExecutor("nvidia", () =>
 		jsonUpstream(chatCompletion("claude says hi")),
@@ -123,7 +159,7 @@ test("clean one-attempt success loads candidates once and skips account-state wr
 	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
 	const h = makeHarness(t, [executor]);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
-	const candidateLoads = countStatements(h.db, "WHERE provider_id = ?\n\t\tORDER BY priority ASC, id ASC");
+	const candidateLoads = countStatements(h.db, "LEFT JOIN account_state");
 	const accountStateWrites = countStatements(h.db, "INSERT INTO account_state");
 
 	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
@@ -147,7 +183,7 @@ test("429 on account A retries on account B and benches only that model", async 
 	const h = makeHarness(t, [executor]);
 	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
 	addAccount(h.db, h.secrets, { id: "acct-b", provider: "nvidia" });
-	const candidateLoads = countStatements(h.db, "WHERE provider_id = ?\n\t\tORDER BY priority ASC, id ASC");
+	const candidateLoads = countStatements(h.db, "LEFT JOIN account_state");
 
 	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
 	assert.equal(res.kind, "json");
@@ -170,6 +206,87 @@ test("429 on account A retries on account B and benches only that model", async 
 	if (res2.kind !== "json") return;
 	assert.equal(res2.status, 200);
 	assert.equal(executor.calls[2]!.account.id, "acct-a");
+});
+
+test("late inference 401 cannot bench a rotated credential", { timeout: 1_000 }, async (t) => {
+	const sent = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<UpstreamResponse>();
+	const executor = stubExecutor("nvidia", () => assert.fail("unexpected executor"));
+	executor.execute = async (_call, ctx) => {
+		const credential = await ctx.credential();
+		if (credential.kind === "api-key" && credential.key === "replacement") return jsonUpstream(chatCompletion());
+		sent.resolve();
+		return reply.promise;
+	};
+	const h = makeHarness(t, [executor]);
+	const account = addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	const request = input("openai-chat", chatBody("nvidia/test-model"));
+	const pending = h.pipeline.handleJson(request);
+	await sent.promise;
+	upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({ kind: "api-key", key: "replacement" })) });
+	reply.resolve(jsonUpstream({ error: { message: "unauthorized" } }, { status: 401 }));
+	await pending;
+	assert.equal(loadAccountState(h.db, account.id).accountReason, null);
+	const next = await h.pipeline.handleJson(request);
+	assert.equal(next.kind === "json" && next.status, 200);
+});
+
+test("inference 401 still benches the credential just refreshed by that attempt", async (t) => {
+	const executor = stubExecutor("claude-code", () => assert.fail("unexpected executor"));
+	executor.execute = async (_call, ctx) => {
+		const credential = await ctx.credential();
+		assert.equal(credential.kind === "oauth" && credential.accessToken, "new");
+		return jsonUpstream({ error: { message: "unauthorized" } }, { status: 401 });
+	};
+	const h = makeHarness(t, [executor]);
+	const account = addAccount(h.db, h.secrets, { id: "acct-a", provider: "claude-code" });
+	upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({
+		kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: 1, meta: {},
+	})) });
+	h.deps.oauthFetch = async () => Response.json({ access_token: "new", expires_in: 3600 });
+	await h.pipeline.handleJson(input("openai-chat", chatBody("claude-code/test-model")));
+	assert.equal(loadAccountState(h.db, account.id).accountReason, "unauthorized");
+});
+
+test("quota sampling and model listing share an inference refresh", async (t) => {
+	const refresh = Promise.withResolvers<Response>();
+	const seen: string[] = [];
+	const executor = stubExecutor("claude-code", () => assert.fail("unexpected executor"));
+	executor.execute = async (_call, ctx) => {
+		const credential = await ctx.credential();
+		seen.push(`inference:${credential.kind === "oauth" && credential.accessToken}`);
+		return jsonUpstream(chatCompletion());
+	};
+	executor.listModels = async (ctx) => {
+		const credential = await ctx.credential();
+		seen.push(`models:${credential.kind === "oauth" && credential.accessToken}`);
+		return [modelId("test-model")];
+	};
+	const h = makeHarness(t, [executor]);
+	const account = addAccount(h.db, h.secrets, { id: "acct-a", provider: "claude-code" });
+	upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({
+		kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: 1, meta: {},
+	})) });
+	let refreshes = 0;
+	const oauthFetch = () => {
+		refreshes++;
+		return refresh.promise;
+	};
+	h.deps.oauthFetch = oauthFetch;
+	const sampler = createQuotaSampler({ db: h.db, secrets: h.secrets, oauthFetch, fetch: async (_url, init) => {
+		seen.push(`quota:${new Headers(init.headers).get("authorization")}`);
+		return Response.json({ five_hour: { utilization: 30 } });
+	} });
+	const inference = h.pipeline.handleJson(input("openai-chat", chatBody("claude-code/test-model")));
+	const models = h.pipeline.listModels();
+	const quota = sampler.tick(undefined, "claude-code");
+	refresh.resolve(Response.json({ access_token: "new", expires_in: 3600 }));
+	const [response, entries, sample] = await Promise.all([inference, models, quota]);
+	assert.equal(refreshes, 1);
+	assert.equal(response.kind === "json" && response.status, 200);
+	assert.deepEqual(entries.map((entry) => entry.id), ["claude-code/test-model"]);
+	assert.equal(sample.windows, 1);
+	assert.deepEqual(seen.sort(), ["inference:new", "models:new", "quota:Bearer new"]);
 });
 
 test("400 is returned immediately without retry or account-state writes", async (t) => {
@@ -382,6 +499,26 @@ test("session stickiness keeps one account across requests", async (t) => {
 	assert.equal(executor.calls[2]!.account.id, "acct-b");
 });
 
+test("a bound session ignores other-model benches but respects its model and account benches", async (t) => {
+	const executor = stubExecutor("nvidia", ({ account }) => jsonUpstream(chatCompletion(account.id)));
+	const h = makeHarness(t, [executor]);
+	for (const id of ["acct-a", "acct-b", "acct-c"]) addAccount(h.db, h.secrets, { id, provider: "nvidia" });
+	const until = Date.now() + 60_000;
+	const bench = createModelState({ retryAfter: until, reason: "quota" });
+	saveAccountState(h.db, "acct-a", createAccountState({ models: [[modelId("another-model"), bench]] }));
+	saveAccountState(h.db, "acct-b", createAccountState({ accountRetryAfter: until, accountReason: "unauthorized" }));
+	const send = async () => {
+		const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"), { "x-session-id": "bench-session" }));
+		assert.equal(res.kind === "json" && res.status, 200);
+	};
+	await send();
+	await send();
+	saveAccountState(h.db, "acct-a", createAccountState({ models: [[modelId("test-model"), bench], [modelId("another-model"), bench]] }));
+	await send();
+	assert.deepEqual(executor.calls.map(({ account }) => account.id), ["acct-a", "acct-a", "acct-c"]);
+	assert.deepEqual(loadAccountState(h.db, "acct-a").models.get(modelId("another-model")), bench);
+});
+
 test("provider alias resolves agy to antigravity", async (t) => {
 	const executor = stubExecutor("antigravity", () => jsonUpstream(chatCompletion()));
 	const h = makeHarness(t, [executor]);
@@ -412,6 +549,86 @@ test("stream success emits client events and usage", async (t) => {
 	const call = lastCall(h.db);
 	assert.equal(call?.state, "done");
 	assert.equal(call?.firstByteAt !== null, true);
+});
+
+test("native Responses forwards one nested failure, records failure and does not retry committed output", async (t) => {
+	const created = { type: "response.created", response: { id: "resp_1", status: "in_progress", error: null } };
+	const failed = { type: "response.failed", response: { id: "resp_1", status: "failed", error: { code: "server_error", message: "Synthetic failure" } } };
+	const executor = stubExecutor("codex", () => sseUpstream(`data: ${JSON.stringify(created)}\n\nevent: response.failed\ndata: ${JSON.stringify(failed)}\n\n`), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+	const sink = collectSink();
+	const result = await h.pipeline.handleStream(input("openai-responses", { model: "codex/test-model", input: "hi", stream: true }), sink);
+	assert.equal(result.kind, "done");
+	assert.deepEqual(sink.events, [{ event: null, data: JSON.stringify(created) }, { event: "response.failed", data: JSON.stringify(failed) }]);
+	assert.equal(lastCall(h.db)?.state, "failed");
+	assert.match(lastCall(h.db)?.errorSummary ?? "", /Synthetic failure/);
+	assert.equal(executor.calls.length, 1);
+});
+
+test("a retryable first Responses failure swaps accounts without forwarding the failure", async (t) => {
+	const failure = { type: "error", code: "rate_limit_exceeded", message: "Synthetic quota" };
+	const completed = { type: "response.completed", response: { id: "resp_2", status: "completed", output: [] } };
+	const executor = stubExecutor("codex", ({ account }) => sseUpstream(
+		`data: ${JSON.stringify(account.id === "acct-a" ? failure : completed)}\n\n`,
+	), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex", priority: -1 });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+	const sink = collectSink();
+	const result = await h.pipeline.handleStream(input("openai-responses", { model: "codex/test-model", input: "hi", stream: true }), sink);
+	assert.equal(result.kind, "done");
+	assert.deepEqual(sink.events, [{ event: null, data: JSON.stringify(completed) }]);
+	assert.deepEqual(executor.calls.map(({ account }) => account.id), ["acct-a", "acct-b"]);
+	assert.equal(loadAccountState(h.db, "acct-a").models.get(modelId("test-model"))?.reason, "quota");
+});
+
+test("code-only Responses request failures do not commit, retry or bench", async (t) => {
+	for (const code of ["invalid_value", "previous_response_not_found"]) {
+		await t.test(code, async (t) => {
+			const error = { code, message: "Synthetic invalid request" };
+			const executor = stubExecutor("codex", ({ call }) => call.stream
+				? sseUpstream(`event: response.failed\ndata: ${JSON.stringify({ response: { status: "failed", error } })}\n\n`)
+				: jsonUpstream({ status: "failed", error }), { protocol: "openai-responses" });
+			const h = makeHarness(t, [executor]);
+			addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex", priority: -1 });
+			addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+			const sink = collectSink();
+			const request = { model: "codex/test-model", input: "hi" };
+			const stream = await h.pipeline.handleStream(input("openai-responses", { ...request, stream: true }), sink);
+			assert.deepEqual(stream, { kind: "error", status: 400, message: error.message, retryAfterSeconds: null });
+			assert.equal(sink.committed, false);
+			assert.deepEqual(sink.events, []);
+			const json = await h.pipeline.handleJson(input("openai-responses", request));
+			assert.equal(json.kind === "json" && json.status, 400);
+			assert.deepEqual(executor.calls.map(({ account }) => account.id), ["acct-a", "acct-a"]);
+			assert.equal(loadAccountState(h.db, "acct-a").models.size, 0);
+		});
+	}
+});
+
+test("native Responses JSON distinguishes a failed response from success", async (t) => {
+	const executor = stubExecutor("codex", () => jsonUpstream({ id: "resp_1", object: "response", status: "failed", error: { code: "server_error", message: "Synthetic JSON failure" } }), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex" });
+	const result = await h.pipeline.handleJson(input("openai-responses", { model: "codex/test-model", input: "hi" }));
+	assert.equal(result.kind, "json");
+	assert.equal(result.kind === "json" && result.status, 502);
+	assert.match(JSON.stringify(result), /Synthetic JSON failure/);
+	assert.equal(lastCall(h.db)?.state, "failed");
+});
+
+test("native Responses still completes successfully with error:null", async (t) => {
+	const completed = { type: "response.completed", response: { id: "resp_1", status: "completed", error: null, output: [] } };
+	const executor = stubExecutor("codex", () => sseUpstream(`event: response.completed\ndata: ${JSON.stringify(completed)}\n\n`), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex" });
+	const sink = collectSink();
+	const result = await h.pipeline.handleStream(input("openai-responses", { model: "codex/test-model", input: "hi", stream: true }), sink);
+	assert.equal(result.kind, "done");
+	assert.deepEqual(sink.events, [{ event: "response.completed", data: JSON.stringify(completed) }]);
+	assert.equal(lastCall(h.db)?.state, "done");
 });
 
 test("stream dropped before first byte retries on next account", async (t) => {

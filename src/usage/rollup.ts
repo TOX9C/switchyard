@@ -68,8 +68,8 @@ function tokenColumns(tokens: TokenBreakdown | null): {
 	};
 }
 
-// One UPSERT per table. Unknown usage stays unknown: it bumps
-// unknown_usage_requests and adds no token buckets.
+// One UPSERT per table; the recorder wraps both writes in its terminal transaction.
+// Unknown usage bumps unknown_usage_requests without adding tokens.
 export function recordCall(db: DatabaseSync, call: UsageCall, options: UsageOptions = {}): void {
 	const tz = options.timeZone;
 	const day = localDay(call.now, tz);

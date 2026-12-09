@@ -55,6 +55,26 @@ test("migration 006_flat_priority flattens existing account priorities to 1", ()
 	db.close();
 });
 
+test("provider route migration clears only cooldowns from a changed legacy protocol", () => {
+	using db = new DatabaseSync(":memory:");
+	db.exec("CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)");
+	const dir = fileURLToPath(new URL("../../src/storage/migrations/", import.meta.url));
+	for (const file of MIGRATIONS.filter((name) => name !== "010_provider_config_revision.sql")) {
+		db.exec(readFileSync(join(dir, file), "utf8"));
+		db.prepare("INSERT INTO schema_migrations VALUES (?, 0)").run(file);
+	}
+	for (const id of ["changed", "unchanged"]) {
+		db.prepare("INSERT INTO providers (id, default_protocol, created_at, updated_at) VALUES (?, 'gemini', 0, 0)").run(id);
+		putSetting(db, `provider_config.${id}`, { baseUrl: "https://example.test/v1", protocol: id === "changed" ? "openai-chat" : "gemini" });
+		upsertAccount(db, createAccount({ id, provider: id, label: id, secret: "synthetic" }));
+		db.prepare("INSERT INTO account_state (account_id, account_retry_after, updated_at) VALUES (?, 10000, 0)").run(id);
+		db.prepare("INSERT INTO account_model_state (account_id, model, retry_after, updated_at) VALUES (?, 'model', 10000, 0)").run(id);
+	}
+	migrate(db);
+	assert.deepEqual(db.prepare("SELECT account_id FROM account_state").all().map((r) => r.account_id), ["unchanged"]);
+	assert.deepEqual(db.prepare("SELECT account_id FROM account_model_state").all().map((r) => r.account_id), ["unchanged"]);
+});
+
 test("providers and settings round-trip", () => {
 	const db = openDb(":memory:");
 	const provider = upsertProvider(db, { id: "nvidia", label: "NVIDIA", enabled: true }, 1000);

@@ -3,24 +3,17 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Account } from "../domain/account.ts";
 import type { Call } from "../domain/call.ts";
-import { modelId, providerId, type AccountId, type ModelId, type ProviderId } from "../domain/ids.ts";
+import { LIVE_CALL_ID_PREFIX, modelId, providerId, qualifiedModelName, type AccountId, type ModelId, type ProviderId } from "../domain/ids.ts";
 import type { ClientProtocol, Protocol, Translator } from "../protocols/types.ts";
 import { translatorFor } from "../protocols/registry.ts";
 import type { CodexSocketSession, Executor } from "../providers/types.ts";
 import type { Candidate } from "../routing/selector.ts";
 import { sessionId as extractSessionId } from "../routing/session.ts";
-import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts";
+import { listRoutingAccounts } from "../storage/accounts.ts";
 import { getProvider, providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import type { PipelineDeps } from "./deps.ts";
 import type { MediaOperation } from "../providers/media.ts";
-
-export const KNOWN_PROTOCOLS: ReadonlySet<string> = new Set([
-	"openai-chat",
-	"openai-responses",
-	"anthropic",
-	"gemini",
-]);
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -29,7 +22,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export type ParsedModel = {
 	provider: ProviderId;
 	model: ModelId;
-	// Client-facing "provider/model" name stored on the Call and in usage.
+	// Client-facing "provider/model" name stored on the Call.
 	displayModel: string;
 };
 
@@ -45,12 +38,12 @@ export function parseModelName(raw: unknown, db: DatabaseSync): ParsedModel | nu
 	const slash = raw.indexOf("/");
 	if (slash <= 0 || slash === raw.length - 1) return null;
 	const segment = raw.slice(0, slash);
-	const rest = raw.slice(slash + 1);
+	const model = modelId(raw.slice(slash + 1));
 	const provider = resolveProviderName(db, segment);
 	return {
 		provider,
-		model: modelId(rest),
-		displayModel: `${provider}/${rest}`,
+		model,
+		displayModel: qualifiedModelName(provider, model),
 	};
 }
 
@@ -73,12 +66,8 @@ export function clientToken(userAgent: string | undefined): string {
 	return product === "" ? "unknown" : product;
 }
 
-export function loadCandidates(db: DatabaseSync, provider: ProviderId, model?: ModelId): Candidate[] {
-	if (model !== undefined && !providerModelEnabled(db, provider, model)) return [];
-	return listAccountsByProvider(db, provider).map((account) => ({
-		account,
-		state: loadAccountState(db, account.id),
-	}));
+export function loadCandidates(db: DatabaseSync, provider: ProviderId, model: ModelId): Candidate[] {
+	return providerModelEnabled(db, provider, model) ? listRoutingAccounts(db, provider, model) : [];
 }
 
 export function enabledAccountCount(candidates: readonly Candidate[]): number {
@@ -93,7 +82,7 @@ let callCounter = 0;
 
 export function newCallId(): string {
 	callCounter = (callCounter + 1) % Number.MAX_SAFE_INTEGER;
-	return `call_${Date.now().toString(36)}_${callCounter.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+	return `${LIVE_CALL_ID_PREFIX}${Date.now().toString(36)}_${callCounter.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function makeCall(input: {
@@ -130,6 +119,7 @@ export function makeCall(input: {
 export type Prepared = {
 	parsed: ParsedModel;
 	executor: Executor;
+	providerRevision: string | null;
 	upstreamProtocol: Protocol;
 	translator: Translator;
 	call: Call;
@@ -176,8 +166,9 @@ export function prepareRequest(
 	if (parsed === null) {
 		return { ok: false, error: { status: 400, message: "model must be in provider/model form" } };
 	}
-	const executor = deps.executors.get(parsed.provider);
-	if (executor === undefined || !providerEnabled(deps.db, parsed.provider)) {
+	const record = getProvider(deps.db, parsed.provider);
+	const executor = record?.enabled === false ? undefined : deps.executors.get(parsed.provider);
+	if (executor === undefined) {
 		return { ok: false, error: { status: 404, message: `unknown provider: ${parsed.provider}` } };
 	}
 	const upstreamProtocol = executor.protocolFor(parsed.model);
@@ -202,6 +193,7 @@ export function prepareRequest(
 		prepared: {
 			parsed,
 			executor,
+			providerRevision: record?.configRevision ?? null,
 			upstreamProtocol,
 			translator,
 			call,

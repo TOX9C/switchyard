@@ -11,6 +11,7 @@ import type {
 	UpstreamCall,
 	UpstreamResponse,
 } from "./types.ts";
+import { ModelListingHttpError } from "./types.ts";
 import { ANTIGRAVITY_ENDPOINTS, discoverAntigravityProject } from "../oauth/antigravity.ts";
 import { ANTIGRAVITY_USER_AGENT } from "../oauth/public-clients.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
@@ -174,6 +175,7 @@ export function unwrapAntigravitySseStream(stream: ReadableStream<Uint8Array>): 
 	const writer = out.writable.getWriter();
 	void (async () => {
 		const reader = stream.getReader();
+		void writer.closed.catch(() => reader.cancel()).catch(() => {});
 		let buffer = "";
 		let block: string[] = [];
 
@@ -233,6 +235,7 @@ export function unwrapAntigravitySseStream(stream: ReadableStream<Uint8Array>): 
 		} catch {
 			// upstream stream failed; the reader side sees the truncated output
 		} finally {
+			reader.releaseLock();
 			await writer.close().catch(() => {});
 		}
 	})();
@@ -316,7 +319,7 @@ export function createAntigravityExecutor(deps: AntigravityExecutorDeps = {}): E
 			signal: ctx.signal,
 		});
 		if (!res.ok) {
-			throw new Error(`antigravity: model listing failed (HTTP ${res.status})`);
+			throw new ModelListingHttpError(res.status, `antigravity: model listing failed (HTTP ${res.status})`);
 		}
 		const data = (await res.json()) as { models?: unknown };
 		const models = isRecord(data.models) ? data.models : {};

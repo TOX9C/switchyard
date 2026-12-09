@@ -65,8 +65,8 @@ docker logs -f switchyard-dev
 
 Expected in the logs: `[entrypoint] generated new secret key`, then
 `import-switchyard summary` with provider/account/usage counts, then the
-server listening. The import runs once; `switchyard.db` now exists so restarts
-skip it.
+server listening. SQLite commits the import-completion record with the imported
+rows; restarts skip a completed import, even if the legacy key is gone.
 
 ### Checklist (all against http://127.0.0.1:20129)
 
@@ -110,6 +110,37 @@ First start imports `direct.sqlite` into `switchyard.db` inside the existing
 Repeat the checklist from step 3 against `https://apollos.tailb76b8b.ts.net`
 (or `http://127.0.0.1:20128`) and confirm the Tailscale hostname loads the
 dashboard.
+
+## Interrupted import or ambiguous destination
+
+The importer creates `switchyard.db.import-pending` in the data directory
+before opening a new target. Run only one instance against the volume during
+cutover, and keep both keys and all legacy inputs in place. If the process stops
+before SQLite commits, restart with the same volume and keys (or rerun the same
+explicit import command). The marker records the input paths and whether the
+legacy logs database was present. A retry refuses a different source or a
+missing input that was required at the start.
+If SQLite committed before the process stopped, startup clears the leftover
+marker without replaying the import.
+Do not start an older image against a pending target: it can mistake the
+target file for a completed import.
+Log artifact files are best-effort and outside the SQLite transaction; a retry
+can replace artifacts written by the previous uncommitted attempt.
+
+An unmarked `switchyard.db` with application rows is left alone. An unmarked
+schema-only database alongside `direct.sqlite` could be an interrupted import
+from an older image or an intentionally empty install. Startup stops rather
+than guessing. It also stops if a pending target already contains application
+rows without the completion record, or if its legacy DB is missing.
+
+For an ambiguous target, stop writers and back up the entire volume, including
+the keys, marker (if present), and any SQLite WAL/SHM sidecars. Inspect a copy
+and check the deployment history before choosing which database is authoritative.
+If the legacy data should be imported, rehearse into a separate, clean data
+directory containing copies of the legacy files and validate the result before
+any cutover. If the current target is authoritative, keep it and test running
+without the legacy inputs on a copy. Do not create a pending marker by hand,
+delete existing databases, or replay into an operating volume.
 
 ## 5. Rollback
 

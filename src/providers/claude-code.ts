@@ -12,6 +12,7 @@ import type {
 	UpstreamCall,
 	UpstreamResponse,
 } from "./types.ts";
+import { ModelListingHttpError } from "./types.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
 import { defaultOAuthFetch } from "../oauth/http.ts";
 
@@ -194,7 +195,7 @@ export function createClaudeCodeExecutor(deps: ClaudeCodeExecutorDeps = {}): Exe
 			signal: ctx.signal,
 		});
 		if (!res.ok) {
-			throw new Error(`claude-code: model listing failed (HTTP ${res.status})`);
+			throw new ModelListingHttpError(res.status, `claude-code: model listing failed (HTTP ${res.status})`);
 		}
 		const data = (await res.json()) as { data?: unknown };
 		if (!Array.isArray(data.data)) return [];

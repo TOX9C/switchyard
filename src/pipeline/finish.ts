@@ -1,10 +1,8 @@
-// Call finalization: writes the terminal call row, publishes the artifact
-// and rolls the call into the usage tables.
+// Call finalization: derive the terminal patch and usage from the same outcome.
 import type { Account } from "../domain/account.ts";
 import type { CallArtifact, CallState } from "../domain/call.ts";
 import type { RawUsage } from "../protocols/types.ts";
 import { breakdownFromRaw } from "../usage/accounting.ts";
-import { recordCall } from "../usage/rollup.ts";
 import type { CallPatch } from "../logs/rows.ts";
 import type { PipelineDeps } from "./deps.ts";
 import type { Prepared } from "./prepare.ts";
@@ -20,10 +18,13 @@ export function finishCall(
 	const now = deps.now ?? (() => Date.now());
 	const endedAt = now();
 	const tokens = breakdownFromRaw(usage.raw);
-	deps.recorder.finish(prepared.call.id, { ...patch, state, endedAt, tokens }, artifact);
-	if (state === "cancelled" || usage.account === null) return;
+	const final = { ...patch, state, endedAt, tokens };
+	if (state === "cancelled" || usage.account === null) {
+		deps.recorder.finish(prepared.call.id, final, artifact);
+		return;
+	}
 	const startedAt = prepared.call.startedAt;
-	recordCall(deps.db, {
+	deps.recorder.finish(prepared.call.id, final, artifact, {
 		now: endedAt,
 		provider: String(prepared.parsed.provider),
 		accountId: String(usage.account.id),

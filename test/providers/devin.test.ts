@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { modelId, providerId } from "../../src/domain/ids.ts";
 import { createDevinExecutor } from "../../src/providers/devin.ts";
 import { devinRequestParts } from "../../src/providers/devin-request.ts";
@@ -208,6 +209,93 @@ test("stream calls emit chat.completion.chunk SSE", async () => {
 	assert.match(sse, /"finish_reason":"stop"/);
 	assert.match(sse, /"prompt_tokens":10/);
 	assert.ok(sse.trimEnd().endsWith("data: [DONE]"));
+});
+
+test("Devin SSE pauses Connect body reads when the caller stops reading and cancels on close", { timeout: 2_000 }, async () => {
+	let pulled = 0;
+	let cancelled = false;
+	const frames = ["first", "second", "third", "fourth", "fifth"];
+	const source = new ReadableStream<Uint8Array>({
+		pull(controller) {
+			const text = frames[pulled++];
+			if (text !== undefined) controller.enqueue(wrapConnectEnvelope(framePayload({ text })));
+		},
+		cancel() { cancelled = true; },
+	});
+	const { fetchImpl } = recordingFetch(() => new Response(source));
+	const executor = createDevinExecutor({ fetch: fetchImpl });
+	const res = await executor.execute(call({ stream: true }), ctx());
+	const reader = res.body!.getReader();
+	await reader.read(); // assistant role
+	const first = await reader.read();
+	assert.match(new TextDecoder().decode(first.value), /"content":"first"/);
+	await nextTurn();
+	assert.ok(pulled < frames.length, "the upstream must not run ahead of the SSE reader");
+	await reader.cancel();
+	assert.equal(cancelled, true);
+});
+
+test("closing Devin SSE during a split frame cancels the upstream reader", { timeout: 2_000 }, async () => {
+	const readingRemainder = Promise.withResolvers<void>();
+	let cancelled = false;
+	const frame = wrapConnectEnvelope(framePayload({ text: "first" }));
+	const source = new ReadableStream<Uint8Array>({
+		start(controller) { controller.enqueue(frame.subarray(0, 2)); },
+		pull() { readingRemainder.resolve(); },
+		cancel() { cancelled = true; },
+	}, { highWaterMark: 0 });
+	const { fetchImpl } = recordingFetch(() => new Response(source));
+	const res = await createDevinExecutor({ fetch: fetchImpl }).execute(call({ stream: true }), ctx());
+	const reader = res.body!.getReader();
+	await reader.read(); // assistant role
+	const pending = reader.read();
+	await readingRemainder.promise;
+	await reader.cancel();
+	assert.deepEqual(await pending, { value: undefined, done: true });
+	assert.equal(cancelled, true);
+});
+
+test("Devin refuses to complete without an intact Connect EOS trailer", { timeout: 2000 }, async () => {
+	const data = wrapConnectEnvelope(framePayload({ text: "partial", stop: 2 }));
+	const eos = wrapConnectEnvelope(new TextEncoder().encode("{}"), CONNECT_FLAG_END_STREAM);
+	for (const trailerBytes of [0, 3, eos.length - 1]) {
+		const fetchImpl: OAuthFetch = async () => {
+			const chunks = [data, eos.subarray(0, trailerBytes)];
+			return new Response(new ReadableStream<Uint8Array>({
+				pull(controller) {
+					const next = chunks.shift();
+					if (next === undefined) controller.close();
+					else controller.enqueue(next);
+				},
+			}));
+		};
+		const executor = createDevinExecutor({ fetch: fetchImpl });
+		const unary = await executor.execute(call(), ctx());
+		assert.equal(unary.status, 502);
+		const failed = JSON.parse(await readAll(unary));
+		assert.match(failed.error.message, /truncated|end.stream/i);
+		assert.equal(failed.choices, undefined);
+		const sse = await readAll(await executor.execute(call({ stream: true }), ctx()));
+		assert.match(sse, /"content":"partial"/);
+		assert.match(sse, /"error":/);
+		assert.doesNotMatch(sse, /\[DONE\]|"finish_reason":"stop"/);
+	}
+});
+
+test("Devin rejects invalid Connect EOS JSON without completing the turn", async () => {
+	const data = wrapConnectEnvelope(framePayload({ text: "partial", stop: 2 }));
+	for (const trailer of ['{"error":', "[]", '{"error":false}', '{"metadata":false}', '{"metadata":{"foo":[false]}}', ""]) {
+		const eos = wrapConnectEnvelope(new TextEncoder().encode(trailer), CONNECT_FLAG_END_STREAM);
+		const { fetchImpl } = recordingFetch(() => streamResponse(concat([data, eos])));
+		const executor = createDevinExecutor({ fetch: fetchImpl });
+		const unary = await executor.execute(call(), ctx());
+		assert.equal(unary.status, 502, trailer);
+		assert.match(JSON.parse(await readAll(unary)).error.message, /malformed Connect end-stream trailer/i);
+		const sse = await readAll(await executor.execute(call({ stream: true }), ctx()));
+		assert.match(sse, /"content":"partial"/);
+		assert.match(sse, /"error":.*malformed Connect end-stream trailer/i);
+		assert.doesNotMatch(sse, /\[DONE\]|"finish_reason":"stop"/);
+	}
 });
 
 test("tool call frames become tool_calls in the completion", async () => {

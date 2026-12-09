@@ -145,6 +145,13 @@ test("GET /api/overview reports benches, failures, exhausted pools and totals", 
 	insertQuotaSamples(db, "nvidia", broken.id, NOW - 5000, [
 		{ pool: "elapsed-reset", model: null, usedFraction: 1, remaining: null, limit: null, resetAt: NOW - 1 },
 	]);
+	const disabled = seedAccount(db, secrets, "disabled", "nvidia");
+	db.prepare("UPDATE accounts SET enabled = 0 WHERE id = ?").run(disabled.id);
+	for (const id of [disabled.id, "removed"]) {
+		insertQuotaSamples(db, "nvidia", id, NOW - 1, [
+			{ pool: "five-hour", model: null, usedFraction: 1, remaining: 0, limit: null, resetAt: NOW + 3_600_000 },
+		]);
+	}
 
 	// Today's usage row.
 	const day = localDay(NOW);

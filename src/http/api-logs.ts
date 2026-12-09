@@ -3,10 +3,11 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import type { CallRecorder, CallRecorderEvent } from "../logs/recorder.ts";
-import { getCallDetail, listCalls, type CallQuery, type CallSort } from "../logs/query.ts";
+import { countCalls, getCallDetail, listCalls, type CallQuery, type CallSort } from "../logs/query.ts";
 
 const SORTS = new Set<CallSort>(["time", "duration", "tps", "tokens"]);
 const SSE_HEARTBEAT_MS = 15_000;
+const SSE_BACKLOG_BYTES = 256 * 1024;
 
 function single(value: string | string[] | undefined): string | undefined {
 	return Array.isArray(value) ? value[0] : value;
@@ -33,15 +34,8 @@ function toQuery(query: Record<string, unknown>): CallQuery {
 		order: order === "asc" ? "asc" : order === "desc" ? "desc" : undefined,
 		limit: num("limit"),
 		offset: num("offset"),
+		now: num("now"),
 	};
-}
-
-function sseWrite(raw: NodeJS.WritableStream, chunk: string): void {
-	try {
-		raw.write(chunk);
-	} catch {
-		// Client went away mid-write; the close handler cleans up.
-	}
 }
 
 export type LogRoutesOptions = {
@@ -53,11 +47,23 @@ export type LogRoutesOptions = {
 export function logRoutes(options: LogRoutesOptions): FastifyPluginAsync {
 	const { recorder, db, dataDir } = options;
 	return async function plugin(app: FastifyInstance): Promise<void> {
+		const subscribers = new Set<() => void>();
+		let closing = false;
+		app.addHook("preClose", async () => {
+			closing = true;
+			for (const close of subscribers) close();
+		});
+
 		app.get("/api/logs", async (request) => {
-			return listCalls(db, toQuery(request.query as Record<string, unknown>));
+			const params = request.query as Record<string, string | string[] | undefined>;
+			const query = toQuery(params);
+			if (single(params.countOnly) === "true") return { total: countCalls(db, query) };
+			// The synchronous listed rows and revision reflect the same recorder state.
+			return { ...listCalls(db, query), revision: recorder.revision() };
 		});
 
 		app.get("/api/logs/stream", async (_request, reply) => {
+			if (closing) return reply.code(503).send();
 			reply.hijack();
 			const raw = reply.raw;
 			raw.writeHead(200, {
@@ -66,20 +72,68 @@ export function logRoutes(options: LogRoutesOptions): FastifyPluginAsync {
 				connection: "keep-alive",
 				"x-accel-buffering": "no",
 			});
-			sseWrite(raw, ": connected\n\n");
+			const queue: { chunk: string; bytes: number }[] = [];
+			let queuedBytes = 0;
+			let closed = false;
+			let blocked = false;
+			const write = (chunk: string): void => {
+				try {
+					blocked = !raw.write(chunk);
+				} catch {
+					destroy();
+				}
+			};
+			const drain = () => {
+				blocked = false;
+				while (!closed && !blocked && queue.length > 0) {
+					const frame = queue.shift()!;
+					queuedBytes -= frame.bytes;
+					write(frame.chunk);
+				}
+			};
 			const unsubscribe = recorder.subscribe((event: CallRecorderEvent) => {
-				sseWrite(raw, `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+				if (closed) return;
+				const chunk = `event: ${event.type}\ndata: ${JSON.stringify({ ...event, revision: recorder.revision() })}\n\n`;
+				if (!blocked && queue.length === 0) {
+					write(chunk);
+					return;
+				}
+				const bytes = Buffer.byteLength(chunk);
+				// On reconnect the dashboard refetches; never silently drop events.
+				if (queuedBytes + bytes > SSE_BACKLOG_BYTES) {
+					destroy();
+					return;
+				}
+				queue.push({ chunk, bytes });
+				queuedBytes += bytes;
 			});
 			const heartbeat = setInterval(() => {
-				sseWrite(raw, `: heartbeat ${Date.now()}\n\n`);
+				if (!blocked && queue.length === 0) write(`: heartbeat ${Date.now()}\n\n`);
 			}, SSE_HEARTBEAT_MS);
 			heartbeat.unref();
 			const cleanup = () => {
+				if (closed) return;
+				closed = true;
 				clearInterval(heartbeat);
 				unsubscribe();
+				queue.length = 0;
+				raw.off("drain", drain);
+				subscribers.delete(close);
 			};
-			raw.on("close", cleanup);
-			raw.on("error", cleanup);
+			const destroy = () => {
+				cleanup();
+				raw.destroy();
+			};
+			const close = () => {
+				if (blocked || queue.length > 0) return destroy();
+				cleanup();
+				raw.end();
+			};
+			subscribers.add(close);
+			raw.on("drain", drain);
+			raw.once("close", cleanup);
+			raw.once("error", destroy);
+			write(": connected\n\n");
 		});
 
 		app.get<{ Params: { id: string } }>("/api/logs/:id", async (request, reply) => {

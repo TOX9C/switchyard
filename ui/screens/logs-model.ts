@@ -1,7 +1,7 @@
 // Pure logic behind the Logs screen and its detail sheet: filters, the
 // deep-link hash, keyboard selection, sorting and the timing bar. No DOM.
 import type { Call, CallListItem } from "../api/types.ts";
-import type { LogsQuery } from "../api/logs.ts";
+import { listCalls, type LogsPage, type LogsQuery } from "../api/logs.ts";
 
 export type StateFilter = "all" | "running" | "failed";
 
@@ -52,10 +52,50 @@ export function toQuery(f: LogsFilters, key: SortKey, dir: SortDir, offset: numb
 	};
 }
 
-// Whether an in-flight call from the live stream belongs in the current view.
-// Text search runs server-side, so a live row only shows with an empty query.
-export function matchesLive(f: LogsFilters, call: Pick<Call, "provider" | "model" | "accountId" | "client">): boolean {
-	if (f.state === "failed" || f.q !== "") return false;
+// Time freezes running metrics; the recorder revision also catches inserts,
+// retention and status/sort changes between individually capped requests.
+export async function loadLogWindow(query: LogsQuery, depth: number, signal: AbortSignal, previousTotal?: number): Promise<LogsPage> {
+	for (let attempt = 0; attempt < 2; attempt++) {
+		signal.throwIfAborted();
+		const windowQuery = { ...query, now: Date.now() };
+		const firstLimit = Math.min(depth, 500);
+		const page = await listCalls({ ...windowQuery, offset: 0, limit: firstLimit }, signal);
+		signal.throwIfAborted();
+		if (page.calls.length !== Math.min(firstLimit, page.total)) continue;
+		const growth = Math.max(0, page.total - (previousTotal ?? page.total));
+		const target = Math.min(page.total, depth + growth);
+		if (page.calls.length === target) return page;
+		const ids = new Set(page.calls.map((call) => call.id));
+		while (page.calls.length < target) {
+			signal.throwIfAborted();
+			const offset = page.calls.length;
+			const limit = Math.min(target - offset, 500);
+			const next = await listCalls({ ...windowQuery, offset, limit }, signal);
+			signal.throwIfAborted();
+			if (next.revision !== page.revision || next.total !== page.total || next.calls.length !== limit ||
+				next.calls.some((call) => ids.has(call.id))) break;
+			for (const call of next.calls) ids.add(call.id);
+			page.calls.push(...next.calls);
+		}
+		if (page.calls.length === target) return page;
+		signal.throwIfAborted();
+	}
+	throw new Error("The log window changed during loading. Try again.");
+}
+
+export function isRunning(call: Pick<Call, "state">): boolean {
+	return call.state === "pending" || call.state === "streaming";
+}
+
+export function includesRevision(snapshot: string | undefined, event: string | undefined): boolean {
+	// Only compare counters within the same recorder epoch (UUID plus colon).
+	return snapshot !== undefined && event !== undefined && snapshot >= event && snapshot.slice(0, 37) === event.slice(0, 37);
+}
+
+// Search is server-side; do not synthesize matching rows while search is set.
+export function matchesLive(f: LogsFilters, call: Pick<Call, "state" | "provider" | "model" | "accountId" | "client">): boolean {
+	if (f.q !== "" || (f.state === "running" && !isRunning(call)) ||
+		(f.state === "failed" && call.state !== "failed" && call.state !== "cancelled")) return false;
 	if (f.provider !== "" && call.provider !== f.provider) return false;
 	if (f.model !== "" && call.model !== f.model) return false;
 	if (f.account !== "" && call.accountId !== f.account) return false;
@@ -89,12 +129,18 @@ export function compareRows(a: CallListItem, b: CallListItem, key: SortKey, dir:
 	return cmp !== 0 ? cmp * (dir === "asc" ? 1 : -1) : b.startedAt - a.startedAt;
 }
 
-// Live rows (newest first) sit above fetched rows; a client-side sort key
-// reorders the merged list.
-export function mergeRows(live: readonly CallListItem[], fetched: readonly CallListItem[], key: SortKey, dir: SortDir): CallListItem[] {
-	const fetchedIds = new Set(fetched.map((c) => c.id));
-	const fresh = live.filter((c) => !fetchedIds.has(c.id)).sort((a, b) => b.startedAt - a.startedAt);
-	const merged = [...fresh, ...fetched];
+// Patch rows in place until the authoritative order is fetched again.
+export function mergeRows(live: readonly CallListItem[], fetched: readonly CallListItem[], key: SortKey, dir: SortDir, hidden?: ReadonlySet<string>): CallListItem[] {
+	const updates = new Map(live.map((call) => [call.id, call]));
+	const rows: CallListItem[] = [];
+	for (const call of fetched) {
+		const update = updates.get(call.id);
+		updates.delete(call.id);
+		if (hidden?.has(call.id)) continue;
+		rows.push(update !== undefined && isRunning(call) && (call.state !== "streaming" || update.state !== "pending") ? update : call);
+	}
+	const fresh = [...updates.values()].filter((c) => !hidden?.has(c.id)).sort((a, b) => b.startedAt - a.startedAt);
+	const merged = [...fresh, ...rows];
 	return isServerSort(key) ? merged : merged.sort((a, b) => compareRows(a, b, key, dir));
 }
 

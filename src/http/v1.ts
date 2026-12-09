@@ -2,12 +2,16 @@
 // requests are hijacked onto a raw SSE response; everything else goes through
 // Fastify's normal reply path.
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import { once } from "node:events";
 import type { ServerResponse } from "node:http";
 import { encodeSse, type SseEvent } from "../protocols/sse.ts";
 import type { ClientProtocol } from "../protocols/types.ts";
 import { clientError } from "../pipeline/errors.ts";
 import type { Pipeline, PipelineInput } from "../pipeline/pipeline.ts";
 import type { StreamSink } from "../pipeline/stream.ts";
+import { clientDisconnectSignal } from "./server.ts";
+
+const DRAIN_TIMEOUT_MS = 60_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -15,8 +19,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // Lazy-commit SSE sink: headers go out on the first event or keep-alive, so
 // pre-byte failures can still be returned as plain HTTP errors.
-function createSink(raw: ServerResponse): StreamSink & { end(): void } {
+function createSink(raw: ServerResponse, controller: AbortController): StreamSink & { end(): void } {
 	let committed = false;
+	let draining: Promise<boolean> | undefined;
 	const commit = (): void => {
 		if (committed) return;
 		committed = true;
@@ -27,26 +32,39 @@ function createSink(raw: ServerResponse): StreamSink & { end(): void } {
 			"x-accel-buffering": "no",
 		});
 	};
+	const close = (): false => {
+		controller.abort();
+		raw.destroy();
+		return false;
+	};
+	const write = (chunk: Uint8Array | string): boolean | Promise<boolean> => {
+		if (controller.signal.aborted || raw.destroyed || raw.writableEnded) return false;
+		if (draining !== undefined) return draining.then((ready) => ready && write(chunk));
+		try {
+			commit();
+			if (raw.write(chunk)) return true;
+		} catch {
+			return close();
+		}
+		const timeout = setTimeout(close, DRAIN_TIMEOUT_MS).unref();
+		draining = once(raw, "drain", { signal: controller.signal })
+			.then(() => !raw.destroyed, close)
+			.finally(() => {
+				clearTimeout(timeout);
+				draining = undefined;
+			});
+		return draining;
+	};
 	return {
 		get committed() {
 			return committed;
 		},
-		write(event: SseEvent): boolean {
-			commit();
-			try {
-				raw.write(encodeSse(event));
-				return !raw.destroyed;
-			} catch {
-				return false;
-			}
+		write(event: SseEvent) {
+			return write(encodeSse(event));
 		},
 		keepAlive(): void {
-			commit();
-			try {
-				raw.write(": keep-alive\n\n");
-			} catch {
-				// Client went away; the close handler aborts the upstream call.
-			}
+			// Comments are optional while the client isn't reading.
+			if (draining === undefined) void write(": keep-alive\n\n");
 		},
 		flush(): void {
 			try {
@@ -79,9 +97,11 @@ async function handleRequest(
 
 	const controller = new AbortController();
 	let finished = false;
-	reply.raw.on("close", () => {
+	const abort = () => {
 		if (!finished) controller.abort();
-	});
+	};
+	reply.raw.once("close", abort);
+	reply.raw.once("error", abort);
 
 	const input: PipelineInput = {
 		protocol,
@@ -105,9 +125,15 @@ async function handleRequest(
 	}
 
 	reply.hijack();
-	const sink = createSink(reply.raw);
-	const result = await pipeline.handleStream(input, sink);
+	const sink = createSink(reply.raw, controller);
+	const result = await pipeline.handleStream(input, sink).catch((error: unknown) => {
+		// The upstream turn may already be complete. Don't retry or append a
+		// second terminal frame after a failed local write.
+		console.error("[http] SSE request failed:", error instanceof Error ? error.message : "unknown error");
+		return { kind: "error" as const, status: 500, message: "Internal server error", retryAfterSeconds: null };
+	});
 	finished = true;
+	if (controller.signal.aborted || reply.raw.destroyed) return reply;
 	if (result.kind === "error" && !sink.committed) {
 		const err = clientError(protocol, result.status, result.message, result.retryAfterSeconds);
 		const headers: Record<string, string> = { "content-type": "application/json; charset=utf-8" };
@@ -132,7 +158,13 @@ export function v1Routes(pipeline: Pipeline): FastifyPluginAsync {
 			handleRequest(pipeline, "anthropic", request, reply),
 		);
 		app.get("/v1/models", async (_request, reply) => {
-			return reply.send({ object: "list", data: await pipeline.listModels() });
+			const signal = clientDisconnectSignal(reply);
+			try {
+				const data = await pipeline.listModels(signal);
+				if (!signal.aborted) return reply.send({ object: "list", data });
+			} catch (error) {
+				if (!signal.aborted) throw error;
+			}
 		});
 	};
 }

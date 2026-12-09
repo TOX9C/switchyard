@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { modelId, providerId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
 import { defaultOAuthFetch } from "../oauth/http.ts";
+import { ModelListingHttpError } from "./types.ts";
 import {
 	bytesField,
 	PbReader,
@@ -16,6 +17,7 @@ import {
 import {
 	parseDevinFrame,
 	parseDevinTrailerError,
+	type DevinFrameResult,
 	type DevinToolCallDelta,
 	type DevinUsage,
 } from "./devin-parse.ts";
@@ -121,40 +123,22 @@ function emptyResult(): DevinChatResult {
 	return { content: "", thinking: "", toolCalls: [], usage: null, stopReason: 0, error: null };
 }
 
-// Consume the Connect frame stream until EOS or EOF.
-async function consumeFrames(
-	body: ReadableStream<Uint8Array>,
-	onFrame: (result: ReturnType<typeof parseDevinFrame>) => void,
-): Promise<{ trailerError: { statusCode: number; message: string } | null; sawEOS: boolean }> {
-	const fr = new FrameReader(body.getReader());
-	let trailerError: { statusCode: number; message: string } | null = null;
-	let sawEOS = false;
-	try {
-		for (;;) {
-			const frame = await readConnectFrameBuffered(fr);
-			if (frame === null) break;
-			if ((frame.flag & CONNECT_FLAG_END_STREAM) !== 0) {
-				let payload = frame.payload;
-				if ((frame.flag & CONNECT_FLAG_COMPRESSED) !== 0) {
-					payload = gunzipSync(payload);
-				}
-				const trailer = parseDevinTrailerError(payload);
-				if (trailer.error !== null) {
-					trailerError = { statusCode: trailer.statusCode, message: trailer.error.message };
-				}
-				sawEOS = true;
-				break;
-			}
-			let payload = frame.payload;
-			if ((frame.flag & CONNECT_FLAG_COMPRESSED) !== 0) {
-				payload = gunzipSync(payload);
-			}
-			onFrame(parseDevinFrame(payload));
+// Read Connect frames until EOS or EOF; the caller controls the pace.
+type ConnectTrailer = { statusCode: number; message: string } | null;
+async function* connectFrames(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+): AsyncGenerator<DevinFrameResult, ConnectTrailer> {
+	const fr = new FrameReader(reader);
+	for (;;) {
+		const frame = await readConnectFrameBuffered(fr);
+		if (frame === null) throw new Error("Connect response ended before the end-stream trailer");
+		const payload = (frame.flag & CONNECT_FLAG_COMPRESSED) !== 0 ? gunzipSync(frame.payload) : frame.payload;
+		if ((frame.flag & CONNECT_FLAG_END_STREAM) !== 0) {
+			const trailer = parseDevinTrailerError(payload);
+			return trailer.error === null ? null : { statusCode: trailer.statusCode, message: trailer.error.message };
 		}
-	} finally {
-		fr.reader.releaseLock();
+		yield parseDevinFrame(payload);
 	}
-	return { trailerError, sawEOS };
 }
 
 // ---------- openai-chat output shaping ----------
@@ -204,55 +188,65 @@ function devinStreamBody(
 	const encoder = new TextEncoder();
 	const id = `chatcmpl-${randomUUID().replaceAll("-", "").slice(0, 24)}`;
 	const created = Math.floor(Date.now() / 1000);
-	return new ReadableStream<Uint8Array>({
-		async start(controller) {
-			const enqueue = (text: string) => controller.enqueue(encoder.encode(text));
-			const chunk = (delta: Rec, finish: string | null = null, usage?: Rec | null) => {
-				const payload: Rec = { id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }] };
-				if (usage !== undefined && usage !== null) payload["usage"] = usage;
-				enqueue(sseChunk(payload));
-			};
-			try {
-				chunk({ role: "assistant", content: "" });
-				const acc = emptyResult();
-				const { trailerError } = await consumeFrames(upstream, (frame) => {
-					if (frame.contentText !== "") chunk({ content: frame.contentText });
-					if (frame.thinkingText !== "") chunk({ reasoning_content: frame.thinkingText });
-					feedFrame(acc, frame);
-				});
-				// Tool call deltas were accumulated for grouping; emit them now as
-				// OpenAI tool_calls deltas keyed by call index.
-				const toolIndex = new Map<string, number>();
-				for (const tc of acc.toolCalls) {
-					const idx = toolIndex.size;
-					toolIndex.set(tc.id !== "" ? tc.id : tc.name, idx);
-					chunk({
-						tool_calls: [{
-							index: idx,
-							id: tc.id !== "" ? tc.id : `call_${idx}`,
-							type: "function",
-							function: { name: tc.name, arguments: tc.arguments },
-						}],
-					});
-				}
-				const finishReason = acc.toolCalls.length > 0 ? "tool_calls" : "stop";
-				const usage: Rec | null = acc.usage === null ? null : {
-					prompt_tokens: acc.usage.promptTokens,
-					completion_tokens: acc.usage.completionTokens,
-					total_tokens: acc.usage.promptTokens + acc.usage.completionTokens,
-				};
-				if (trailerError !== null) {
-					enqueue(sseChunk({ error: { message: trailerError.message, type: "server_error", code: String(trailerError.statusCode) } }));
-				} else {
-					chunk({}, finishReason, usage);
-				}
-				enqueue("data: [DONE]\n\n");
-			} catch (error) {
-				enqueue(sseChunk({ error: { message: error instanceof Error ? error.message : String(error), type: "server_error" } }));
-				enqueue("data: [DONE]\n\n");
-			} finally {
-				controller.close();
+	const reader = upstream.getReader();
+	const chunk = (delta: Rec, finish: string | null = null, usage?: Rec | null) => {
+		const payload: Rec = { id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }] };
+		if (usage !== undefined && usage !== null) payload["usage"] = usage;
+		return encoder.encode(sseChunk(payload));
+	};
+	async function* events() {
+		try {
+			yield chunk({ role: "assistant", content: "" });
+			const acc = emptyResult();
+			const frames = connectFrames(reader);
+			let next = await frames.next();
+			while (!next.done) {
+				const frame = next.value;
+				if (frame.contentText !== "") yield chunk({ content: frame.contentText });
+				if (frame.thinkingText !== "") yield chunk({ reasoning_content: frame.thinkingText });
+				feedFrame(acc, frame);
+				next = await frames.next();
 			}
+			const trailerError = next.value;
+			if (trailerError !== null) {
+				yield encoder.encode(sseChunk({ error: { message: trailerError.message, type: "server_error", code: String(trailerError.statusCode) } }));
+				return;
+			}
+			for (const [index, tc] of acc.toolCalls.entries()) {
+				yield chunk({ tool_calls: [{
+					index, id: tc.id !== "" ? tc.id : `call_${index}`, type: "function",
+					function: { name: tc.name, arguments: tc.arguments },
+				}] });
+			}
+			const usage = acc.usage === null ? null : {
+				prompt_tokens: acc.usage.promptTokens,
+				completion_tokens: acc.usage.completionTokens,
+				total_tokens: acc.usage.promptTokens + acc.usage.completionTokens,
+			};
+			yield chunk({}, acc.toolCalls.length > 0 ? "tool_calls" : "stop", usage);
+			yield encoder.encode("data: [DONE]\n\n");
+		} catch (error) {
+			yield encoder.encode(sseChunk({ error: { message: error instanceof Error ? error.message : String(error), type: "server_error" } }));
+		}
+	}
+	const output = events();
+	let cancelled = false;
+	return new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			const next = await output.next();
+			if (cancelled) return;
+			if (next.done) {
+				void reader.cancel().catch(() => {});
+				reader.releaseLock();
+				controller.close();
+			} else controller.enqueue(next.value);
+		},
+		async cancel() {
+			cancelled = true;
+			const pending = reader.cancel().catch(() => {});
+			await output.return();
+			reader.releaseLock();
+			await pending;
 		},
 	});
 }
@@ -312,18 +306,25 @@ export function createDevinExecutor(deps: DevinExecutorDeps = {}): Executor {
 			return { status: res.status, headers: res.headers, body: devinStreamBody(res.body, call.model) };
 		}
 		const acc = emptyResult();
-		const { trailerError } = await consumeFrames(res.body, (frame) => feedFrame(acc, frame));
+		const reader = res.body.getReader();
+		let trailerError: ConnectTrailer;
+		try {
+			const frames = connectFrames(reader);
+			let next = await frames.next();
+			while (!next.done) {
+				feedFrame(acc, next.value);
+				next = await frames.next();
+			}
+			trailerError = next.value;
+		} catch (error) {
+			ctx.signal.throwIfAborted();
+			trailerError = { statusCode: 502, message: error instanceof Error ? error.message : String(error) };
+		} finally {
+			void reader.cancel().catch(() => {});
+			reader.releaseLock();
+		}
 		if (trailerError !== null) {
-			return {
-				status: trailerError.statusCode === 0 ? 502 : trailerError.statusCode,
-				headers: new Headers({ "content-type": "application/json" }),
-				body: new ReadableStream<Uint8Array>({
-					start(controller) {
-						controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: { message: trailerError.message, type: "server_error" } })));
-						controller.close();
-					},
-				}),
-			};
+			return Response.json({ error: { message: trailerError.message, type: "server_error" } }, { status: trailerError.statusCode || 502 });
 		}
 		const json = chatCompletionJson(acc, call.model);
 		return {
@@ -357,7 +358,7 @@ export function createDevinExecutor(deps: DevinExecutorDeps = {}): Executor {
 			signal: ctx.signal,
 		});
 		if (!res.ok) {
-			throw new Error(`devin: model listing failed (HTTP ${res.status})`);
+			throw new ModelListingHttpError(res.status, `devin: model listing failed (HTTP ${res.status})`);
 		}
 		const buf = await res.arrayBuffer();
 		const ids = parseCliModelConfigs(new Uint8Array(buf));

@@ -188,20 +188,19 @@ test("resets at the same instant group into one jump", () => {
 test("recorded share converts to the pool sum and rises merge into one jump", () => {
 	const points = recordedPoints(
 		[
-			{ at: at(0), share: 0.5 },
-			{ at: at(1), share: 0.75 },
-			{ at: at(2), share: 1 },
-			{ at: at(3), share: 0.9 },
-			{ at: at(4), share: 0.91 },
+			{ at: at(0), share: 0.5, accountCount: 2 },
+			{ at: at(1), share: 0.75, accountCount: 2 },
+			{ at: at(2), share: 1, accountCount: 2 },
+			{ at: at(3), share: 0.9, accountCount: 1 },
+			{ at: at(4), share: 0.91, accountCount: 1 },
 		],
-		2,
 	);
 	assert.deepEqual(shape(points), [
 		[0, 1],
 		[1, 1.5],
 		[2, 2],
-		[3, 1.8],
-		[4, 1.82],
+		[3, 0.9],
+		[4, 0.91],
 	]);
 	assert.deepEqual(recordedRises(points, 0.05), [{ at: at(2), restored: 1 }]);
 });
@@ -209,12 +208,11 @@ test("recorded share converts to the pool sum and rises merge into one jump", ()
 test("drain is the positive part of the decrease per hour, resets count as zero", () => {
 	const drain = recordedDrain(
 		[
-			{ at: at(0), share: 1 },
-			{ at: at(1), share: 0.9 },
-			{ at: at(2), share: 1 },
-			{ at: at(3), share: 0.8 },
+			{ at: at(0), share: 1, accountCount: 2 },
+			{ at: at(1), share: 0.9, accountCount: 2 },
+			{ at: at(2), share: 1, accountCount: 2 },
+			{ at: at(3), share: 0.8, accountCount: 2 },
 		],
-		2,
 	);
 	assert.deepEqual(
 		drain.map((p) => [(p.at - NOW) / H, Math.round(p.drain * 1000) / 1000]),

@@ -29,6 +29,10 @@ export function quotaStaleAt(at: number, resetAt: number | null): number {
 	return Math.min(at + 2 * 3_600_000, resetAt ?? Infinity);
 }
 
+export function isFreshQuotaWindow(window: { at: number; resetAt: number | null }, now: number): boolean {
+	return window.at <= now && now < quotaStaleAt(window.at, window.resetAt);
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -5,8 +5,6 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.ts";
 import { loadSecretBox } from "./storage/secrets.ts";
 import { openDb } from "./storage/db.ts";
-import { getSetting } from "./storage/settings.ts";
-import { listProviderConfigs, type ProviderConfig } from "./providers/config.ts";
 import { createExecutors } from "./providers/registry.ts";
 import { createAntigravityExecutor } from "./providers/antigravity.ts";
 import { createClaudeCodeExecutor } from "./providers/claude-code.ts";
@@ -15,7 +13,6 @@ import { createCopilotExecutor } from "./providers/copilot.ts";
 import { createKimiExecutor } from "./providers/kimi.ts";
 import { createDevinExecutor } from "./providers/devin.ts";
 import { createXaiExecutor } from "./providers/xai.ts";
-import type { Protocol } from "./protocols/types.ts";
 import { createCallRecorder } from "./logs/recorder.ts";
 import { createBindingCache } from "./routing/bindings.ts";
 import { createQuotaSampler } from "./quota/sampler.ts";
@@ -26,35 +23,6 @@ import { createEgressRouter } from "./net/egress.ts";
 import { createMihomoSupervisor } from "./net/mihomo.ts";
 import { CODEX_ENDPOINTS } from "./oauth/codex.ts";
 
-const KNOWN_PROTOCOLS: ReadonlySet<string> = new Set([
-	"openai-chat",
-	"openai-responses",
-	"anthropic",
-	"gemini",
-]);
-
-type ProviderSetting = { baseUrl?: unknown; protocol?: unknown };
-
-// The providers table stores only id/label/enabled; custom OpenAI-compatible
-// providers imported from the old Switchyard keep their endpoint in the
-// provider_config.<id> setting. Merge the two views here.
-function effectiveProviderConfigs(db: ReturnType<typeof openDb>): ProviderConfig[] {
-	return listProviderConfigs(db).map((config) => {
-		if (config.baseUrl !== null) return config;
-		const setting = getSetting<ProviderSetting>(db, `provider_config.${config.id}`);
-		if (setting === null || typeof setting !== "object") return config;
-		const baseUrl =
-			typeof setting.baseUrl === "string" && setting.baseUrl.trim() !== ""
-				? setting.baseUrl
-				: config.baseUrl;
-		const protocol =
-			typeof setting.protocol === "string" && KNOWN_PROTOCOLS.has(setting.protocol)
-				? (setting.protocol as Protocol)
-				: config.defaultProtocol;
-		return { ...config, baseUrl, defaultProtocol: protocol };
-	});
-}
-
 export async function main(): Promise<void> {
 	const config = loadConfig();
 	const codexWebSockets = process.env.SWITCHYARD_CODEX_WEBSOCKETS === "1";
@@ -64,7 +32,7 @@ export async function main(): Promise<void> {
 	const supervisor = createMihomoSupervisor({ dataDir: config.dataDir });
 	const settings = createEgressSettings({ db, secrets, supervisor });
 	const egress = createEgressRouter({ routes: settings.routes, nodes: supervisor.nodes });
-	const executors = createExecutors(effectiveProviderConfigs(db), [
+	const executors = createExecutors(db, [
 		createAntigravityExecutor(),
 		createClaudeCodeExecutor(),
 		createCodexExecutor(),
@@ -110,7 +78,6 @@ export async function main(): Promise<void> {
 		stopSampler();
 		await app.close();
 		await supervisor.stop();
-		await recorder.flush();
 		db.close();
 		process.exit(0);
 	};

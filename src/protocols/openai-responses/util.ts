@@ -12,6 +12,17 @@ export const num = (value: unknown): number | null =>
 	typeof value === "number" && Number.isFinite(value) ? value : null;
 export const bool = (value: unknown): boolean => value === true;
 
+export function statelessRequest(body: unknown): Rec {
+	const request = rec(body);
+	if (request.previous_response_id != null) {
+		throw new Error("previous_response_id is not supported by this adapter; send the full input instead");
+	}
+	if (rec(request.tool_choice).type === "allowed_tools") {
+		throw new Error("tool_choice.type=allowed_tools is not supported by this adapter");
+	}
+	return request;
+}
+
 export function parseJson(data: string): Rec | null {
 	const trimmed = data.trim();
 	if (trimmed === "" || trimmed === "[DONE]") return null;
@@ -206,14 +217,4 @@ export function usageNumber(usage: Rec, path: string): number | null {
 
 export function usageObject(value: unknown): Rec {
 	return rec(value);
-}
-
-const requestByContext = new WeakMap<TranslateContext, Rec>();
-
-export function stashRequest(ctx: TranslateContext, body: unknown): void {
-	requestByContext.set(ctx, rec(body));
-}
-
-export function stashedRequest(ctx: TranslateContext): Rec {
-	return requestByContext.get(ctx) ?? {};
 }

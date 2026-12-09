@@ -38,8 +38,7 @@ export const ALL_MODELS_KEY = "(all models)";
 export type UsageCost = {
 	// Estimated USD; null when no priced model contributed tokens.
 	usd: number | null;
-	// Tokens left out of the estimate: unclassified always, plus every token
-	// bucket of models with no known price.
+	// Tokens left out of the estimate: unclassified or missing a known rate.
 	unpricedTokens: number;
 };
 

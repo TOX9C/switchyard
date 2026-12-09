@@ -75,10 +75,76 @@ test("quota snapshots distinguish stale pools from enabled accounts with no samp
 	for (const pool of body.pools) {
 		const stale = pool.pool === "old" || pool.pool === "reset";
 		assert.equal(NOW >= pool.staleAt, stale);
-		if (stale) assert.equal(pool.emptyAt, null);
+		if (stale) {
+			assert.equal(pool.accountCount, 0);
+			assert.equal(pool.emptyAt, null);
+		}
 	}
 	await app.close();
 	db.close();
+});
+
+test("current quota ignores disabled, deleted, mismatched and stale windows but history retains them", async (t) => {
+	const { app, db } = buildApp();
+	t.after(async () => { await app.close(); db.close(); });
+	const pool = "claude-code:5-hour";
+	const hour = 3_600_000;
+	const add = (id: string, at: number, resetAt: number, model: string | null = null) => {
+		insertQuotaSamples(db, "claude-code", id, at, [{ pool, model, usedFraction: 1, remaining: 0, limit: null, resetAt }]);
+	};
+	upsertProviderForTest(db, "codex");
+	upsertAccount(db, { id: "off", provider: "claude-code", label: "Off", secret: "sealed", enabled: false });
+	upsertAccount(db, { id: "stale", provider: "claude-code", label: "Stale", secret: "sealed" });
+	upsertAccount(db, { id: "moved", provider: "codex", label: "Moved", secret: "sealed" });
+	for (const id of ["off", "deleted", "moved"]) add(id, NOW - 120_000, NOW + hour);
+	add("stale", NOW - 3 * hour, NOW + hour);
+	add("claude-code--main--oauth", NOW - 120_000, NOW, "elapsed");
+	add("claude-code--main--oauth", NOW - 3 * hour, NOW + hour, "old");
+	add("claude-code--main--oauth", NOW + 1, NOW + hour);
+
+	const body = (await app.inject("/api/quota")).json();
+	assert.deepEqual(body.accounts.map((a: { accountId: string }) => a.accountId), ["claude-code--main--oauth", "moved", "stale"]);
+	assert.equal(body.accounts[0].windows.length, 2);
+	assert.deepEqual(body.accounts[2].windows, []);
+	const current = body.pools.find((p: { pool: string }) => p.pool === pool);
+	assert.equal(current.accountCount, 1);
+	assert.equal(current.remainingFraction, 0.6);
+	assert.equal(current.staleAt, NOW + hour);
+	assert.equal(current.burnPerHour, null);
+	const series = (await app.inject(`/api/quota/series?providerId=claude-code&pool=${pool}&hours=4`)).json();
+	assert.ok(series.points.some((p: { accountCount: number; share: number }) => p.accountCount === 5 && p.share === 0));
+});
+
+test("pools stay visible as history after their last live contributors are removed", async (t) => {
+	const { app, db } = buildApp();
+	t.after(async () => { await app.close(); db.close(); });
+	const pool = "recorded";
+	const samples = (usedFraction: number) => [{ pool, model: null, usedFraction, remaining: null, limit: null, resetAt: NOW + 3_600_000 }];
+	const sampleAt = NOW - 10 * 60_000;
+	insertQuotaSamples(db, "claude-code", "claude-code--main--oauth", sampleAt, samples(0.75));
+	insertQuotaSamples(db, "claude-code", "deleted", sampleAt, samples(0.25));
+	insertQuotaSamples(db, "claude-code", "out-of-range", NOW - 31 * 24 * 3_600_000, [{ ...samples(0.5)[0]!, pool: "expired-history" }]);
+	insertQuotaSamples(db, "claude-code", "future", NOW + 1, [{ ...samples(0.5)[0]!, pool: "future-history" }]);
+	const before = (await app.inject("/api/quota")).json();
+	assert.equal(before.pools.find((p: { pool: string }) => p.pool === pool).accountCount, 1);
+	db.exec("UPDATE accounts SET enabled = 0");
+	const after = (await app.inject("/api/quota")).json();
+	assert.deepEqual(after.accounts, []);
+	assert.deepEqual(after.pools.map((p: { pool: string }) => p.pool), ["claude-code:5-hour", "claude-code:7-day", "recorded"]);
+	const history = after.pools.find((p: { pool: string }) => p.pool === pool);
+	assert.ok(history, "a pool with retained samples must still be discoverable");
+	assert.equal(history.accountCount, 0);
+	assert.equal(history.latestAt, sampleAt);
+	assert.ok(history.staleAt <= NOW);
+	assert.equal(history.burnPerHour, null);
+	assert.equal(history.emptyAt, null);
+	assert.equal(history.nextResetAt, null);
+	assert.deepEqual(history.accounts, []);
+	const { points } = (await app.inject(`/api/quota/series?providerId=claude-code&pool=${pool}&hours=1`)).json();
+	assert.deepEqual(points.at(-1), { at: NOW, share: 0.5, accountCount: 2 });
+	db.exec("DELETE FROM providers WHERE id = 'claude-code'");
+	const removed = (await app.inject("/api/quota")).json();
+	assert.deepEqual(removed.pools, after.pools);
 });
 
 test("POST /api/quota/refresh runs the sampler and returns fresh data", async () => {

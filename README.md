@@ -15,20 +15,36 @@ both MIT.
   Switchyard never falls back to a different provider or model.
 - **Cache-friendly stickiness.** A conversation stays on the same account for
   5 minutes (configurable), so the provider's prompt cache keeps working.
+  A full slot alone never moves the binding. Permissive policies can use
+  another key for that request; strict affinity waits for the original key.
 - **Soonest-reset-first routing.** Otherwise it picks the account whose quota
   resets soonest, then the one used least recently. Empty accounts go last.
 - **Account health.** Broken accounts are switched off automatically, you get
   a notification, and they come back on their own once they work again.
+- **OAuth credentials.** Inference, model discovery, and quota sampling share
+  pending token refresh and Antigravity project discovery for the same saved
+  credential. Discovery rechecks the saved version before each Antigravity
+  call. A caller deadline or HTTP disconnect stops that caller's wait, not
+  the shared work, which has its own 30-second deadline. A request that times
+  out waiting for credentials does not bench the model.
 - **Quota management.** Startup, the 30-minute schedule, and manual refresh
   share one sampler; a manual refresh joins a running batch. History is kept
-  for 30 days. Windows older than two hours or past their reported reset are
-  stale; missing or stale snapshots are not reported as current exhaustion.
+  for 30 days, including samples from disabled or deleted accounts. Current
+  capacity, forecasts, and routing signals use enabled providers/accounts and
+  windows sampled within two hours that have not reached their reported reset.
+  A pool without current contributors remains visible as history, with unknown live capacity.
 - **Usage.** Requests and tokens by provider, model, and account. The rolling
   24-hour report uses finished calls by start time; it excludes cancellations
   and lists pre-account routing rejections separately from account failures.
-  Log payload eviction does not remove the call rows used by this report.
+  Terminal call metadata and both rollups commit together. Log payload eviction
+  does not remove the call rows used by this report. USD figures are estimates
+  at current configured rates, not billed spend; unknown token rates are omitted
+  and surfaced as unpriced.
+  A pricing refresh needs at least one usable feed rate before replacing stored feed prices.
+  A terminal write failure closes an already-started stream without replaying the upstream request.
 - **Retries.** Temporary failures can rotate keys for up to ten minutes.
   The budget caps waits and new attempts, not a generation already underway.
+  Disabling a provider or model blocks new attempts, including queued retries.
 
 ## Running it
 
@@ -54,11 +70,10 @@ npm run typecheck
 
 Docker: `deploy/compose.prod.yml` runs production on `127.0.0.1:20128` against
 the existing `switchyard-data` volume; `deploy/compose.dev.yml` runs a
-rehearsal copy on `127.0.0.1:20129`. On first start the container entrypoint
-reads or generates `switchyard-secret.key` in the data dir and, when it finds
-the old `direct.sqlite` plus `secret.key`, imports them once into
-`switchyard.db`. `docs/cutover.md` is the step-by-step production cutover and
-rollback runbook.
+rehearsal copy on `127.0.0.1:20129`. The container entrypoint reads or generates
+`switchyard-secret.key`, then imports legacy data into a fresh destination or
+resumes a pending import. It does not replay into an existing install.
+`docs/cutover.md` covers cutover, ambiguous import state, and rollback.
 
 Codex browser sign-in finishes automatically from a browser on the Switchyard
 host. Keep the dashboard open while signing in with OpenAI, which redirects to
@@ -73,6 +88,30 @@ Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
 `GET /v1/models` lists enabled models. A request for an explicitly disabled
 model returns `404`, even if the client still has it in its local catalog.
+New API-key providers and endpoint/protocol edits take effect without a
+restart. A route change clears cooldowns and discovered models from the old
+destination but preserves explicit disables. Use **Sync models** to refresh
+the dashboard catalog. In-flight attempts may finish without updating the new
+route's cooldowns; queued work on the old route returns `503`. Fixed adapters
+such as Codex and Claude Code ignore DB endpoint and protocol overrides.
+
+Cross-protocol Responses adapters reject `previous_response_id` and
+`tool_choice.type=allowed_tools` instead of dropping those restrictions.
+Send full input for Codex or xAI over HTTP; Codex response IDs can continue a
+turn on the same WebSocket. Gemini adapters reject `parallel_tool_calls: false`
+when they would otherwise enable tools.
+
+Concurrent catalog requests share discovery. Only a typed transient failure or
+the 30-second discovery deadline can reuse a catalog for the same executor,
+account and sealed credential, for at most 30 minutes after the last success.
+Authentication, permanent and unclassified failures discard the old catalog.
+Provider, account, and model switches take effect even with cached catalogs.
+
+The Logs dashboard keeps the last complete window if page offsets shift twice
+during a refresh. It reconciles live updates and only shows detail for the
+selected call. `GET /api/logs?countOnly=true` returns `{ total }` without
+loading rows or filter options; it accepts the same filters as the log list.
+`GET /api/providers?countOnly=true` returns the number of connected providers.
 
 Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `tokens` and legacy exports with flat token fields. Switchyard uses a valid
@@ -158,6 +197,16 @@ Run **Sync models** for NVIDIA to add the media models to the Providers catalog.
 Enable `google/gemma-3-12b-it` before using the vision tool. Tools honor model
 routing switches and accept only cataloged models with the matching capability.
 Base64 audio/image input is limited to 16 MiB and is omitted from call artifacts.
+
+## Call log storage
+
+Call metadata is recorded in SQLite even if a payload is omitted. Payloads are
+prepared in the background and may be dropped when the recorder queue is full.
+`logs.retentionBytes` caps compressed artifact storage (including failures);
+`0` disables artifact storage. The recorder queues background retention at startup
+and after committed retention setting changes, even without traffic. Evicting a
+payload does not delete call or attempt metadata. Failed calls still have a separate
+metadata age limit.
 
 ## Layout
 

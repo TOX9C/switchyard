@@ -4,6 +4,7 @@ import { credentialFor, type CredentialStoreDeps } from "../credentials/store.ts
 import { directFetch, type UpstreamFetch } from "../net/egress.ts";
 import { defaultOAuthFetch, type OAuthFetch } from "../oauth/http.ts";
 import { listAccountsByProvider } from "../storage/accounts.ts";
+import { getProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { readAntigravityQuota } from "./antigravity.ts";
 import { readClaudeCodeQuota } from "./claude-code.ts";
@@ -92,7 +93,8 @@ function readerFor(provider: string): ((ctx: Parameters<QuotaReader>[0]) => Prom
 
 export function quotaAccounts(db: DatabaseSync, providerId?: string): Account[] {
 	const providers = providerId === undefined ? Object.keys(READERS) : Object.keys(READERS).filter((p) => p === providerId);
-	return providers.flatMap((provider) => listAccountsByProvider(db, provider).filter((account) => account.enabled));
+	return providers.flatMap((provider) => getProvider(db, provider)?.enabled
+		? listAccountsByProvider(db, provider).filter((account) => account.enabled) : []);
 }
 
 export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {

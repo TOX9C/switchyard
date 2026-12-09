@@ -47,6 +47,7 @@ export type AppDeps = PipelineDeps & {
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	const app = buildServer({ allowedHosts: deps.allowedHosts ?? [] });
+	app.addHook("onClose", () => deps.recorder.close());
 	const pipeline = deps.pipeline ?? createPipeline(deps);
 	if (deps.codexWebSockets === true) installCodexWebSockets(app, deps.db, pipeline, deps.allowedHosts ?? [], deps.codexSocket);
 	await app.register(v1Routes(pipeline));
@@ -85,7 +86,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 			...(now === undefined ? {} : { now }),
 		}),
 	);
-	await app.register(settingsRoutes({ db: deps.db, ...(now === undefined ? {} : { now }) }));
+	await app.register(settingsRoutes({
+		db: deps.db,
+		reconcileRetention: deps.recorder.reconcileRetention,
+		...(now === undefined ? {} : { now }),
+	}));
 	if (deps.network !== undefined) await app.register(egressRoutes(deps.network.settings, deps.network.supervisor));
 	await app.register(
 		oauthRoutes({

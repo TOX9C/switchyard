@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createCipheriv, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { listAccountsByProvider } from "../../src/storage/accounts.ts";
 import { listProviders } from "../../src/storage/providers.ts";
+import { openDb } from "../../src/storage/db.ts";
 import { loadSecretBox } from "../../src/storage/secrets.ts";
-import { getSetting } from "../../src/storage/settings.ts";
+import { getSetting, putSetting } from "../../src/storage/settings.ts";
 import { runImport } from "../../scripts/import-switchyard/main.ts";
 
 const OLD_SCHEMA_SQL = readFileSync(
@@ -19,6 +21,26 @@ const OLD_SCHEMA_SQL = readFileSync(
 
 const OLD_KEY = Buffer.alloc(32, 7);
 const NEW_KEY_B64 = Buffer.alloc(32, 11).toString("base64");
+const IMPORT_CLI = fileURLToPath(new URL("../../scripts/import-switchyard/main.ts", import.meta.url));
+
+function startup(dir: string) {
+	return spawnSync(process.execPath, [IMPORT_CLI, "--startup", dir], {
+		env: { ...process.env, SWITCHYARD_SECRET_KEY: NEW_KEY_B64 },
+		encoding: "utf8",
+	});
+}
+
+function startupFixture(t: TestContext) {
+	const dir = mkdtempSync(join(tmpdir(), "switchyard-startup-import-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const fromDb = join(dir, "direct.sqlite");
+	const dbPath = join(dir, "switchyard.db");
+	const keyPath = join(dir, "secret.key");
+	const pendingPath = `${dbPath}.import-pending`;
+	buildOldDb(fromDb);
+	writeFileSync(keyPath, OLD_KEY, { mode: 0o600 });
+	return { dir, fromDb, dbPath, keyPath, pendingPath };
+}
 
 function oldSeal(plain: string): string {
 	const iv = randomBytes(12);
@@ -111,14 +133,15 @@ function dumpTables(dbPath: string): Record<string, unknown> {
 	return out;
 }
 
-test("imports providers, accounts and credentials from the old database", () => {
+test("imports providers, accounts and credentials from the old database", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-import-"));
 	try {
 		const oldDb = join(dir, "old.db");
 		const toDir = join(dir, "new-data");
 		buildOldDb(oldDb);
 
-		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
+		const counts = await runImport({ fromDb: oldDb, toDir, env: env() });
+		assert.ok(counts);
 		// "amd" is a dropped provider: its provider row, config and both
 		// credential rows are skipped; usage history still imports verbatim.
 		assert.deepEqual(counts.providers, { total: 3, inserted: 2, unchanged: 0, skipped: 1 });
@@ -183,22 +206,22 @@ test("imports providers, accounts and credentials from the old database", () => 
 	}
 });
 
-test("running the import twice changes nothing", () => {
+test("repeat import is a no-op even after an operator changes imported data", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-import-"));
 	try {
 		const oldDb = join(dir, "old.db");
 		const toDir = join(dir, "new-data");
 		buildOldDb(oldDb);
 
-		runImport({ fromDb: oldDb, toDir, env: env() });
+		await runImport({ fromDb: oldDb, toDir, env: env() });
 		const dbPath = join(toDir, "switchyard.db");
+		const db = new DatabaseSync(dbPath);
+		db.exec("UPDATE providers SET label = 'Operator NVIDIA', enabled = 0 WHERE id = 'nvidia'");
+		putSetting(db, "provider_alias.agy", "operator-choice");
+		db.close();
 		const before = dumpTables(dbPath);
 
-		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
-		assert.deepEqual(counts.providers.inserted, 0);
-		assert.deepEqual(counts.accounts.inserted, 0);
-		assert.deepEqual(counts.accounts.unchanged, 3);
-		assert.equal(counts.settings.written, 0);
+		assert.equal(await runImport({ fromDb: oldDb, toDir, env: {} }), null);
 
 		const after = dumpTables(dbPath);
 		assert.deepEqual(after, before);
@@ -207,7 +230,7 @@ test("running the import twice changes nothing", () => {
 	}
 });
 
-test("imports quota_history into quota_samples", () => {
+test("imports quota_history into quota_samples", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-import-quota-"));
 	try {
 		const oldDb = join(dir, "old.db");
@@ -226,7 +249,8 @@ test("imports quota_history into quota_samples", () => {
 		ins.run("opencode:monthly", "missing/conn", t2, 0.9);
 		old.close();
 
-		const counts = runImport({ fromDb: oldDb, toDir, env: env() });
+		const counts = await runImport({ fromDb: oldDb, toDir, env: env() });
+		assert.ok(counts);
 		assert.deepEqual(counts.quota, { total: 3, inserted: 2, skippedNoAccount: 1 });
 
 		const db = new DatabaseSync(join(toDir, "switchyard.db"), { readOnly: true });
@@ -257,9 +281,7 @@ test("imports quota_history into quota_samples", () => {
 		]);
 		db.close();
 
-		// Re-running keeps the same rows (INSERT OR IGNORE on the unique key).
-		const again = runImport({ fromDb: oldDb, toDir, env: env() });
-		assert.deepEqual(again.quota, { total: 3, inserted: 0, skippedNoAccount: 1 });
+		assert.equal(await runImport({ fromDb: oldDb, toDir, env: env() }), null);
 		const db2 = new DatabaseSync(join(toDir, "switchyard.db"), { readOnly: true });
 		const n = (db2.prepare("SELECT COUNT(*) AS n FROM quota_samples").get() as { n: number }).n;
 		db2.close();
@@ -267,4 +289,177 @@ test("imports quota_history into quota_samples", () => {
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("startup retries a rolled-back import without changing the legacy files", (t) => {
+	const { dir, fromDb, dbPath, keyPath, pendingPath } = startupFixture(t);
+	const old = new DatabaseSync(fromDb);
+	old.exec("UPDATE credentials SET secret = 'invalid' WHERE key = 'nvidia/main/key-b'");
+	old.close();
+	const brokenLegacy = readFileSync(fromDb);
+	const failed = startup(dir);
+	assert.equal(failed.status, 1, failed.stderr);
+	assert.match(failed.stderr, /unrecognized old sealed secret format/);
+	assert.deepEqual(readFileSync(fromDb), brokenLegacy);
+	assert.ok(existsSync(pendingPath));
+	const tables = dumpTables(dbPath);
+	assert.deepEqual(tables.providers, []);
+	assert.deepEqual(tables.accounts, []);
+	assert.deepEqual(tables.settings, []);
+
+	const repair = new DatabaseSync(fromDb);
+	repair.prepare("UPDATE credentials SET secret = ? WHERE key = 'nvidia/main/key-b'").run(oldSeal("nvapi-secret-b"));
+	repair.close();
+	const legacy = readFileSync(fromDb);
+	const retried = startup(dir);
+	assert.equal(retried.status, 0, retried.stderr);
+	assert.match(retried.stdout, /import-switchyard summary/);
+	assert.equal(existsSync(pendingPath), false);
+	assert.deepEqual(readFileSync(fromDb), legacy);
+	assert.deepEqual(readFileSync(keyPath), OLD_KEY);
+	const db = new DatabaseSync(dbPath, { readOnly: true });
+	assert.equal(listAccountsByProvider(db, "nvidia").length, 2);
+	db.close();
+});
+
+test("startup cannot resume an interrupted explicit import from a different source", async (t) => {
+	const { dir, fromDb, dbPath } = startupFixture(t);
+	const explicitSource = join(dir, "alternate.sqlite");
+	buildOldDb(explicitSource);
+	using old = new DatabaseSync(explicitSource);
+	old.exec("UPDATE credentials SET secret = 'invalid' WHERE key = 'nvidia/main/key-b'");
+	await assert.rejects(runImport({ fromDb: explicitSource, toDir: dir, env: env() }), /unrecognized old sealed secret/);
+	const wrongSource = startup(dir);
+	assert.equal(wrongSource.status, 1, wrongSource.stderr);
+	assert.match(wrongSource.stderr, /pending.*different source/);
+	assert.deepEqual(dumpTables(dbPath).providers, []);
+	assert.ok(existsSync(fromDb));
+	old.prepare("UPDATE credentials SET secret = ? WHERE key = 'nvidia/main/key-b'").run(oldSeal("nvapi-secret-b"));
+	assert.equal((await runImport({ fromDb: explicitSource, toDir: dir, env: env() }))?.accounts.inserted, 3);
+});
+
+test("startup handles interruption before database creation and after SQLite commit", async (t) => {
+	const { dir, fromDb, dbPath, keyPath, pendingPath } = startupFixture(t);
+	// Ownership was published with its input paths, but no target exists yet.
+	mkdirSync(pendingPath);
+	const fromLogs = join(dir, "logs.sqlite");
+	writeFileSync(join(pendingPath, "inputs.json"), JSON.stringify({ fromDb, fromLogs, logsRequired: false }));
+	new DatabaseSync(fromLogs).close();
+	const withLogs = runImport({ fromDb, fromLogs, toDir: dir, env: env() });
+	await assert.rejects(withLogs, /started without a logs database/);
+	const first = startup(dir);
+	assert.equal(first.status, 0, first.stderr);
+	assert.match(first.stdout, /import-switchyard summary/);
+	const db = new DatabaseSync(dbPath);
+	db.exec("UPDATE providers SET label = 'Operator NVIDIA', enabled = 0 WHERE id = 'nvidia'");
+	db.close();
+	const before = dumpTables(dbPath);
+
+	// SQLite committed but marker cleanup did not run. No legacy key available.
+	mkdirSync(pendingPath);
+	rmSync(keyPath);
+	for (let i = 0; i < 2; i++) {
+		const again = startup(dir);
+		assert.equal(again.status, 0, again.stderr);
+		assert.doesNotMatch(again.stdout, /import-switchyard summary/);
+		assert.deepEqual(dumpTables(dbPath), before);
+		assert.equal(existsSync(pendingPath), false);
+	}
+});
+
+test("startup preserves an unmarked settings-only install without a legacy key", (t) => {
+	const { dir, dbPath, keyPath, pendingPath } = startupFixture(t);
+	const db = openDb(dbPath);
+	putSetting(db, "provider_alias.agy", "operator-choice");
+	db.close();
+	const before = dumpTables(dbPath);
+	rmSync(keyPath);
+	const result = startup(dir);
+	assert.equal(result.status, 0, result.stderr);
+	assert.doesNotMatch(result.stdout, /import-switchyard summary/);
+	assert.deepEqual(dumpTables(dbPath), before);
+	assert.equal(existsSync(pendingPath), false);
+});
+
+test("startup refuses an unmarked schema-only target while legacy data is present", (t) => {
+	const { dir, fromDb, dbPath, pendingPath } = startupFixture(t);
+	openDb(dbPath).close();
+	const before = readFileSync(dbPath);
+	const result = startup(dir);
+	assert.equal(result.status, 1, result.stderr);
+	assert.match(result.stderr, /unmarked.*schema-only/);
+	assert.deepEqual(readFileSync(dbPath), before);
+	assert.equal(existsSync(pendingPath), false);
+
+	rmSync(fromDb);
+	const noLegacy = startup(dir);
+	assert.equal(noLegacy.status, 0, noLegacy.stderr);
+	assert.deepEqual(readFileSync(dbPath), before);
+});
+
+test("startup does not import over data in an incomplete marked target", (t) => {
+	const { dir, dbPath, pendingPath } = startupFixture(t);
+	mkdirSync(pendingPath);
+	const db = openDb(dbPath);
+	putSetting(db, "provider_alias.agy", "operator-choice");
+	db.close();
+	const before = dumpTables(dbPath);
+	const result = startup(dir);
+	assert.equal(result.status, 1, result.stderr);
+	assert.match(result.stderr, /pending.*contains data/);
+	assert.deepEqual(dumpTables(dbPath), before);
+	assert.ok(existsSync(pendingPath));
+});
+
+test("startup does not start fresh when a pending import loses its source", (t) => {
+	const { dir, fromDb, dbPath, pendingPath } = startupFixture(t);
+	mkdirSync(pendingPath);
+	rmSync(fromDb);
+	const result = startup(dir);
+	assert.equal(result.status, 1, result.stderr);
+	assert.match(result.stderr, /legacy database.*missing/);
+	assert.ok(existsSync(pendingPath));
+	assert.equal(existsSync(dbPath), false);
+});
+
+test("startup refuses to finish a pending import after its legacy logs disappear", (t) => {
+	const { dir, fromDb, dbPath, pendingPath } = startupFixture(t);
+	const logsPath = join(dir, "logs.sqlite");
+	new DatabaseSync(logsPath).close();
+	using old = new DatabaseSync(fromDb);
+	old.exec("UPDATE credentials SET secret = 'invalid' WHERE key = 'nvidia/main/key-b'");
+	const first = startup(dir);
+	assert.match(first.stderr, /unrecognized old sealed secret/);
+	old.prepare("UPDATE credentials SET secret = ? WHERE key = 'nvidia/main/key-b'").run(oldSeal("nvapi-secret-b"));
+	rmSync(logsPath);
+	const retried = startup(dir);
+	assert.equal(retried.status, 1, retried.stderr);
+	assert.match(retried.stderr, /legacy logs.*missing/);
+	assert.ok(existsSync(pendingPath));
+	assert.deepEqual(dumpTables(dbPath).providers, []);
+});
+
+test("startup does not claim a new data directory without legacy data", (t) => {
+	const { dir, fromDb, dbPath, pendingPath } = startupFixture(t);
+	rmSync(fromDb);
+	const result = startup(dir);
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(existsSync(pendingPath), false);
+	assert.equal(existsSync(dbPath), false);
+});
+
+test("an import with no legacy rows is still complete on the next startup", (t) => {
+	const { dir, fromDb, dbPath, keyPath } = startupFixture(t);
+	const old = new DatabaseSync(fromDb);
+	old.exec("DELETE FROM credentials; DELETE FROM connections; DELETE FROM providers");
+	old.close();
+	const first = startup(dir);
+	assert.equal(first.status, 0, first.stderr);
+	assert.match(first.stdout, /import-switchyard summary/);
+	assert.deepEqual(dumpTables(dbPath).providers, []);
+
+	rmSync(keyPath);
+	const again = startup(dir);
+	assert.equal(again.status, 0, again.stderr);
+	assert.doesNotMatch(again.stdout, /import-switchyard summary/);
 });

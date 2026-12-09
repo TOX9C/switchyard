@@ -7,6 +7,7 @@ import type { OAuthFetch } from "../oauth/http.ts";
 import { poolShareSeries, projectPools, type PoolProjection } from "../quota/project.ts";
 import { createQuotaSampler, quotaAccounts, type QuotaSampler, type QuotaSamplerDeps } from "../quota/sampler.ts";
 import { latestQuotaSamples, type QuotaSample } from "../quota/store.ts";
+import { isFreshQuotaWindow } from "../quota/types.ts";
 
 export type QuotaApiDeps = {
 	db: DatabaseSync;
@@ -34,7 +35,7 @@ export type QuotaAccountView = {
 	}>;
 };
 
-function accountViews(samples: QuotaSample[], db: DatabaseSync): QuotaAccountView[] {
+function accountViews(samples: QuotaSample[], db: DatabaseSync, now: number): QuotaAccountView[] {
 	const byAccount = new Map<string, QuotaSample[]>();
 	for (const s of samples) {
 		const list = byAccount.get(s.accountId) ?? [];
@@ -49,7 +50,7 @@ function accountViews(samples: QuotaSample[], db: DatabaseSync): QuotaAccountVie
 			providerId: rows[0]!.providerId,
 			label: account?.label ?? null,
 			latestAt: rows.reduce((m, s) => Math.max(m, s.at), 0),
-			windows: rows
+			windows: rows.filter((s) => isFreshQuotaWindow(s, now))
 				.map((s) => ({
 					pool: s.pool,
 					model: s.model === "" ? null : s.model,
@@ -87,10 +88,11 @@ function burnWindowMs(query: unknown): number {
 
 function snapshot(deps: QuotaApiDeps, burnMs: number): { now: number; accounts: QuotaAccountView[]; pools: PoolProjection[] } {
 	const now = (deps.now ?? (() => Date.now()))();
+	const latest = latestQuotaSamples(deps.db, now);
 	return {
 		now,
-		accounts: accountViews(latestQuotaSamples(deps.db), deps.db),
-		pools: projectPools(deps.db, now, burnMs),
+		accounts: accountViews(latest, deps.db, now),
+		pools: projectPools(deps.db, now, burnMs, latest),
 	};
 }
 

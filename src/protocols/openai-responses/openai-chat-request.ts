@@ -1,5 +1,5 @@
 // Ported from CLIProxyAPI internal/translator/openai/openai/responses @ 47f18e4
-import { arr, bool, callId, inputItems, num, qualifyToolName, rec, reasoningText, str, textOfParts, toolDescription, toolName, toolParameters, type Rec } from "./util.ts";
+import { arr, bool, callId, inputItems, num, qualifyToolName, rec, reasoningText, statelessRequest, str, textOfParts, toolDescription, toolName, toolParameters, type Rec } from "./util.ts";
 import type { TranslateContext } from "../types.ts";
 
 function messageContentToChat(content: unknown): unknown {
@@ -114,14 +114,12 @@ function toolChoice(body: Rec): unknown {
 		const namespace = str(c.namespace) || str(rec(c.function).namespace) || str(rec(c.custom).namespace);
 		return { type: "function", function: { name: namespace === "" ? name : qualifyToolName(namespace, name) } };
 	}
-	if (type === "allowed_tools" || type === "auto" || type === "none" || type === "required") {
-		return type === "auto" || type === "allowed_tools" ? "auto" : type;
-	}
+	if (type === "auto" || type === "none" || type === "required") return type;
 	return undefined;
 }
 
 export function requestToChat(body: unknown, ctx: TranslateContext): Rec {
-	const b = rec(body);
+	const b = statelessRequest(body);
 	const messages: Rec[] = [];
 	const instructions = str(b.instructions);
 	if (instructions !== "") messages.push({ role: "system", content: instructions });

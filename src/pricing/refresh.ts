@@ -2,6 +2,8 @@
 // Manual overrides are never overwritten; refresh rows are replaced wholesale
 // so dropped upstream prices disappear on the next refresh.
 import type { DatabaseSync } from "node:sqlite";
+import { LIVE_CALL_ID_PREFIX, qualifiedModelName, upstreamModelFromCall } from "../domain/ids.ts";
+import { withTransaction } from "../storage/db.ts";
 import { priceKeys, type ModelPrice } from "./pricing.ts";
 
 export const MODELS_DEV_URL = "https://models.dev/api.json";
@@ -36,7 +38,7 @@ const COST_FIELDS: ReadonlyArray<readonly [string, keyof ModelPrice]> = [
 ];
 
 function costToPrice(cost: Record<string, unknown> | undefined): ModelPrice | null {
-	if (cost === undefined || typeof cost !== "object") return null;
+	if (cost == null || typeof cost !== "object") return null;
 	const price: ModelPrice = {};
 	for (const [field, key] of COST_FIELDS) {
 		const value = cost[field];
@@ -74,16 +76,31 @@ function bareId(model: string): string {
 	return slash >= 0 ? model.slice(slash + 1) : model;
 }
 
+function feedDocument(raw: unknown): ModelsDevDoc {
+	const record = (value: unknown): value is Record<string, unknown> =>
+		typeof value === "object" && value !== null && !Array.isArray(value);
+	if (!record(raw) || Object.values(raw).some((p) => !record(p) ||
+		(p.models !== undefined && (!record(p.models) || Object.values(p.models).some((m) => !record(m)))))) {
+		throw new Error("Invalid models.dev price feed");
+	}
+	return raw as ModelsDevDoc;
+}
+
 function docIndex(doc: ModelsDevDoc): Map<string, Array<{ provider: string; model: string }>> {
 	const index = new Map<string, Array<{ provider: string; model: string }>>();
+	let hasPrice = false;
 	for (const [provider, entry] of Object.entries(doc)) {
-		for (const model of Object.keys(entry.models ?? {})) {
+		if (provider.trim() === "") continue;
+		for (const [model, info] of Object.entries(entry.models ?? {})) {
+			if (model.trim() === "") continue;
+			hasPrice ||= costToPrice(info.cost) !== null;
 			const key = model.toLowerCase();
 			const list = index.get(key) ?? [];
 			list.push({ provider, model });
 			index.set(key, list);
 		}
 	}
+	if (!hasPrice) throw new Error("Invalid models.dev price feed: no usable rates");
 	return index;
 }
 
@@ -104,7 +121,7 @@ function candidates(model: string): string[] {
 	return [...new Set(out)];
 }
 
-function pickPrice(doc: ModelsDevDoc, index: Map<string, Array<{ provider: string; model: string }>>, model: string): { key: string; price: ModelPrice } | null {
+function pickPrice(doc: ModelsDevDoc, index: Map<string, Array<{ provider: string; model: string }>>, model: string): ModelPrice | null {
 	for (const pass of [true, false]) {
 		for (const candidate of candidates(model)) {
 			const hits = index.get(candidate) ?? [];
@@ -117,64 +134,53 @@ function pickPrice(doc: ModelsDevDoc, index: Map<string, Array<{ provider: strin
 			});
 			const hit = pool[0]!;
 			const price = costToPrice(doc[hit.provider]?.models?.[hit.model]?.cost);
-			if (price !== null) return { key: `${hit.provider}/${hit.model}`, price };
+			if (price !== null) return price;
 		}
 	}
 	return null;
 }
 
-export function modelsInUse(db: DatabaseSync): string[] {
-	const rows = db
-		.prepare("SELECT DISTINCT model FROM daily_usage WHERE model <> '' UNION SELECT DISTINCT model FROM calls WHERE model <> ''")
-		.all() as Array<Record<string, unknown>>;
-	return rows.map((row) => String(row.model)).sort();
+function modelsInUse(db: DatabaseSync): Map<string, { provider: string; model: string }> {
+	const rows = db.prepare(`
+		SELECT DISTINCT provider_id AS provider, model, 0 AS qualified FROM daily_usage WHERE model <> ''
+		UNION ALL
+		SELECT DISTINCT provider, model, instr(id, ?) = 1 AS qualified FROM calls WHERE model <> ''
+	`).iterate(LIVE_CALL_ID_PREFIX);
+	const models = new Map<string, { provider: string; model: string }>();
+	for (const row of rows) {
+		const provider = String(row.provider);
+		const model = upstreamModelFromCall(provider, String(row.model), row.qualified === 1);
+		if (model !== "") models.set(qualifiedModelName(provider, model), { provider, model });
+	}
+	return models;
 }
-
-const upsert = `
-	INSERT INTO pricing_overrides(model, input, cache_read, cache_write, output, reasoning, source, updated_at)
-	VALUES(?, ?, ?, ?, ?, ?, 'refresh', ?)
-	ON CONFLICT(model) DO UPDATE SET
-		input = excluded.input,
-		cache_read = excluded.cache_read,
-		cache_write = excluded.cache_write,
-		output = excluded.output,
-		reasoning = excluded.reasoning,
-		source = 'refresh',
-		updated_at = excluded.updated_at
-	WHERE pricing_overrides.source <> 'manual'
-`;
 
 export async function refreshPrices(db: DatabaseSync, fetchImpl: PricingFetch, now: number): Promise<RefreshResult> {
 	const res = await fetchImpl(MODELS_DEV_URL);
 	if (!res.ok) throw new Error(`models.dev fetch failed: HTTP ${res.status}`);
-	const doc = (await res.json()) as ModelsDevDoc;
+	const doc = feedDocument(await res.json());
 	const index = docIndex(doc);
-	const models = modelsInUse(db);
-	const manual = new Set(
-		(db.prepare("SELECT model FROM pricing_overrides WHERE source = 'manual'").all() as Array<Record<string, unknown>>).map(
-			(row) => String(row.model),
-		),
-	);
-	const stmt = db.prepare(upsert);
-	const pricedModels: string[] = [];
-	let priced = 0;
-	let unpriced = 0;
-	let keptManual = 0;
-	for (const model of models) {
-		// A manual override on any lookup key for this model wins outright.
-		if (priceKeys(model).some((key) => manual.has(key))) {
-			keptManual += 1;
-			continue;
+	const fetchedAt = now === 0 ? "" : new Date(now).toISOString();
+	return withTransaction(db, () => {
+		const models = modelsInUse(db);
+		const manual = new Set(db.prepare("SELECT model FROM pricing_overrides WHERE source = 'manual'").all().map((row) => String(row.model)));
+		db.exec("DELETE FROM pricing_overrides WHERE source = 'refresh'");
+		const insert = db.prepare(`INSERT INTO pricing_overrides(model, input, cache_read, cache_write, output, reasoning, source, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, 'refresh', ?)`);
+		const pricedModels: string[] = [];
+		let keptManual = 0;
+		for (const key of [...models.keys()].sort()) {
+			const { provider, model } = models.get(key)!;
+			if (priceKeys(key, model).some((candidate) => manual.has(candidate))) {
+				keptManual++;
+				continue;
+			}
+			const p = costToPrice(doc[provider]?.models?.[model]?.cost) ?? pickPrice(doc, index, model);
+			if (p == null) continue;
+			insert.run(key, p.input ?? null, p.cacheRead ?? null, p.cacheWrite ?? null, p.output ?? null, p.reasoning ?? null, now);
+			pricedModels.push(key);
 		}
-		const hit = pickPrice(doc, index, model);
-		if (hit === null) {
-			unpriced += 1;
-			continue;
-		}
-		const p = hit.price;
-		stmt.run(model, p.input ?? null, p.cacheRead ?? null, p.cacheWrite ?? null, p.output ?? null, p.reasoning ?? null, now);
-		priced += 1;
-		pricedModels.push(model);
-	}
-	return { fetchedAt: now === 0 ? "" : new Date(now).toISOString(), checked: models.length, priced, unpriced, keptManual, models: pricedModels };
+		return { fetchedAt, checked: models.size, priced: pricedModels.length,
+			unpriced: models.size - pricedModels.length - keptManual, keptManual, models: pricedModels };
+	});
 }

@@ -1,5 +1,5 @@
 // Ported from CLIProxyAPI internal/translator/claude/openai/responses @ 47f18e4
-import { arr, bool, callId, inputItems, num, qualifyToolName, rec, reasoningText, sanitizeToolName, str, textOfParts, toolDescription, toolName, toolParameters, type Rec } from "./util.ts";
+import { arr, bool, callId, inputItems, num, qualifyToolName, rec, reasoningText, sanitizeToolName, statelessRequest, str, textOfParts, toolDescription, toolName, toolParameters, type Rec } from "./util.ts";
 import type { TranslateContext } from "../types.ts";
 
 function sanitizeClaudeID(id: string): string {
@@ -98,7 +98,7 @@ function claudeToolChoice(body: Rec, toolCount: number): Rec | undefined {
 	const type = str(c.type);
 	if (type === "none") return { type: "none" };
 	if (type === "required" || type === "any") return { type: "any" };
-	if (type === "auto" || type === "allowed_tools") return { type: "auto" };
+	if (type === "auto") return { type: "auto" };
 	if (type === "function" || type === "custom") {
 		const name = str(rec(c.function).name) || str(rec(c.custom).name) || str(c.name);
 		const namespace = str(c.namespace) || str(rec(c.function).namespace) || str(rec(c.custom).namespace);
@@ -116,7 +116,7 @@ function thinkingConfig(effort: string): { thinking?: Rec; output_config?: Rec }
 }
 
 export function requestToClaude(body: unknown, ctx: TranslateContext): Rec {
-	const b = rec(body);
+	const b = statelessRequest(body);
 	const system: Rec[] = [];
 	const messages: Rec[] = [];
 	let pendingRole = "";
@@ -210,7 +210,7 @@ export function requestToClaude(body: unknown, ctx: TranslateContext): Rec {
 	flush();
 
 	const tools = collectClaudeTools(b);
-	const choice = claudeToolChoice(b, tools.length);
+	const choice = claudeToolChoice(b, tools.length) ?? (tools.length > 0 && b.parallel_tool_calls === false ? { type: "auto" } : undefined);
 	const out: Rec = {
 		model: ctx.model,
 		max_tokens: num(b.max_output_tokens) ?? (ctx.model.toLowerCase().includes("fable") ? 64000 : 32000),

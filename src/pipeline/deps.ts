@@ -3,9 +3,10 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Account } from "../domain/account.ts";
 import type { AccountId, ModelId, ProviderId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
-import type { Executor } from "../providers/types.ts";
+import type { ExecutorRegistry } from "../providers/registry.ts";
 import { latestQuotaSamples } from "../quota/store.ts";
 import { windowCovers } from "../quota/resets.ts";
+import { isFreshQuotaWindow } from "../quota/types.ts";
 import type { BindingCache } from "../routing/bindings.ts";
 import { createSelectorFor } from "../routing/strategies.ts";
 import type { Rng } from "../routing/random.ts";
@@ -46,7 +47,7 @@ const SOONEST_RESET_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "cl
 export type PipelineDeps = {
 	db: DatabaseSync;
 	secrets: SecretBox;
-	executors: ReadonlyMap<ProviderId, Executor>;
+	executors: ExecutorRegistry;
 	recorder: CallRecorder;
 	bindings: BindingCache;
 	// In-memory pick/finish signals for usage-aware strategies; the pipeline
@@ -55,9 +56,9 @@ export type PipelineDeps = {
 	// Fetch used by credentialFor for OAuth token refreshes.
 	oauthFetch?: OAuthFetch;
 	now?: () => number;
-	// Test overrides; unset reads routing.firstByteTimeoutMs / the 15s default.
+	// Test override; unset reads routing.firstByteTimeoutMs / the 5 min default.
 	firstByteTimeoutMs?: number;
-	// Test override; unset reads routing.streamIdleTimeoutMs / the 10 min default.
+	// Idle budget for SSE reads and non-stream response bodies; defaults to 10 min.
 	streamIdleTimeoutMs?: number;
 	keepAliveMs?: number;
 	// Test overrides for the retry budget and pauses (see retry-wait.ts).
@@ -131,12 +132,11 @@ function credentialExpiry(secrets: SecretBox | undefined, account: Account): num
 }
 
 // quotaHeadroom is the smallest remaining fraction (0..100) across the
-// account's latest quota samples covering `model`; windows whose reset has
-// passed are ignored, matching OmniRoute's cached-headroom read.
+// account's latest fresh quota samples covering `model`.
 function quotaHeadroom(db: DatabaseSync, accountId: AccountId, model: ModelId, now: number): number | null {
 	let min: number | null = null;
-	for (const sample of latestQuotaSamples(db, accountId)) {
-		if (sample.resetAt !== null && sample.resetAt <= now) continue;
+	for (const sample of latestQuotaSamples(db, now, accountId)) {
+		if (!isFreshQuotaWindow(sample, now)) continue;
 		if (!windowCovers(sample, model)) continue;
 		const remaining = sample.remaining ?? (sample.usedFraction === null ? null : 1 - sample.usedFraction);
 		if (remaining === null) continue;

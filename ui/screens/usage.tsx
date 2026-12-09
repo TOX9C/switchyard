@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getUsage } from "../api/usage.ts";
-import { getPricing, refreshPricing, type PricingResponse } from "../api/pricing.ts";
+import { refreshPricing } from "../api/pricing.ts";
 import type { UsageDir, UsageRange, UsageReport, UsageSort } from "../api/types.ts";
 import { Button, Card, EmptyState, Icon, Page, PopoverChip, SegmentedControl, Skeleton, toast } from "../components.tsx";
 import { formatCount, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
@@ -47,15 +47,11 @@ function Stat(props: { label: string; value: string; detail?: JSX.Element | stri
 	);
 }
 
-function StatRow(props: { report: UsageReport; pricing: PricingResponse | null }): JSX.Element {
+function StatRow(props: { report: UsageReport }): JSX.Element {
 	const t = props.report.totals;
-	const stamp = props.pricing !== null && props.pricing.snapshot.fetchedAt !== "" ? props.pricing.snapshot.fetchedAt.slice(0, 10) : null;
-	const costDetail = [
-		t.cost.unpricedTokens > 0 ? `${formatTokens(t.cost.unpricedTokens)} unpriced` : null,
-		stamp !== null ? `prices ${stamp}` : null,
-	]
-		.filter((s) => s !== null)
-		.join(" · ");
+	const costDetail = t.cost.unpricedTokens > 0
+		? `Current rates · ${formatTokens(t.cost.unpricedTokens)} tokens unpriced`
+		: "At current rates";
 	return (
 		<Card class="u-stats">
 			<Stat label="Requests" value={formatCount(t.requests)} detail={t.failures > 0 ? `${formatCount(t.failures)} failed` : null} tone={t.failures > 0 ? "bad" : undefined} />
@@ -65,7 +61,7 @@ function StatRow(props: { report: UsageReport; pricing: PricingResponse | null }
 				detail={`${formatTokens(t.input.cacheRead)} cached · ${formatTokens(t.input.uncached)} uncached · ${formatTokens(t.input.cacheWrite)} written`}
 			/>
 			<Stat label="Output tokens" value={formatTokens(t.output.total)} detail={`${formatTokens(t.output.reasoning)} reasoning`} />
-			<Stat label="Estimated cost" value={t.cost.usd === null ? UNKNOWN : formatCost(t.cost.usd)} detail={costDetail === "" ? null : costDetail} />
+			<Stat label="Estimated cost" value={t.cost.usd === null ? UNKNOWN : formatCost(t.cost.usd)} detail={costDetail} />
 			<Stat label="Speed" value={`${formatTps(t.tokensPerSecond)}`} detail="tokens per second" />
 			<Stat label="Time to first token" value={formatDuration(t.meanTtftMs)} detail="mean" />
 		</Card>
@@ -127,7 +123,6 @@ export function UsageScreen(): JSX.Element {
 	const [dir, setDir] = useState<UsageDir>("desc");
 	const [report, setReport] = useState<UsageReport | null>(null);
 	const [loading, setLoading] = useState(true);
-	const [pricing, setPricing] = useState<PricingResponse | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [refreshing, setRefreshing] = useState(false);
 	const [nonce, setNonce] = useState(0);
@@ -149,16 +144,6 @@ export function UsageScreen(): JSX.Element {
 		return () => ac.abort();
 	}, [range, sort, dir, nonce]);
 
-	useEffect(() => {
-		const ac = new AbortController();
-		getPricing(ac.signal)
-			.then(setPricing)
-			.catch(() => {
-				// Pricing only adds the snapshot date; the screen works without it.
-			});
-		return () => ac.abort();
-	}, []);
-
 	const onSort = (col: UsageSort) => {
 		if (col === sort) setDir((d) => (d === "asc" ? "desc" : "asc"));
 		else {
@@ -177,7 +162,6 @@ export function UsageScreen(): JSX.Element {
 					(res.keptManual > 0 ? `, ${formatCount(res.keptManual)} manual kept` : ""),
 			);
 			setNonce((n) => n + 1);
-			void getPricing().then(setPricing).catch(() => undefined);
 		} catch (e) {
 			toast(e instanceof Error ? `Price refresh failed: ${e.message}` : "Price refresh failed", "bad");
 		} finally {
@@ -228,7 +212,7 @@ export function UsageScreen(): JSX.Element {
 			)}
 			{report !== null && !noData && (
 				<>
-					<StatRow report={report} pricing={pricing} />
+					<StatRow report={report} />
 					{report.series.length > 0 && <UsageHero report={report} stale={stale} />}
 					<UsageList
 						key={groupBy}

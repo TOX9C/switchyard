@@ -4,6 +4,7 @@
 import { DEFAULT_FIRST_BYTE_TIMEOUT_MS, DEFAULT_SESSION_TTL_MS } from "../pipeline/deps.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
+import { withTransaction } from "../storage/db.ts";
 import { listProviders } from "../storage/providers.ts";
 import { getSetting, putSetting } from "../storage/settings.ts";
 import { defaultStrategyFor } from "../pipeline/deps.ts";
@@ -12,6 +13,7 @@ import { STRATEGIES, STRATEGY_NAMES } from "../routing/strategies.ts";
 
 export type SettingsRoutesDeps = {
 	db: DatabaseSync;
+	reconcileRetention: () => void;
 	now?: () => number;
 };
 
@@ -105,26 +107,34 @@ export function settingsRoutes(deps: SettingsRoutesDeps) {
 			const body = isRecord(request.body) ? request.body : null;
 			if (body === null) return sendError(reply, "body must be a JSON object");
 			const providers = knownStrategyProviders(deps.db);
-			for (const [key, value] of Object.entries(body)) {
+			const entries = Object.entries(body);
+			for (const [key, value] of entries) {
 				if (isScalarKey(key)) {
 					const problem = validateScalar(key, value);
 					if (problem !== null) return sendError(reply, problem);
-					putSetting(deps.db, key, value, now());
 					continue;
 				}
 				const provider = strategyKeyProvider(key);
-				if (provider !== null && providers.has(provider)) {
+				if (provider === null || !providers.has(provider)) return sendError(reply, `unknown setting "${key}"`);
+				if (value !== null && !(typeof value === "string" && STRATEGY_NAMES.has(value))) {
+					return sendError(reply, `${key} must be one of ${STRATEGIES.map((s) => s.name).join(", ")}, or null`);
+				}
+			}
+			const retentionChanged = withTransaction(deps.db, () => {
+				let changed = false;
+				for (const [key, value] of entries) {
 					if (value === null) {
 						deps.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
-					} else if (typeof value === "string" && STRATEGY_NAMES.has(value)) {
-						putSetting(deps.db, key, value, now());
 					} else {
-						return sendError(reply, `${key} must be one of ${STRATEGIES.map((s) => s.name).join(", ")}, or null`);
+						if (!changed && isScalarKey(key) && key.startsWith("logs.retention")) {
+							changed = (getSetting(deps.db, key) ?? DEFAULTS[key]) !== value;
+						}
+						putSetting(deps.db, key, value, now());
 					}
-					continue;
 				}
-				return sendError(reply, `unknown setting "${key}"`);
-			}
+				return changed;
+			});
+			if (retentionChanged) deps.reconcileRetention();
 			return effectiveSettings(deps.db);
 		});
 	};

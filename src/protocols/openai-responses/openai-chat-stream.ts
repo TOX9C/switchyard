@@ -1,7 +1,7 @@
 // Ported from CLIProxyAPI internal/translator/openai/openai/responses @ 47f18e4
 import type { SseEvent } from "../sse.ts";
 import type { RawUsage, StreamEnd, StreamTranslator, TranslateContext } from "../types.ts";
-import { arr, makeSse, num, parseJson, rec, requestEcho, stashedRequest, str, type Rec } from "./util.ts";
+import { arr, makeSse, num, parseJson, rec, requestEcho, str, type Rec } from "./util.ts";
 import { chatUsageToResponses } from "./openai-chat-response.ts";
 
 type Item = {
@@ -41,7 +41,7 @@ export function chatStreamToResponses(ctx: TranslateContext): StreamTranslator {
 	const createdAt = Math.floor(Date.now() / 1000);
 	const responseId = `resp_${createdAt.toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`;
 	let model = ctx.model;
-	const echo = requestEcho(stashedRequest(ctx));
+	const echo = requestEcho(rec(ctx.clientRequest));
 	const items = new Map<string, Item>();
 	let outputSeq = 0;
 	let itemSeq = 0;
@@ -259,13 +259,13 @@ export function chatStreamToResponses(ctx: TranslateContext): StreamTranslator {
 		return out;
 	};
 
-	const incomplete = finishReason === "length" || finishReason === "max_tokens" || finishReason === "content_filter";
 	const terminalEvents = (): SseEvent[] => {
 		if (completed) return [];
 		completed = true;
 		const out: SseEvent[] = [];
 		for (const item of items.values()) out.push(...flushToolArgs(item));
 		out.push(...closeItems());
+		const incomplete = finishReason === "length" || finishReason === "max_tokens" || finishReason === "content_filter";
 		const status = incomplete ? "incomplete" : "completed";
 		const response = responseObject(status);
 		if (incomplete) {
