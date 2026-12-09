@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAccountState, saveAccountState } from "../../src/storage/accounts.ts";
+import { loadAccountState, saveAccountState, upsertAccount } from "../../src/storage/accounts.ts";
 import { setProviderModelEnabled, syncProviderModels } from "../../src/storage/providers.ts";
 import { readCall } from "../../src/logs/rows.ts";
 import { createAccountState, createModelState } from "../../src/domain/state.ts";
 import { putSetting } from "../../src/storage/settings.ts";
 import { modelId } from "../../src/domain/ids.ts";
 import { EgressUnavailableError } from "../../src/net/egress.ts";
+import type { UpstreamResponse } from "../../src/providers/types.ts";
+import { createQuotaSampler } from "../../src/quota/sampler.ts";
 import {
 	addAccount,
 	chatBody,
@@ -170,6 +172,87 @@ test("429 on account A retries on account B and benches only that model", async 
 	if (res2.kind !== "json") return;
 	assert.equal(res2.status, 200);
 	assert.equal(executor.calls[2]!.account.id, "acct-a");
+});
+
+test("late inference 401 cannot bench a rotated credential", { timeout: 1_000 }, async (t) => {
+	const sent = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<UpstreamResponse>();
+	const executor = stubExecutor("nvidia", () => assert.fail("unexpected executor"));
+	executor.execute = async (_call, ctx) => {
+		const credential = await ctx.credential();
+		if (credential.kind === "api-key" && credential.key === "replacement") return jsonUpstream(chatCompletion());
+		sent.resolve();
+		return reply.promise;
+	};
+	const h = makeHarness(t, [executor]);
+	const account = addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+	const request = input("openai-chat", chatBody("nvidia/test-model"));
+	const pending = h.pipeline.handleJson(request);
+	await sent.promise;
+	upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({ kind: "api-key", key: "replacement" })) });
+	reply.resolve(jsonUpstream({ error: { message: "unauthorized" } }, { status: 401 }));
+	await pending;
+	assert.equal(loadAccountState(h.db, account.id).accountReason, null);
+	const next = await h.pipeline.handleJson(request);
+	assert.equal(next.kind === "json" && next.status, 200);
+});
+
+test("inference 401 still benches the credential just refreshed by that attempt", async (t) => {
+	const executor = stubExecutor("claude-code", () => assert.fail("unexpected executor"));
+	executor.execute = async (_call, ctx) => {
+		const credential = await ctx.credential();
+		assert.equal(credential.kind === "oauth" && credential.accessToken, "new");
+		return jsonUpstream({ error: { message: "unauthorized" } }, { status: 401 });
+	};
+	const h = makeHarness(t, [executor]);
+	const account = addAccount(h.db, h.secrets, { id: "acct-a", provider: "claude-code" });
+	upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({
+		kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: 1, meta: {},
+	})) });
+	h.deps.oauthFetch = async () => Response.json({ access_token: "new", expires_in: 3600 });
+	await h.pipeline.handleJson(input("openai-chat", chatBody("claude-code/test-model")));
+	assert.equal(loadAccountState(h.db, account.id).accountReason, "unauthorized");
+});
+
+test("quota sampling and model listing share an inference refresh", async (t) => {
+	const refresh = Promise.withResolvers<Response>();
+	const seen: string[] = [];
+	const executor = stubExecutor("claude-code", () => assert.fail("unexpected executor"));
+	executor.execute = async (_call, ctx) => {
+		const credential = await ctx.credential();
+		seen.push(`inference:${credential.kind === "oauth" && credential.accessToken}`);
+		return jsonUpstream(chatCompletion());
+	};
+	executor.listModels = async (ctx) => {
+		const credential = await ctx.credential();
+		seen.push(`models:${credential.kind === "oauth" && credential.accessToken}`);
+		return [modelId("test-model")];
+	};
+	const h = makeHarness(t, [executor]);
+	const account = addAccount(h.db, h.secrets, { id: "acct-a", provider: "claude-code" });
+	upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({
+		kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: 1, meta: {},
+	})) });
+	let refreshes = 0;
+	const oauthFetch = () => {
+		refreshes++;
+		return refresh.promise;
+	};
+	h.deps.oauthFetch = oauthFetch;
+	const sampler = createQuotaSampler({ db: h.db, secrets: h.secrets, oauthFetch, fetch: async (_url, init) => {
+		seen.push(`quota:${new Headers(init.headers).get("authorization")}`);
+		return Response.json({ five_hour: { utilization: 30 } });
+	} });
+	const inference = h.pipeline.handleJson(input("openai-chat", chatBody("claude-code/test-model")));
+	const models = h.pipeline.listModels();
+	const quota = sampler.tick(undefined, "claude-code");
+	refresh.resolve(Response.json({ access_token: "new", expires_in: 3600 }));
+	const [response, entries, sample] = await Promise.all([inference, models, quota]);
+	assert.equal(refreshes, 1);
+	assert.equal(response.kind === "json" && response.status, 200);
+	assert.deepEqual(entries.map((entry) => entry.id), ["claude-code/test-model"]);
+	assert.equal(sample.windows, 1);
+	assert.deepEqual(seen.sort(), ["inference:new", "models:new", "quota:Bearer new"]);
 });
 
 test("400 is returned immediately without retry or account-state writes", async (t) => {

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { UpstreamResponse } from "../../src/providers/types.ts";
-import { loadAccountState } from "../../src/storage/accounts.ts";
+import { loadAccountState, upsertAccount } from "../../src/storage/accounts.ts";
 import { modelId } from "../../src/domain/ids.ts";
 import { readCall } from "../../src/logs/rows.ts";
+import { credentialFor } from "../../src/credentials/store.ts";
+import { putSetting } from "../../src/storage/settings.ts";
 import {
 	addAccount,
 	chatBody,
@@ -171,6 +173,78 @@ test("non-stream first-byte timeout retries the next account", async (t) => {
 	assert.equal(call?.state, "done");
 	assert.equal(call?.attempts[0]?.errorSummary !== null, true);
 	assert.match(call?.attempts[0]?.errorSummary ?? "", /no response within/);
+});
+
+test("a first-byte deadline during shared refresh leaves the model eligible and releases its slot", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const executor = stubExecutor("claude-code", () => jsonUpstream(chatCompletion()));
+	executor.execute = async (_call, ctx) => {
+		await ctx.credential();
+		return jsonUpstream(chatCompletion());
+	};
+	const h = makeHarness(t, [executor]);
+	h.deps.firstByteTimeoutMs = 50;
+	putSetting(h.db, "routing.maxConcurrent.claude-code", 1);
+	const account = addAccount(h.db, h.secrets, { id: "acct-a", provider: "claude-code" });
+	upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({
+		kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: 1, meta: {},
+	})) });
+	const refresh = Promise.withResolvers<Response>();
+	h.deps.oauthFetch = () => refresh.promise;
+	const survivingWait = credentialFor({ db: h.db, secrets: h.secrets, fetch: h.deps.oauthFetch }, account)();
+	const requestInput = input("openai-chat", chatBody("claude-code/test-model"));
+	try {
+		const pending = h.pipeline.handleJson(requestInput);
+		t.mock.timers.tick(50);
+		const result = await pending;
+		assert.equal(result.kind, "json");
+		assert.match(lastCall(h.db)?.attempts[0]?.errorSummary ?? "", /no response within/);
+		assert.equal(lastCall(h.db)?.attempts[0]?.benched, null);
+		assert.equal(loadAccountState(h.db, account.id).models.has(modelId("test-model")), false);
+	} finally {
+		refresh.resolve(Response.json({ access_token: "new", expires_in: 3600 }));
+		await survivingWait;
+	}
+	const next = await h.pipeline.handleJson(requestInput);
+	assert.equal(next.kind === "json" && next.status, 200);
+});
+
+test("an expired shared refresh does not bench the inference model", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const executor = stubExecutor("claude-code", () => jsonUpstream(chatCompletion()));
+	executor.execute = async (_call, ctx) => {
+		await ctx.credential();
+		return jsonUpstream(chatCompletion());
+	};
+	const h = makeHarness(t, [executor]);
+	h.deps.firstByteTimeoutMs = 60_000;
+	const account = addAccount(h.db, h.secrets, { id: "acct-a", provider: "claude-code" });
+	upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({
+		kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: 1, meta: {},
+	})) });
+	h.deps.oauthFetch = () => new Promise<Response>(() => {});
+	const pending = h.pipeline.handleJson(input("openai-chat", chatBody("claude-code/test-model")));
+	t.mock.timers.tick(30_000);
+	const result = await pending;
+	assert.equal(result.kind === "json" && result.status, 502);
+	assert.match(lastCall(h.db)?.attempts[0]?.errorSummary ?? "", /credential update timed out/i);
+	assert.equal(lastCall(h.db)?.attempts[0]?.benched, null);
+});
+
+test("a current invalid_grant still benches the OAuth account", async (t) => {
+	const executor = stubExecutor("claude-code", () => jsonUpstream(chatCompletion()));
+	executor.execute = async (_call, ctx) => {
+		await ctx.credential();
+		return jsonUpstream(chatCompletion());
+	};
+	const h = makeHarness(t, [executor]);
+	const account = addAccount(h.db, h.secrets, { id: "acct-a", provider: "claude-code" });
+	upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({
+		kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: 1, meta: {},
+	})) });
+	h.deps.oauthFetch = async () => Response.json({ error: "invalid_grant" }, { status: 400 });
+	await h.pipeline.handleJson(input("openai-chat", chatBody("claude-code/test-model")));
+	assert.equal(loadAccountState(h.db, account.id).accountReason, "unauthorized");
 });
 
 test("a non-stream body that takes longer than the timeout is not cut off", async (t) => {

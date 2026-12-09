@@ -1,19 +1,23 @@
 // Credential unsealing and OAuth refresh for stored accounts. The account
 // secret plaintext is JSON of Credential (src/providers/types.ts) sealed with
-// src/storage/secrets.ts. Refreshes run single-flight per account so
-// concurrent requests share one token refresh; a refresh rejected with
-// invalid_grant throws InvalidGrantError.
+// src/storage/secrets.ts. Pending refresh and project discovery are shared
+// by database, account and sealed credential version.
 import type { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Account } from "../domain/account.ts";
 import type { Credential } from "../providers/types.ts";
 import { getAccount } from "../storage/accounts.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { discoverAntigravityProject, ANTIGRAVITY_ENDPOINTS } from "../oauth/antigravity.ts";
 import { signInFlow, SIGN_IN_FLOWS } from "../oauth/flows.ts";
-import type { SignInFlow } from "../oauth/flow.ts";
-import { OAuthTokenError, type OAuthFetch } from "../oauth/http.ts";
+import type { OAuthCredential, SignInFlow } from "../oauth/flow.ts";
+import { defaultOAuthFetch, OAuthTokenError, type OAuthFetch } from "../oauth/http.ts";
 
 const REFRESH_WINDOW_MS = 5 * 60 * 1000;
+const CREDENTIAL_WORK_TIMEOUT_MS = 30_000;
+
+type LoadedCredential = { credential: OAuthCredential; secret: Account["secret"] };
+const inflight = new WeakMap<DatabaseSync, Map<string, Promise<LoadedCredential>>>();
 
 export class InvalidGrantError extends Error {
 	readonly accountId: string;
@@ -25,12 +29,20 @@ export class InvalidGrantError extends Error {
 	}
 }
 
+export class CredentialTimeoutError extends Error {
+	constructor() {
+		super("Credential update timed out");
+		this.name = "CredentialTimeoutError";
+	}
+}
+
 export type CredentialStoreDeps = {
 	db: DatabaseSync;
 	secrets: SecretBox;
 	fetch?: OAuthFetch;
 	now?: () => number;
-	onLoaded?: (secret: Account["secret"]) => void;
+	// Version used by this caller, updated if shared work reseals the credential.
+	onVersion?: (secret: Account["secret"]) => void;
 	// Injectable for tests that exercise Antigravity project discovery polling.
 	sleep?: (ms: number) => Promise<void>;
 	// Flow registry override for tests; defaults to SIGN_IN_FLOWS.
@@ -74,38 +86,43 @@ function sealCredential(secrets: SecretBox, credential: Credential): Account["se
 	return secrets.seal(JSON.stringify(credential));
 }
 
-function isAntigravity(provider: string): boolean {
-	return provider === "antigravity" || provider === "agy";
+function needsRefresh(credential: OAuthCredential, now: number): boolean {
+	return credential.expiresAt !== null &&
+		(credential.expiresAt <= now || (!!credential.refreshToken && credential.expiresAt - now < REFRESH_WINDOW_MS));
 }
 
-function needsRefresh(credential: Credential, now: number): boolean {
-	return (
-		credential.kind === "oauth" &&
-		credential.expiresAt !== null &&
-		(credential.expiresAt <= now || (!!credential.refreshToken && credential.expiresAt - now < REFRESH_WINDOW_MS))
-	);
+function needsProject(account: Account, credential: OAuthCredential): boolean {
+	return (account.provider === "antigravity" || account.provider === "agy") && !credential.meta["project_id"]?.trim();
+}
+
+function requireCurrent(db: DatabaseSync, account: Account, secret = account.secret): void {
+	const current = getAccount(db, account.id);
+	if (!current?.enabled || current.provider !== account.provider || current.secret !== secret) {
+		throw new Error("Account changed during credential refresh");
+	}
+}
+
+function waitFor<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (signal === undefined) return work;
+	const stopped = Promise.withResolvers<never>();
+	const abort = () => stopped.reject(signal.reason);
+	if (signal.aborted) abort();
+	else signal.addEventListener("abort", abort, { once: true });
+	return Promise.race([work, stopped.promise]).finally(() => signal.removeEventListener("abort", abort));
 }
 
 async function refreshCredential(
 	deps: CredentialStoreDeps,
 	account: Account,
-	credential: Extract<Credential, { kind: "oauth" }>,
+	credential: OAuthCredential,
 	now: number,
-): Promise<Credential> {
-	const refreshToken = credential.refreshToken;
-	if (refreshToken === null || refreshToken === "") {
-		throw new Error(`account ${account.id}: OAuth credential has no refresh token`);
-	}
-	const fetchImpl = deps.fetch;
+	fetch: OAuthFetch,
+): Promise<OAuthCredential> {
+	if (!credential.refreshToken) throw new Error(`account ${account.id}: OAuth credential has no refresh token`);
+	const flow = signInFlow(account.provider, deps.flows ?? SIGN_IN_FLOWS);
+	if (flow === null) throw new Error(`account ${account.id}: no OAuth refresh flow for provider ${account.provider}`);
 	try {
-		const flow = signInFlow(account.provider, deps.flows ?? SIGN_IN_FLOWS);
-		if (flow === null) {
-			throw new Error(`account ${account.id}: no OAuth refresh flow for provider ${account.provider}`);
-		}
-		return await flow.refresh(
-			{ fetch: fetchImpl ?? defaultFetch(), now: () => now },
-			credential,
-		);
+		return await flow.refresh({ fetch, now: () => now }, credential);
 	} catch (error) {
 		if (error instanceof OAuthTokenError && error.oauthError === "invalid_grant") {
 			throw new InvalidGrantError(account.id, `account ${account.id}: ${error.message}`);
@@ -114,70 +131,88 @@ async function refreshCredential(
 	}
 }
 
-// Antigravity executors need a Google Cloud project id. When the sealed
-// credential lacks one, discover it once and persist it with the credential.
-async function ensureProjectId(
+async function updateCredential(
 	deps: CredentialStoreDeps,
 	account: Account,
-	credential: Credential,
-): Promise<Credential> {
-	if (!isAntigravity(account.provider) || credential.kind !== "oauth") return credential;
-	const projectId = credential.meta["project_id"];
-	if (typeof projectId === "string" && projectId.trim() !== "") return credential;
-	const discovered = await discoverAntigravityProject(
-		credential.accessToken,
-		ANTIGRAVITY_ENDPOINTS,
-		{ fetch: deps.fetch, sleep: deps.sleep },
-	);
-	return {
-		...credential,
-		meta: { ...credential.meta, project_id: discovered },
+	credential: OAuthCredential,
+	now: () => number,
+	refreshAt: number | null,
+	signal: AbortSignal,
+): Promise<LoadedCredential> {
+	const fetchImpl = deps.fetch ?? defaultOAuthFetch;
+	const fetch: OAuthFetch = (url, init) => {
+		signal.throwIfAborted();
+		return fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
 	};
-}
-
-function defaultFetch() {
-	// Lazy so tests can run without a global fetch stub.
-	return (url: string, init: Parameters<OAuthFetch>[1]) => fetch(url, init);
-}
-
-export function credentialFor(deps: CredentialStoreDeps, account: Account): () => Promise<Credential> {
-	const inflight = new Map<string, Promise<Credential>>();
-	const now = deps.now ?? (() => Date.now());
-
-	const load = async (): Promise<Credential> => {
-		const stored = getAccount(deps.db, account.id);
-		if (!stored?.enabled) throw new Error("Account is unavailable");
-		let credential = parseCredential(deps.secrets.open(stored.secret), stored.id);
-		let changed = false;
-
-		if (needsRefresh(credential, now())) {
-			credential = await refreshCredential(deps, stored, credential as Extract<Credential, { kind: "oauth" }>, now());
-			changed = true;
-		}
-		const ensured = await ensureProjectId(deps, stored, credential);
-		if (ensured !== credential) {
-			credential = ensured;
-			changed = true;
-		}
-		let secret = stored.secret;
-		if (changed) {
-			secret = sealCredential(deps.secrets, credential);
-			const result = deps.db.prepare(`UPDATE accounts SET secret_sealed = ?, updated_at = ?
-				WHERE id = ? AND enabled = 1 AND secret_sealed = ?`).run(secret, now(), stored.id, stored.secret);
-			if (result.changes === 0) throw new Error("Account changed during credential refresh");
-		}
-		deps.onLoaded?.(secret);
-		return credential;
-	};
-
-	return () => {
-		const key = account.id;
-		const existing = inflight.get(key);
-		if (existing !== undefined) return existing;
-		const promise = load().finally(() => {
-			inflight.delete(key);
+	if (refreshAt !== null) {
+		credential = await refreshCredential(deps, account, credential, refreshAt, fetch);
+		signal.throwIfAborted();
+	}
+	if (needsProject(account, credential)) {
+		const projectId = await discoverAntigravityProject(credential.accessToken, ANTIGRAVITY_ENDPOINTS, {
+			fetch: (url, init) => {
+				requireCurrent(deps.db, account);
+				return fetch(url, init);
+			},
+			sleep: deps.sleep ?? ((ms) => sleep(ms, undefined, { signal })),
 		});
-		inflight.set(key, promise);
-		return promise;
+		credential = { ...credential, meta: { ...credential.meta, project_id: projectId } };
+	}
+	// A transport or injected flow may settle after the deadline fires.
+	signal.throwIfAborted();
+	const secret = sealCredential(deps.secrets, credential);
+	const result = deps.db.prepare(`UPDATE accounts SET secret_sealed = ?, updated_at = ?
+		WHERE id = ? AND provider_id = ? AND enabled = 1 AND secret_sealed = ?`)
+		.run(secret, now(), account.id, account.provider, account.secret);
+	if (result.changes === 0) throw new Error("Account changed during credential refresh");
+	return { credential, secret };
+}
+
+export function credentialFor(deps: CredentialStoreDeps, account: Account, signal?: AbortSignal): () => Promise<Credential> {
+	const { db, secrets, now = Date.now, onVersion } = deps;
+	return async () => {
+		signal?.throwIfAborted();
+		const stored = getAccount(db, account.id);
+		if (!stored?.enabled || stored.provider !== account.provider) throw new Error("Account is unavailable");
+		onVersion?.(stored.secret);
+		let pending = inflight.get(db);
+		const key = pending === undefined ? undefined : JSON.stringify([stored.id, stored.provider, stored.secret]);
+		let work = key === undefined ? undefined : pending?.get(key);
+		if (work === undefined) {
+			const credential = parseCredential(secrets.open(stored.secret), stored.id);
+			if (credential.kind !== "oauth") return credential;
+			const refreshAt = now();
+			const refresh = needsRefresh(credential, refreshAt);
+			if (!refresh && !needsProject(stored, credential)) return credential;
+			if (pending === undefined) {
+				pending = new Map();
+				inflight.set(db, pending);
+			}
+			const versionKey = key ?? JSON.stringify([stored.id, stored.provider, stored.secret]);
+			const flights = pending;
+			// The flight owns its deadline; callers can only stop their own wait.
+			const deadline = new AbortController();
+			const timer = setTimeout(() => deadline.abort(new CredentialTimeoutError()), CREDENTIAL_WORK_TIMEOUT_MS);
+			const update = updateCredential(deps, stored, credential, now, refresh ? refreshAt : null, deadline.signal);
+			work = waitFor(update, deadline.signal).finally(() => {
+				clearTimeout(timer);
+				flights.delete(versionKey);
+				if (flights.size === 0) inflight.delete(db);
+			});
+			flights.set(versionKey, work);
+		}
+		let loaded: LoadedCredential;
+		// Revalidate after waiting on both success and failure, including invalid_grant.
+		try {
+			loaded = await waitFor(work, signal);
+		} catch (error) {
+			signal?.throwIfAborted();
+			requireCurrent(db, stored);
+			throw error;
+		}
+		signal?.throwIfAborted();
+		requireCurrent(db, stored, loaded.secret);
+		onVersion?.(loaded.secret);
+		return loaded.credential;
 	};
 }

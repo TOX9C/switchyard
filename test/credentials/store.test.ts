@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { createAccount, type Account } from "../../src/domain/account.ts";
-import { credentialFor, InvalidGrantError } from "../../src/credentials/store.ts";
+import { CredentialTimeoutError, credentialFor, InvalidGrantError } from "../../src/credentials/store.ts";
 import { openDb } from "../../src/storage/db.ts";
-import { getAccount, upsertAccount } from "../../src/storage/accounts.ts";
+import { deleteAccount, getAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { upsertProvider } from "../../src/storage/providers.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import type { OAuthFetch } from "../../src/oauth/http.ts";
@@ -135,8 +136,88 @@ test("refresh cannot undo a disable while the vendor request is pending", async 
 	}
 });
 
-test("concurrent credential() calls share one refresh (single-flight)", async () => {
+test("a caller can cancel its wait without cancelling another closure's refresh", async (t) => {
 	const { db, secrets } = setup();
+	t.after(() => db.close());
+	const account = storeAccount(db, secrets, "claude-code", { kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: NOW, meta: {} });
+	const reply = Promise.withResolvers<Response>();
+	let calls = 0;
+	let upstreamSignal: AbortSignal | null | undefined;
+	const fetch: OAuthFetch = (_url, init) => {
+		calls++;
+		upstreamSignal = init.signal;
+		return reply.promise;
+	};
+	const deps = { db, secrets, fetch, now: () => NOW };
+	const abort = new AbortController();
+	const first = credentialFor(deps, account, abort.signal)();
+	const second = credentialFor(deps, account)();
+	const rejected = assert.rejects(first, { name: "AbortError" });
+	abort.abort();
+	try {
+		await Promise.race([rejected, setImmediate().then(() => assert.fail("caller did not stop waiting"))]);
+		assert.equal(upstreamSignal?.aborted, false);
+	} finally {
+		reply.resolve(jsonResponse(200, { access_token: "new", expires_in: 3600 }));
+		await Promise.allSettled([first, second, rejected]);
+	}
+	assert.equal(calls, 1);
+	assert.deepEqual(await second, { kind: "oauth", accessToken: "new", refreshToken: "ref", expiresAt: NOW + 3600_000, meta: {} });
+});
+
+test("a hung shared refresh expires and cannot publish a late result", async (t) => {
+	const { db, secrets } = setup();
+	t.after(() => db.close());
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const account = storeAccount(db, secrets, "claude-code", { kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: NOW, meta: {} });
+	const reply = Promise.withResolvers<Response>();
+	let upstreamSignal: AbortSignal | null | undefined;
+	const deps = { db, secrets, now: () => NOW };
+	const pending = credentialFor({ ...deps, fetch: (_url, init) => {
+		upstreamSignal = init.signal;
+		return reply.promise;
+	} }, account)();
+	const rejected = assert.rejects(pending, CredentialTimeoutError);
+	t.mock.timers.tick(30_000);
+	try {
+		await Promise.race([rejected, setImmediate().then(() => assert.fail("shared refresh did not time out"))]);
+		assert.equal(upstreamSignal?.aborted, true);
+	} finally {
+		reply.resolve(jsonResponse(200, { access_token: "late", expires_in: 3600 }));
+		await Promise.allSettled([pending, rejected]);
+		await setImmediate();
+	}
+	assert.equal(getAccount(db, account.id)?.secret, account.secret);
+	const next = await credentialFor({ ...deps, fetch: async () => jsonResponse(200, { access_token: "new", expires_in: 3600 }) }, account)();
+	assert.equal(next.kind === "oauth" && next.accessToken, "new");
+});
+
+test("a replacement version can refresh while the old version is pending", async (t) => {
+	const { db, secrets } = setup();
+	t.after(() => db.close());
+	const original = { kind: "oauth", accessToken: "old", refreshToken: "old-ref", expiresAt: NOW, meta: {} };
+	const account = storeAccount(db, secrets, "claude-code", original);
+	const reply = Promise.withResolvers<Response>();
+	const fetch: OAuthFetch = async (_url, init) => {
+		if (new URLSearchParams(String(init.body)).get("refresh_token") === "old-ref") return reply.promise;
+		return jsonResponse(200, { access_token: "replacement-refreshed", expires_in: 3600 });
+	};
+	const get = credentialFor({ db, secrets, fetch, now: () => NOW }, account);
+	const pending = get();
+	const obsolete = assert.rejects(pending, (error: unknown) => error instanceof Error && !(error instanceof InvalidGrantError));
+	storeAccount(db, secrets, "claude-code", { ...original, accessToken: "replacement", refreshToken: "replacement-ref" });
+	try {
+		const replacement = await Promise.race([get(), setImmediate().then(() => assert.fail("replacement joined old refresh"))]);
+		assert.equal(replacement.kind === "oauth" && replacement.accessToken, "replacement-refreshed");
+	} finally {
+		reply.resolve(jsonResponse(400, { error: "invalid_grant" }));
+		await obsolete;
+	}
+});
+
+test("separate credential closures share one refresh", async (t) => {
+	const { db, secrets } = setup();
+	t.after(() => db.close());
 	const account = storeAccount(db, secrets, "claude-code", {
 		kind: "oauth",
 		accessToken: "old",
@@ -144,17 +225,20 @@ test("concurrent credential() calls share one refresh (single-flight)", async ()
 		expiresAt: NOW + 1000,
 		meta: {},
 	});
+	const reply = Promise.withResolvers<Response>();
 	let calls = 0;
-	const fetchImpl: OAuthFetch = async () => {
+	const fetch: OAuthFetch = () => {
 		calls++;
-		await new Promise((r) => setTimeout(r, 10));
-		return jsonResponse(200, { access_token: "new", expires_in: 3600 });
+		return reply.promise;
 	};
-	const get = credentialFor({ db, secrets, fetch: fetchImpl, now: () => NOW }, account);
-	const [a, b, c] = await Promise.all([get(), get(), get()]);
+	const deps = { db, secrets, fetch, now: () => NOW };
+	const pending = Promise.allSettled([credentialFor(deps, account)(), credentialFor({ ...deps }, account)()]);
+	reply.resolve(jsonResponse(200, { access_token: "new", expires_in: 3600 }));
+	const result = await pending;
 	assert.equal(calls, 1);
-	assert.equal(a, b);
-	assert.equal(b, c);
+	assert.deepEqual(result, Array(2).fill({ status: "fulfilled", value: {
+		kind: "oauth", accessToken: "new", refreshToken: "ref", expiresAt: NOW + 3600_000, meta: {},
+	} }));
 });
 
 test("invalid_grant refresh rejection throws InvalidGrantError", async () => {
@@ -192,3 +276,50 @@ test("antigravity accounts refresh against the Google token endpoint", async () 
 	if (cred.kind === "oauth") assert.equal(cred.accessToken, "gnew");
 	assert.deepEqual(seen, ["https://oauth2.googleapis.com/token"]);
 });
+
+test("separate Antigravity credential closures share project discovery and persist the project", async (t) => {
+	const { db, secrets } = setup("agy");
+	t.after(() => db.close());
+	const account = storeAccount(db, secrets, "agy", { kind: "oauth", accessToken: "tok", refreshToken: "ref", expiresAt: null, meta: {} });
+	const reply = Promise.withResolvers<Response>();
+	const paths: string[] = [];
+	const fetch: OAuthFetch = (url) => {
+		paths.push(new URL(url).pathname);
+		return reply.promise;
+	};
+	const deps = { db, secrets, fetch, now: () => NOW };
+	const first = credentialFor(deps, account);
+	const pending = Promise.allSettled([first(), credentialFor({ ...deps }, account)()]);
+	reply.resolve(jsonResponse(200, { cloudaicompanionProject: "project-fixture" }));
+	const result = await pending;
+	assert.deepEqual(paths, ["/v1internal:loadCodeAssist"]);
+	const credential = { kind: "oauth", accessToken: "tok", refreshToken: "ref", expiresAt: null, meta: { project_id: "project-fixture" } };
+	assert.deepEqual(result, Array(2).fill({ status: "fulfilled", value: credential }));
+	assert.deepEqual(await first(), credential);
+	assert.equal(paths.length, 1);
+});
+
+for (const change of ["are removed after load", "rotate during polling"] as const) {
+	test(`Antigravity discovery stops when credentials ${change}`, async (t) => {
+		const { db, secrets } = setup("agy");
+		t.after(() => db.close());
+		const original = { kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt: null, meta: {} };
+		const account = storeAccount(db, secrets, "agy", original);
+		const paths: string[] = [];
+		const fetch: OAuthFetch = async (url) => {
+			paths.push(new URL(url).pathname);
+			if (paths.length === 1) {
+				if (change === "are removed after load") deleteAccount(db, account.id);
+				return jsonResponse(200, { allowedTiers: [{ id: "free-tier", isDefault: true }] });
+			}
+			return jsonResponse(200, paths.length === 2 ? { done: false } : { done: true, response: { projectId: "fixture" } });
+		};
+		const get = credentialFor({ db, secrets, fetch, now: () => NOW, sleep: async () => {
+			if (change === "rotate during polling") storeAccount(db, secrets, "agy", { ...original, accessToken: "replacement" });
+		} }, account);
+		await assert.rejects(get(), /changed during credential refresh/);
+		assert.deepEqual(paths, change === "are removed after load"
+			? ["/v1internal:loadCodeAssist"]
+			: ["/v1internal:loadCodeAssist", "/v1internal:onboardUser"]);
+	});
+}

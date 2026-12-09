@@ -21,6 +21,12 @@ both MIT.
   resets soonest, then the one used least recently. Empty accounts go last.
 - **Account health.** Broken accounts are switched off automatically, you get
   a notification, and they come back on their own once they work again.
+- **OAuth credentials.** Inference, model discovery, and quota sampling share
+  pending token refresh and Antigravity project discovery for the same saved
+  credential. Discovery rechecks the saved version before each Antigravity
+  call. A caller deadline or HTTP disconnect stops that caller's wait, not
+  the shared work, which has its own 30-second deadline. A request that times
+  out waiting for credentials does not bench the model.
 - **Quota management.** Startup, the 30-minute schedule, and manual refresh
   share one sampler; a manual refresh joins a running batch. History is kept
   for 30 days. Windows older than two hours or past their reported reset are

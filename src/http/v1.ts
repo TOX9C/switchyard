@@ -8,6 +8,7 @@ import type { ClientProtocol } from "../protocols/types.ts";
 import { clientError } from "../pipeline/errors.ts";
 import type { Pipeline, PipelineInput } from "../pipeline/pipeline.ts";
 import type { StreamSink } from "../pipeline/stream.ts";
+import { clientDisconnectSignal } from "./server.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -132,7 +133,13 @@ export function v1Routes(pipeline: Pipeline): FastifyPluginAsync {
 			handleRequest(pipeline, "anthropic", request, reply),
 		);
 		app.get("/v1/models", async (_request, reply) => {
-			return reply.send({ object: "list", data: await pipeline.listModels() });
+			const signal = clientDisconnectSignal(reply);
+			try {
+				const data = await pipeline.listModels(signal);
+				if (!signal.aborted) return reply.send({ object: "list", data });
+			} catch (error) {
+				if (!signal.aborted) throw error;
+			}
 		});
 	};
 }

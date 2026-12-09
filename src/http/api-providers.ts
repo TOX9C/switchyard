@@ -15,6 +15,7 @@ import { KNOWN_PROTOCOLS, isRecord } from "../pipeline/prepare.ts";
 import { STRATEGIES, STRATEGY_NAMES } from "../routing/strategies.ts";
 import { CATALOG_PROVIDER_IDS } from "../providers/catalog-entries.ts";
 import { mediaCapabilities } from "../providers/media.ts";
+import { clientDisconnectSignal } from "./server.ts";
 
 export type ProviderRoutesDeps = {
 	db: DatabaseSync;
@@ -208,14 +209,19 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			if (account === undefined) return sendError(reply, 400, "enable an account before syncing models");
 			const executor = deps.executors.get(record.id);
 			if (executor === undefined) return sendError(reply, 404, `provider not configured: ${record.id}`);
+			const clientSignal = clientDisconnectSignal(reply);
 			let discovered;
 			try {
+				const signal = AbortSignal.any([clientSignal, AbortSignal.timeout(30_000)]);
+				signal.throwIfAborted();
 				discovered = await executor.listModels({
 					account,
-					credential: credentialFor({ db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch, now }, account),
-					signal: AbortSignal.timeout(30_000),
+					credential: credentialFor({ db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch, now }, account, signal),
+					signal,
 				});
+				signal.throwIfAborted();
 			} catch (error) {
+				if (clientSignal.aborted) return;
 				return reply.code(502).send({
 					error: {
 						code: "UPSTREAM_ERROR",
