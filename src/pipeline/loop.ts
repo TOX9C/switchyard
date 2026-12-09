@@ -27,6 +27,7 @@ import {
 	enabledAccountCount,
 	findAccount,
 	loadCandidates,
+	providerEnabled,
 	withUpstreamModel,
 	type PipelineInput,
 	type Prepared,
@@ -90,17 +91,16 @@ export async function runAttempts(options: {
 	const provider = parsed.provider;
 	const socket = input.codexSocket;
 	const model = parsed.model;
-	const rejectDisabled = (firstByteAt: number | null): LoopResult => {
-		const message = `model ${provider}/${model} is disabled`;
-		finishCall(deps, prepared, "failed", { status: 404, failure: "unknown_model", errorSummary: message, firstByteAt }, null, { raw: null, account: null, firstByteAt });
+	const rejectDisabled = (message: string): LoopResult => {
+		finishCall(deps, prepared, "failed", { status: 404, failure: "unknown_model", errorSummary: message }, null, { raw: null, account: null, firstByteAt: null });
 		return {
 			kind: "error", status: 404, message, retryAfterSeconds: null,
-			failure: "unknown_model", wroteClientEvent: firstByteAt !== null,
+			failure: "unknown_model", wroteClientEvent: false,
 		};
 	};
 	if (!providerModelEnabled(db, provider, model)) {
 		deps.recorder.begin(call);
-		return rejectDisabled(null);
+		return rejectDisabled(`model ${provider}/${model} is disabled`);
 	}
 
 	let upstreamBody: unknown;
@@ -125,7 +125,7 @@ export async function runAttempts(options: {
 		finishCall(deps, prepared, "cancelled", {}, null, { raw: null, account: null, firstByteAt: null });
 		return { kind: "cancelled" };
 	}
-	const initialCandidates = loadCandidates(db, provider, model);
+	const initialCandidates = loadCandidates(db, provider);
 	const maxAttempts = Math.min(enabledAccountCount(initialCandidates), MAX_ATTEMPTS);
 	if (maxAttempts === 0) {
 		finishCall(deps, prepared, "failed", { status: 503, failure: "no_account", errorSummary: "no enabled accounts" }, null, { raw: null, account: null, firstByteAt: null });
@@ -142,12 +142,9 @@ export async function runAttempts(options: {
 	const fbTimeoutMs = options.firstByteTimeoutMs ?? firstByteTimeoutMs(db);
 	const slotLimit = maxConcurrent(db, provider);
 	const usage = options.usage;
-	// Accounts at the per-key ceiling sit out the pick; when that leaves no
-	// one to pick, the request waits for any slot to free and picks again.
-	const withFreeSlot = (all: ReturnType<typeof loadCandidates>) =>
-		slotLimit > 0 && usage !== undefined
-			? all.filter((c) => usage.stats(c.account.id).inFlight < slotLimit)
-			: all;
+	const slotFull = slotLimit > 0 && usage !== undefined
+		? (id: AccountId) => usage.stats(id).inFlight >= slotLimit
+		: undefined;
 
 	const attempted = new Set<AccountId>();
 	const artifactAttempts: CallArtifact["attempts"][number][] = [];
@@ -230,6 +227,7 @@ export async function runAttempts(options: {
 	let attempts = 0;
 	let blockedRetryAfterMs: number | null = null;
 	let slotKeepAliveAt: number | undefined;
+	let retryRoundAt: number | undefined;
 	const cancelled = (account: Account | null): LoopResult => {
 		finishCall(
 			deps,
@@ -252,95 +250,93 @@ export async function runAttempts(options: {
 	let useInitialCandidates = true;
 	for (;;) {
 		if (input.signal.aborted || (budget === 0 ? attempts >= maxAttempts : retryNow() >= deadline)) break;
-		let all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
-		if (!useInitialCandidates && all.length === 0 && !providerModelEnabled(db, provider, model)) {
-			if (artifactAttempts.length > 0) {
-				return failNow("unknown_model", 404, `model ${provider}/${model} is disabled`, null, null, null);
+		if (!useInitialCandidates) {
+			const disabled = !providerEnabled(db, provider) ? `unknown provider: ${provider}`
+				: !providerModelEnabled(db, provider, model) ? `model ${provider}/${model} is disabled` : null;
+			if (disabled !== null) {
+				return artifactAttempts.length === 0 ? rejectDisabled(disabled)
+					: failNow("unknown_model", 404, disabled, null, null, null);
 			}
-			return rejectDisabled(firstByteAt);
 		}
+		let all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider);
 		useInitialCandidates = false;
+		const at = now();
 		if (socket?.accountId != null) {
 			const pinned = all.find((candidate) => candidate.account.id === socket.accountId);
-			if (pinned === undefined || pinned.account.secret !== socket.accountSecret || blockReason(pinned.account, pinned.state, model, now()) !== null) break;
+			if (pinned === undefined || pinned.account.secret !== socket.accountSecret || blockReason(pinned.account, pinned.state, model, at) !== null) break;
 			all = [pinned];
 		}
-		const untried = all.filter((c) => !attempted.has(c.account.id));
-		const candidates = withFreeSlot(untried);
-		const at = now();
-		let accountToTry: AccountId | null = null;
-		let tag: StickyTag | null = null;
-		blockedRetryAfterMs = null;
-		if (sessionId === null || socket?.accountId != null) {
-			const pick = selector.pick(provider, model, candidates, at);
-			if (pick.kind === "picked") accountToTry = pick.account.id;
-			else blockedRetryAfterMs = pick.retryAfterMs;
-		} else {
-			const res = resolve({
-				sessionId,
-				provider,
-				model,
-				candidates,
-				now: at,
-				rebindOn: normalizeRebindOn(getSetting<string>(db, "routing.rebindOn")),
-				selector,
-				bindings: deps.bindings,
-			});
-			accountToTry = res.accountId;
-			tag = res.tag;
-			blockedRetryAfterMs = res.retryAfterMs;
-		}
-
-		const benchWait = blockedRetryAfterMs !== null && blockedRetryAfterMs > 0 ? blockedRetryAfterMs : null;
-		if (accountToTry === null && usage !== undefined && candidates.length < untried.length && budget > 0) {
+		const boundSession = socket?.accountId != null ? null : sessionId;
+		const pick = resolve({
+			sessionId: boundSession,
+			provider,
+			model,
+			candidates: all,
+			attempted,
+			slotFull,
+			deferBinding: true,
+			now: at,
+			rebindOn: boundSession === null ? "any" : normalizeRebindOn(getSetting<string>(db, "routing.rebindOn")),
+			selector,
+			bindings: deps.bindings,
+		});
+		const benchWait = pick.retryAfterMs;
+		blockedRetryAfterMs = benchWait;
+		if (pick.accountId === null) {
 			const waitingAt = retryNow();
 			const remaining = deadline - waitingAt;
 			if (remaining <= 0) break;
-			let wait = Math.min(remaining, benchWait ?? remaining);
-			if (stream && options.keepAlive !== undefined) {
-				const interval = options.keepAliveMs ?? KEEP_ALIVE_MS;
-				slotKeepAliveAt ??= waitingAt + interval;
-				if (waitingAt >= slotKeepAliveAt) {
-					try { options.keepAlive(); } catch { /* best effort, as in attempt.ts */ }
-					slotKeepAliveAt = waitingAt + interval;
+			// Do not reset an armed retry when this key briefly runs out of slots.
+			if (pick.retryRound && retryRoundAt === undefined) retryRoundAt = waitingAt + delayFor(pauses);
+			const roundWait = retryRoundAt === undefined ? Infinity : retryRoundAt - waitingAt;
+			const retryWait = Math.min(roundWait, benchWait ?? Infinity);
+			if (pick.waitingForSlot && usage !== undefined && budget > 0) {
+				let wait = Math.min(remaining, retryWait);
+				if (stream && options.keepAlive !== undefined) {
+					const interval = options.keepAliveMs ?? KEEP_ALIVE_MS;
+					slotKeepAliveAt ??= waitingAt + interval;
+					if (waitingAt >= slotKeepAliveAt) {
+						try { options.keepAlive(); } catch { /* best effort, as in attempt.ts */ }
+						slotKeepAliveAt = waitingAt + interval;
+					}
+					wait = Math.min(wait, slotKeepAliveAt - waitingAt);
 				}
-				wait = Math.min(wait, slotKeepAliveAt - waitingAt);
+				const stop = new AbortController();
+				const signal = AbortSignal.any([input.signal, stop.signal]);
+				try {
+					await Promise.race([
+						usage.waitForFinish(signal),
+						waitForRetry(Math.ceil(wait), signal),
+					]);
+				} finally {
+					stop.abort();
+				}
+				const backoffElapsed = retryRoundAt !== undefined && retryNow() >= retryRoundAt;
+				if (backoffElapsed) pauses += 1;
+				if (backoffElapsed || (benchWait !== null && now() >= at + benchWait)) {
+					retryRoundAt = undefined;
+					attempted.clear();
+				}
+				continue;
 			}
-			const stop = new AbortController();
-			const signal = AbortSignal.any([input.signal, stop.signal]);
-			try {
-				await Promise.race([
-					usage.waitForFinish(signal),
-					waitForRetry(Math.ceil(wait), signal),
-				]);
-			} finally {
-				stop.abort();
-			}
+			slotKeepAliveAt = undefined;
+			if (retryWait === Infinity) break;
+			const waited = await pause(retryWait);
+			if (waited === "cancelled") return cancelled(lastAccount);
+			if (waited === "over") break;
+			retryRoundAt = undefined;
+			attempted.clear();
 			continue;
 		}
+
 		slotKeepAliveAt = undefined;
-
-		if (accountToTry === null && all.length > 0) {
-			// Every key was tried this round, or every key is benched: wait
-			// (for the earliest bench to lift, or a backoff step) and go again.
-			const everyoneTried = untried.length === 0;
-			if (everyoneTried || benchWait !== null) {
-				const waited = await pause(everyoneTried ? delayFor(pauses) : (benchWait ?? 0));
-				if (waited === "cancelled") return cancelled(lastAccount);
-				if (waited === "resumed") {
-					if (everyoneTried) attempted.clear();
-					continue;
-				}
-			}
-		}
-
-		if (accountToTry === null) break;
-
-		sticky ??= tag;
-		const account = findAccount(candidates, accountToTry);
+		retryRoundAt = undefined;
+		const account = findAccount(all, pick.accountId);
 		if (account === null) break;
-		if (input.signal.aborted) return cancelled(lastAccount);
 		if (budget > 0 && retryNow() >= deadline) break;
+		if (input.signal.aborted) return cancelled(lastAccount);
+		pick.commitBinding?.();
+		sticky ??= pick.tag;
 		attempted.add(account.id);
 		lastAccount = account;
 		options.usage?.notePick(account.id, at);

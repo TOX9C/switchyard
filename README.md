@@ -15,6 +15,8 @@ both MIT.
   Switchyard never falls back to a different provider or model.
 - **Cache-friendly stickiness.** A conversation stays on the same account for
   5 minutes (configurable), so the provider's prompt cache keeps working.
+  A full slot alone never moves the binding. Permissive policies can use
+  another key for that request; strict affinity waits for the original key.
 - **Soonest-reset-first routing.** Otherwise it picks the account whose quota
   resets soonest, then the one used least recently. Empty accounts go last.
 - **Account health.** Broken accounts are switched off automatically, you get
@@ -29,6 +31,7 @@ both MIT.
   Log payload eviction does not remove the call rows used by this report.
 - **Retries.** Temporary failures can rotate keys for up to ten minutes.
   The budget caps waits and new attempts, not a generation already underway.
+  Disabling a provider or model blocks new attempts, including queued retries.
 
 ## Running it
 
