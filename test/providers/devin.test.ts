@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { modelId, providerId } from "../../src/domain/ids.ts";
 import { createDevinExecutor } from "../../src/providers/devin.ts";
 import { devinRequestParts } from "../../src/providers/devin-request.ts";
@@ -208,6 +209,50 @@ test("stream calls emit chat.completion.chunk SSE", async () => {
 	assert.match(sse, /"finish_reason":"stop"/);
 	assert.match(sse, /"prompt_tokens":10/);
 	assert.ok(sse.trimEnd().endsWith("data: [DONE]"));
+});
+
+test("Devin SSE pauses Connect body reads when the caller stops reading and cancels on close", { timeout: 2_000 }, async () => {
+	let pulled = 0;
+	let cancelled = false;
+	const frames = ["first", "second", "third", "fourth", "fifth"];
+	const source = new ReadableStream<Uint8Array>({
+		pull(controller) {
+			const text = frames[pulled++];
+			if (text !== undefined) controller.enqueue(wrapConnectEnvelope(framePayload({ text })));
+		},
+		cancel() { cancelled = true; },
+	});
+	const { fetchImpl } = recordingFetch(() => new Response(source));
+	const executor = createDevinExecutor({ fetch: fetchImpl });
+	const res = await executor.execute(call({ stream: true }), ctx());
+	const reader = res.body!.getReader();
+	await reader.read(); // assistant role
+	const first = await reader.read();
+	assert.match(new TextDecoder().decode(first.value), /"content":"first"/);
+	await nextTurn();
+	assert.ok(pulled < frames.length, "the upstream must not run ahead of the SSE reader");
+	await reader.cancel();
+	assert.equal(cancelled, true);
+});
+
+test("closing Devin SSE during a split frame cancels the upstream reader", { timeout: 2_000 }, async () => {
+	const readingRemainder = Promise.withResolvers<void>();
+	let cancelled = false;
+	const frame = wrapConnectEnvelope(framePayload({ text: "first" }));
+	const source = new ReadableStream<Uint8Array>({
+		start(controller) { controller.enqueue(frame.subarray(0, 2)); },
+		pull() { readingRemainder.resolve(); },
+		cancel() { cancelled = true; },
+	}, { highWaterMark: 0 });
+	const { fetchImpl } = recordingFetch(() => new Response(source));
+	const res = await createDevinExecutor({ fetch: fetchImpl }).execute(call({ stream: true }), ctx());
+	const reader = res.body!.getReader();
+	await reader.read(); // assistant role
+	const pending = reader.read();
+	await readingRemainder.promise;
+	await reader.cancel();
+	assert.deepEqual(await pending, { value: undefined, done: true });
+	assert.equal(cancelled, true);
 });
 
 test("tool call frames become tool_calls in the completion", async () => {

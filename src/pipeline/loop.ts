@@ -20,7 +20,7 @@ import { createAttemptScope } from "./attempt.ts";
 import { withTruncationNote } from "./continuation.ts";
 import { withoutRepeatedAssistantText } from "./repetition.ts";
 import { finishCall } from "./finish.ts";
-import { firstByteTimeoutMs, MAX_ATTEMPTS, maxConcurrent, type PipelineDeps } from "./deps.ts";
+import { firstByteTimeoutMs, MAX_ATTEMPTS, maxConcurrent, streamIdleTimeoutMs, type PipelineDeps } from "./deps.ts";
 import { retryAfterMs } from "./errors.ts";
 import {
 	enabledAccountCount,
@@ -139,6 +139,7 @@ export async function runAttempts(options: {
 	}
 
 	const fbTimeoutMs = options.firstByteTimeoutMs ?? firstByteTimeoutMs(db);
+	const bodyIdleMs = stream ? undefined : deps.streamIdleTimeoutMs ?? streamIdleTimeoutMs(db);
 	const slotLimit = maxConcurrent(db, provider);
 	const usage = options.usage;
 	const slotFull = slotLimit > 0 && usage !== undefined
@@ -408,12 +409,14 @@ export async function runAttempts(options: {
 					upstreamResponse: parseJsonOrText(text),
 				};
 			} else {
+				const onBodyProgress = bodyIdleMs === undefined ? undefined : scope.startBodyIdle(bodyIdleMs);
 				outcome = await exec({
 					upstream: response,
 					account,
 					signal: scope.signal,
 					onClientEvent,
 					onFirstByte: scope.markFirstByte,
+					onBodyProgress,
 				});
 			}
 		} catch (error) {
@@ -427,12 +430,13 @@ export async function runAttempts(options: {
 			} else {
 				outcome = { kind: "network", message: socket === undefined ? message(error) : "Codex WebSocket connection failed" };
 			}
+		} finally {
+			scope.dispose();
 		}
-		scope.markFirstByte();
 		const attemptEnd = now();
 		options.usage?.noteFinish(account.id);
 
-		if (scope.timedOut() && !input.signal.aborted) {
+		if (scope.timeoutMessage !== null && !input.signal.aborted) {
 			outcome = { kind: "network", message: scope.timeoutMessage };
 		}
 

@@ -174,6 +174,7 @@ export function unwrapAntigravitySseStream(stream: ReadableStream<Uint8Array>): 
 	const writer = out.writable.getWriter();
 	void (async () => {
 		const reader = stream.getReader();
+		void writer.closed.catch(() => reader.cancel()).catch(() => {});
 		let buffer = "";
 		let block: string[] = [];
 
@@ -233,6 +234,7 @@ export function unwrapAntigravitySseStream(stream: ReadableStream<Uint8Array>): 
 		} catch {
 			// upstream stream failed; the reader side sees the truncated output
 		} finally {
+			reader.releaseLock();
 			await writer.close().catch(() => {});
 		}
 	})();

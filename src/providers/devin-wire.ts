@@ -193,11 +193,11 @@ export class FrameReader {
 	}
 
 	private async fill(): Promise<boolean> {
-		if (this.done) return this.bufferedLen > 0;
+		if (this.done) return false;
 		const { done, value } = await this.reader.read();
 		if (done) {
 			this.done = true;
-			return this.bufferedLen > 0;
+			return false;
 		}
 		if (value !== undefined && value.length > 0) {
 			this.buffered.push(value);
@@ -208,7 +208,10 @@ export class FrameReader {
 
 	async read(n: number): Promise<Uint8Array | null> {
 		while (this.bufferedLen < n) {
-			if (!(await this.fill())) return null;
+			if (!(await this.fill())) {
+				if (this.bufferedLen > 0) throw new Error("connect frame truncated");
+				return null;
+			}
 		}
 		const out = new Uint8Array(n);
 		let offset = 0;

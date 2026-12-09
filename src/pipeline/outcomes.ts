@@ -63,9 +63,10 @@ export type AttemptExec = (args: {
 	account: Account;
 	signal: AbortSignal;
 	onClientEvent: () => void;
-	// Called once the attempt's first-byte criterion is met: the first
-	// upstream SSE event for streams, the full body for non-streams.
+	// First parsed SSE event; disarms the first-byte deadline for streams.
 	onFirstByte: () => void;
+	// Refreshes the non-stream body idle deadline after a non-empty read.
+	onBodyProgress?: () => void;
 }) => Promise<AttemptOutcome>;
 
 export type Bench = { scope: "account" | "model"; until: number; reason: string } | null;
