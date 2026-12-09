@@ -3,7 +3,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Account } from "../domain/account.ts";
 import type { Call } from "../domain/call.ts";
-import { modelId, providerId, type AccountId, type ModelId, type ProviderId } from "../domain/ids.ts";
+import { LIVE_CALL_ID_PREFIX, modelId, providerId, qualifiedModelName, type AccountId, type ModelId, type ProviderId } from "../domain/ids.ts";
 import type { ClientProtocol, Protocol, Translator } from "../protocols/types.ts";
 import { translatorFor } from "../protocols/registry.ts";
 import type { CodexSocketSession, Executor } from "../providers/types.ts";
@@ -22,7 +22,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export type ParsedModel = {
 	provider: ProviderId;
 	model: ModelId;
-	// Client-facing "provider/model" name stored on the Call and in usage.
+	// Client-facing "provider/model" name stored on the Call.
 	displayModel: string;
 };
 
@@ -38,12 +38,12 @@ export function parseModelName(raw: unknown, db: DatabaseSync): ParsedModel | nu
 	const slash = raw.indexOf("/");
 	if (slash <= 0 || slash === raw.length - 1) return null;
 	const segment = raw.slice(0, slash);
-	const rest = raw.slice(slash + 1);
+	const model = modelId(raw.slice(slash + 1));
 	const provider = resolveProviderName(db, segment);
 	return {
 		provider,
-		model: modelId(rest),
-		displayModel: `${provider}/${rest}`,
+		model,
+		displayModel: qualifiedModelName(provider, model),
 	};
 }
 
@@ -86,7 +86,7 @@ let callCounter = 0;
 
 export function newCallId(): string {
 	callCounter = (callCounter + 1) % Number.MAX_SAFE_INTEGER;
-	return `call_${Date.now().toString(36)}_${callCounter.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+	return `${LIVE_CALL_ID_PREFIX}${Date.now().toString(36)}_${callCounter.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function makeCall(input: {

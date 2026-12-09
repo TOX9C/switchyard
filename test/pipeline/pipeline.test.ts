@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { loadAccountState, saveAccountState, upsertAccount } from "../../src/storage/accounts.ts";
 import { setProviderModelEnabled, syncProviderModels } from "../../src/storage/providers.ts";
@@ -80,6 +82,38 @@ test("openai-chat non-stream success writes call and usage rows", async (t) => {
 	assert.equal(usage[0]!.failures, 0);
 	assert.equal(usage[0]!.input_uncached, 3);
 	assert.equal(usage[0]!.output_non_reasoning, 2);
+});
+
+test("an hourly rollup failure rolls back terminal state and never publishes a terminal event or artifact", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const { db, dataDir, recorder, pipeline, secrets } = makeHarness(t, [executor]);
+	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+	db.exec(`CREATE TRIGGER reject_hourly BEFORE INSERT ON hourly_usage
+		BEGIN SELECT RAISE(ABORT, 'synthetic rollup failure'); END`);
+	const terminal: string[] = [];
+	recorder.subscribe((event) => {
+		if (event.type === "upsert" && event.call.endedAt !== null) terminal.push(event.call.id);
+	});
+
+	await assert.rejects(pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model"))), /synthetic rollup failure/);
+	await recorder.flush();
+	assert.equal(lastCall(db)?.state, "pending");
+	assert.equal(lastCall(db)?.tokens, null);
+	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM daily_usage").get()?.n, 0);
+	assert.equal(db.prepare("SELECT COUNT(*) AS n FROM hourly_usage").get()?.n, 0);
+	assert.deepEqual(terminal, []);
+	assert.equal(existsSync(join(dataDir, "calls")), false);
+
+	db.exec("DROP TRIGGER reject_hourly");
+	let published: [boolean, unknown, unknown] | undefined;
+	recorder.subscribe((event) => {
+		if (event.type !== "upsert" || event.call.state !== "done") return;
+		published = [db.isTransaction, db.prepare("SELECT SUM(requests) AS n FROM daily_usage").get()?.n,
+			db.prepare("SELECT SUM(requests) AS n FROM hourly_usage").get()?.n];
+	});
+	await pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	await recorder.flush();
+	assert.deepEqual(published, [false, 1, 1]);
 });
 
 test("anthropic client protocol translates request and response", async (t) => {

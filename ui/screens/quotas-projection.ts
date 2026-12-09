@@ -91,9 +91,9 @@ export function groupResets(resets: readonly ResetEvent[]): Jump[] {
 	return [...byAt.entries()].map(([at, restored]) => ({ at, restored })).sort((a, b) => a.at - b.at);
 }
 
-// The server's series is the mean share left across accounts, 0..1.
-export function recordedPoints(series: readonly PoolSharePoint[], accountCount: number): ProjPoint[] {
-	return series.map((p) => ({ at: p.at, remaining: p.share * accountCount }));
+// Recorded capacity uses the denominator observed at each sample, not the current account count.
+export function recordedPoints(series: readonly PoolSharePoint[]): ProjPoint[] {
+	return series.map((p) => ({ at: p.at, remaining: p.share * p.accountCount }));
 }
 
 // Recoveries in the recorded line: consecutive rising steps merge into one
@@ -127,8 +127,8 @@ function drainSteps(points: readonly ProjPoint[]): DrainPoint[] {
 	return out;
 }
 
-export function recordedDrain(series: readonly PoolSharePoint[], accountCount: number): DrainPoint[] {
-	return drainSteps(recordedPoints(series, accountCount));
+export function recordedDrain(series: readonly PoolSharePoint[]): DrainPoint[] {
+	return drainSteps(recordedPoints(series));
 }
 
 export function forecastDrain(forecast: PoolForecast): DrainPoint[] {

@@ -57,7 +57,7 @@ test("sampler tick reads every quota account and stores windows", async () => {
 	assert.equal(result.windows, 2);
 	assert.equal(calls.length, 1);
 
-	const samples = latestQuotaSamples(db);
+	const samples = latestQuotaSamples(db, now);
 	assert.equal(samples.length, 2);
 	const fiveHour = samples.find((s) => s.pool === "claude-code:5-hour");
 	assert.ok(fiveHour !== undefined);

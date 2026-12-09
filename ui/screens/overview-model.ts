@@ -1,7 +1,7 @@
 import type { OverviewResponse, PoolProjection, QuotaAccountView } from "../api/types.ts";
 import { formatRelative } from "../format.ts";
-import { LOW_REMAINING, poolName, poolRemaining } from "./quotas-model.ts";
-import { quotaStaleAt } from "../../src/quota/types.ts";
+import { LOW_REMAINING, poolIsStale, poolName, poolRemaining } from "./quotas-model.ts";
+import { isFreshQuotaWindow } from "../../src/quota/types.ts";
 
 // Pure view model for the Overview screen: pool and account quota health,
 // the attention list, and figure splitting for stat tiles.
@@ -66,7 +66,7 @@ function byTightest(a: { remaining: number | null }, b: { remaining: number | nu
 export function poolHealth(pools: readonly PoolProjection[], now: number): PoolHealth[] {
 	return pools
 		.map((p) => {
-			const stale = now >= p.staleAt;
+			const stale = poolIsStale(p, now);
 			const remaining = stale ? null : poolRemaining(p);
 			return {
 				key: `${p.providerId}:${p.pool}`,
@@ -85,12 +85,12 @@ export function poolHealth(pools: readonly PoolProjection[], now: number): PoolH
 export function accountHealth(accounts: readonly QuotaAccountView[], now: number): AccountHealth[] {
 	return accounts
 		.map((a) => {
-			const poolLevel = a.windows.filter((w) => w.model === null);
-			const windows = poolLevel.length > 0 ? poolLevel : a.windows;
-			const stale = windows.some((w) => now >= quotaStaleAt(w.at, w.resetAt));
-			const snapshot: AccountHealth["snapshot"] = windows.length === 0 ? "missing" : stale ? "stale" : "fresh";
+			const fresh = a.windows.filter((w) => isFreshQuotaWindow(w, now));
+			const poolLevel = fresh.filter((w) => w.model === null);
+			const windows = poolLevel.length > 0 ? poolLevel : fresh;
+			const snapshot: AccountHealth["snapshot"] = a.latestAt === null ? "missing" : windows.length === 0 ? "stale" : "fresh";
 			let tightest: { remaining: number; pool: string; resetAt: number | null } | null = null;
-			for (const w of stale ? [] : windows) {
+			for (const w of windows) {
 				const remaining = w.usedFraction === null ? w.remaining : 1 - clamp01(w.usedFraction);
 				if (remaining !== null && (tightest === null || remaining < tightest.remaining)) {
 					tightest = { remaining, pool: w.pool, resetAt: w.resetAt };
@@ -139,7 +139,7 @@ export function attentionItems(o: OverviewResponse, now: number): AttentionItem[
 		accountId: b.accountId,
 		model: b.model,
 	}));
-	const exhausted = o.exhaustedPools.map((p): AttentionItem => ({
+	const exhausted = o.exhaustedPools.filter((p) => isFreshQuotaWindow(p, now)).map((p): AttentionItem => ({
 		key: `pool:${p.accountId}:${p.pool}:${p.model ?? ""}`,
 		kind: "exhausted",
 		tone: "warn",

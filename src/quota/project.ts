@@ -3,8 +3,8 @@
 // the previous pools.ts (linear burn at the recent rate, quota restored at
 // each reset, repeating each period) re-implemented for the sample schema.
 import type { DatabaseSync } from "node:sqlite";
-import { quotaSamplesForPool, QUOTA_RETENTION_MS, type QuotaSample } from "./store.ts";
-import { quotaStaleAt } from "./types.ts";
+import { latestQuotaSamples, quotaSamplesForPool, QUOTA_RETENTION_MS, recordedQuotaPools, type QuotaSample } from "./store.ts";
+import { isFreshQuotaWindow, quotaStaleAt } from "./types.ts";
 
 const MIN = 60_000;
 const H = 60 * MIN;
@@ -34,9 +34,9 @@ export type PoolProjection = {
 	nextResetAt: number | null;
 	// Reset period inferred from the pool name, or null when unknown.
 	periodMs: number | null;
-	// Newest sample in the pool; old when the upstream stopped reporting it.
+	// Newest contributing observation, or the last observation for history-only cards.
 	latestAt: number;
-	// Earliest expiry across contributing windows, including elapsed resets.
+	// Earliest expiry among current contributors; at or before now for history-only cards.
 	staleAt: number;
 	accounts: PoolAccountProjection[];
 };
@@ -146,84 +146,92 @@ function simulateEmptyAt(accounts: SimAccount[], now: number): number | null {
 	return null;
 }
 
-export function projectPools(db: DatabaseSync, now: number = Date.now(), burnMs: number = BURN_WINDOW_MS): PoolProjection[] {
-	const pairs = db.prepare(`
-		SELECT DISTINCT provider_id, pool FROM quota_samples ORDER BY provider_id, pool
-	`).all() as Array<Record<string, unknown>>;
+export function projectPools(
+	db: DatabaseSync,
+	now: number = Date.now(),
+	burnMs: number = BURN_WINDOW_MS,
+	latest: readonly QuotaSample[] = latestQuotaSamples(db, now),
+): PoolProjection[] {
+	const pools = new Map<string, { providerId: string; pool: string; latestAt: number; windows: QuotaSample[] }>();
+	for (const history of recordedQuotaPools(db, now)) {
+		pools.set(JSON.stringify([history.providerId, history.pool]), { ...history, windows: [] });
+	}
+	for (const s of latest) {
+		pools.get(JSON.stringify([s.providerId, s.pool]))?.windows.push(s);
+	}
 	const projections: PoolProjection[] = [];
-	for (const pair of pairs) {
-		const providerId = String(pair.provider_id);
-		const pool = String(pair.pool);
-		const samples = quotaSamplesForPool(db, providerId, pool, now - QUOTA_RETENTION_MS);
-		if (samples.length === 0) continue;
-		const seriesByAccount = effectiveSeries(samples);
-		const latestByAccount = new Map<string, QuotaSample[]>();
-		for (const s of samples) {
-			const list = latestByAccount.get(s.accountId) ?? [];
-			list.push(s);
-			latestByAccount.set(s.accountId, list);
+	for (const { providerId, pool, latestAt: lastRecordedAt, windows } of pools.values()) {
+		const current = new Map<string, Map<string, QuotaSample>>();
+		for (const window of windows) {
+			if (!isFreshQuotaWindow(window, now) || (window.usedFraction === null && window.remaining === null)) continue;
+			let models = current.get(window.accountId);
+			if (models === undefined) current.set(window.accountId, models = new Map());
+			models.set(window.model, window);
 		}
+		// Estimate burn only from histories of windows still contributing capacity.
+		const seriesByAccount = current.size === 0 ? new Map<string, SeriesPoint[]>() : effectiveSeries(
+			quotaSamplesForPool(db, providerId, pool, now - QUOTA_RETENTION_MS)
+				.filter((s) => s.at <= now && current.get(s.accountId)?.has(s.model)),
+		);
 		const periodMs = periodFromPool(pool);
 		const sim: SimAccount[] = [];
 		const accountProjections: PoolAccountProjection[] = [];
 		let nextResetAt: number | null = null;
 		let staleAt = Infinity;
-		const burns: Array<number | null> = [];
-		for (const [accountId, series] of seriesByAccount) {
-			const current = series.at(-1);
-			if (current === undefined) continue;
-			const latestAt = current.at;
-			const accountSamples = latestByAccount.get(accountId) ?? [];
-			for (const sample of accountSamples) {
-				if (sample.at === latestAt) staleAt = Math.min(staleAt, quotaStaleAt(sample.at, sample.resetAt));
+		let latestAt = -Infinity;
+		let knownBurns = 0;
+		let totalBurn = 0;
+		for (const [accountId, models] of current) {
+			let used = -Infinity;
+			let resetAt: number | null = null;
+			for (const sample of models.values()) {
+				staleAt = Math.min(staleAt, quotaStaleAt(sample.at, sample.resetAt));
+				latestAt = Math.max(latestAt, sample.at);
+				const fraction = sample.usedFraction ?? (sample.remaining === null ? null : 1 - sample.remaining);
+				if (fraction === null) continue;
+				if (fraction > used || (fraction === used && (sample.resetAt ?? Infinity) < (resetAt ?? Infinity))) {
+					used = fraction;
+					resetAt = sample.resetAt;
+				}
 			}
-			// The binding window at the latest timestamp: max used, ties to the
-			// soonest reset.
-			const binding = accountSamples
-				.filter((s) => s.at === latestAt)
-				.map((s) => ({
-					s,
-					used: s.usedFraction ?? (s.remaining === null ? null : 1 - s.remaining),
-				}))
-				.filter((e): e is { s: QuotaSample; used: number } => e.used !== null)
-				.sort((a, b) => {
-					if (b.used !== a.used) return b.used - a.used;
-					return (a.s.resetAt ?? Number.MAX_SAFE_INTEGER) - (b.s.resetAt ?? Number.MAX_SAFE_INTEGER);
-				})[0]?.s;
-			const resetAt = binding?.resetAt !== null && binding?.resetAt !== undefined && binding.resetAt > now
-				? binding.resetAt
-				: null;
+			if (used === -Infinity) continue;
 			if (resetAt !== null && (nextResetAt === null || resetAt < nextResetAt)) nextResetAt = resetAt;
-			const burn = burnPerHour(series, now, burnMs);
-			burns.push(burn);
+			const burn = burnPerHour(seriesByAccount.get(accountId) ?? [], now, burnMs);
+			if (burn !== null) {
+				knownBurns++;
+				totalBurn += burn;
+			}
 			sim.push({
 				accountId,
-				used: Math.min(1, Math.max(0, current.used)),
+				used: Math.min(1, Math.max(0, used)),
 				ratePerMs: (burn ?? 0) / H,
 				resetAt,
 				periodMs,
 			});
 			accountProjections.push({
 				accountId,
-				usedFraction: current.used,
+				usedFraction: used,
 				burnPerHour: burn === null ? null : Math.round(burn * 100 * 100) / 100,
 				resetAt,
 			});
 		}
-		const knownBurns = burns.filter((b): b is number => b !== null);
-		if (sim.length === 0) continue;
-		const stale = now >= staleAt;
+		const stale = sim.length === 0;
+		if (stale) {
+			latestAt = lastRecordedAt;
+			staleAt = windows.length === 0 ? now : Math.min(now,
+				windows.reduce((m, s) => Math.max(m, quotaStaleAt(s.at, s.resetAt)), -Infinity));
+		}
 		projections.push({
 			providerId,
 			pool,
 			accountCount: sim.length,
 			usedFraction: sim.reduce((n, a) => n + a.used, 0),
 			remainingFraction: sim.reduce((n, a) => n + (1 - a.used), 0),
-			burnPerHour: stale || knownBurns.length === 0 ? null : Math.round(knownBurns.reduce((n, b) => n + b, 0) * 100 * 100) / 100,
+			burnPerHour: knownBurns === 0 ? null : Math.round(totalBurn * 10_000) / 100,
 			emptyAt: stale ? null : simulateEmptyAt(sim, now),
-			nextResetAt: stale ? null : nextResetAt,
+			nextResetAt,
 			periodMs,
-			latestAt: samples.reduce((m, s) => Math.max(m, s.at), 0),
+			latestAt,
 			staleAt,
 			accounts: accountProjections.sort((a, b) => a.accountId.localeCompare(b.accountId)),
 		});
@@ -231,13 +239,14 @@ export function projectPools(db: DatabaseSync, now: number = Date.now(), burnMs:
 	return projections.sort((a, b) => a.providerId.localeCompare(b.providerId) || a.pool.localeCompare(b.pool));
 }
 
-export type PoolSharePoint = { at: number; share: number };
+export type PoolSharePoint = { at: number; share: number; accountCount: number };
 
 // Recorded pool share-left over time for the dashboard chart: per step, each
 // account contributes its effective used fraction (worst window, carried
 // forward) and the pool share is the mean of (1 - used) across accounts that
 // have any sample at or before the step. `share` is 0..1 of whole-pool
 // capacity — never a sum of per-account percentages.
+// The denominator is historical too; today's account count cannot recreate it.
 export function poolShareSeries(
 	db: DatabaseSync,
 	providerId: string,
@@ -265,7 +274,7 @@ export function poolShareSeries(
 			sum += 1 - Math.min(1, Math.max(0, point.used));
 			count += 1;
 		}
-		if (count > 0) points.push({ at, share: sum / count });
+		if (count > 0) points.push({ at, share: sum / count, accountCount: count });
 	}
 	return points;
 }

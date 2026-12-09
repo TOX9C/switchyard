@@ -4,6 +4,12 @@ import { test } from "node:test";
 import { createAccount } from "../../src/domain/account.ts";
 import { accountId, modelId, providerId } from "../../src/domain/ids.ts";
 import { createAccountState, createModelState } from "../../src/domain/state.ts";
+import { createSelectorCache } from "../../src/pipeline/deps.ts";
+import { insertQuotaSamples } from "../../src/quota/store.ts";
+import { upsertAccount } from "../../src/storage/accounts.ts";
+import { openDb } from "../../src/storage/db.ts";
+import { upsertProvider } from "../../src/storage/providers.ts";
+import { putSetting } from "../../src/storage/settings.ts";
 import { ExpiryFirstSelector } from "../../src/routing/expiry-first.ts";
 import { LeastUsedSelector } from "../../src/routing/least-used.ts";
 import { P2CSelector } from "../../src/routing/p2c.ts";
@@ -57,6 +63,20 @@ test("createSelectorFor covers every strategy and rejects unknown names", () => 
 	}
 	assert.equal(createSelectorFor("bogus", ctx), null);
 	db.close();
+});
+
+test("p2c ignores stale quota headroom instead of favoring a formerly full account", () => {
+	using db = openDb(":memory:");
+	upsertProvider(db, { id: PROVIDER });
+	putSetting(db, `routing.strategy.${PROVIDER}`, "p2c", NOW);
+	const candidates = [candidate("a"), candidate("z")];
+	for (const { account } of candidates) upsertAccount(db, account, NOW);
+	const window = { pool: "antigravity:gemini", model: MODEL, usedFraction: 0, remaining: 1, limit: null, resetAt: NOW + 600_000 };
+	insertQuotaSamples(db, PROVIDER, "z", NOW - 2 * 3_600_000, [window]);
+	const selector = createSelectorCache(db, () => NOW, { usage: createUsageTracker() }).for(PROVIDER);
+	assert.equal(pickedId(selector, candidates), "a");
+	insertQuotaSamples(db, PROVIDER, "z", NOW - 1, [window]);
+	assert.equal(pickedId(selector, candidates), "z");
 });
 
 test("random picks uniformly from the tier via the injected rng", () => {

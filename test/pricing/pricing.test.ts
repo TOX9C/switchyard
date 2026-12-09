@@ -62,6 +62,22 @@ test("estimateCost prices each bucket and falls back per field", () => {
 	assert.equal(unpriced.unpricedTokens, 22);
 });
 
+test("missing consumed rates stay unpriced; an explicit zero is priced", () => {
+	const used = { uncached: 1_000_000, cacheRead: 200_000, cacheWrite: 0, nonReasoning: 30, reasoning: 70, unclassified: 5 };
+	assert.deepEqual(estimateCost({ input: 2 }, used), { usd: 2.4, pricedTokens: 1_200_000, unpricedTokens: 105 });
+	assert.deepEqual(estimateCost({ input: 0 }, used), { usd: 0, pricedTokens: 1_200_000, unpricedTokens: 105 });
+	assert.deepEqual(estimateCost({ output: 2 }, { ...used, nonReasoning: 0, reasoning: 0 }), {
+		usd: null, pricedTokens: 0, unpricedTokens: 1_200_005,
+	});
+});
+
+test("a manual fallback beats a more specific refresh row", () => {
+	using db = openDb(":memory:");
+	db.exec(`INSERT INTO pricing_overrides(model, input, source, updated_at)
+		VALUES('vendor/llama-3',3,'refresh',1),('llama-3',9,'manual',2)`);
+	assert.equal(resolvePrice(db, "vendor/llama-3", BOOK)?.price.input, 9);
+});
+
 test("resolvePrice prefers overrides, then snapshot, then aliases", () => {
 	const db = openDb(":memory:");
 	// Bare-id alias resolves to the snapshot price.
@@ -166,7 +182,7 @@ test("refreshPrices stores canonical-vendor prices and reports unpriced", async 
 	assert.equal(result.checked, 2);
 	assert.equal(result.priced, 1);
 	assert.equal(result.unpriced, 1);
-	const row = db.prepare("SELECT input, cache_read, output, source FROM pricing_overrides WHERE model = 'llama-3'").get() as Record<string, unknown>;
+	const row = db.prepare("SELECT input, cache_read, output, source FROM pricing_overrides WHERE model = 'p/llama-3'").get() as Record<string, unknown>;
 	assert.equal(row.input, 3);
 	assert.equal(row.cache_read, 1);
 	assert.equal(row.output, 6);
@@ -178,4 +194,55 @@ test("refreshPrices throws on upstream failure", async () => {
 	const db = openDb(":memory:");
 	await assert.rejects(refreshPrices(db, stubFetch({}, false, 503), NOW), /HTTP 503/);
 	db.close();
+});
+
+test("refresh removes disappeared feed rows and rolls back replacement on a write failure", async () => {
+	using db = openDb(":memory:");
+	db.exec(`INSERT INTO daily_usage(day, provider_id, account_id, model, client_protocol, requests)
+		VALUES('2026-01-15','p','a','llama-3','openai-chat',1),('2026-01-15','p','a','disappeared','openai-chat',1);
+		INSERT INTO calls(id, state, started_at, client, client_protocol, stream, provider, model)
+		VALUES('call_m0_1_m70d3lxx','done',1,'test','openai-chat',0,'p','p/llama-3');
+		INSERT INTO pricing_overrides(model, input, source, updated_at)
+		VALUES('disappeared',7,'refresh',1),('manual-other',8,'manual',1);
+		CREATE TRIGGER reject_price BEFORE INSERT ON pricing_overrides WHEN new.source = 'refresh'
+		BEGIN SELECT RAISE(ABORT, 'synthetic price write failure'); END`);
+	await assert.rejects(refreshPrices(db, stubFetch(modelsDevDoc()), NOW), /synthetic price write failure/);
+	assert.equal(resolvePrice(db, "disappeared", BOOK)?.price.input, 7);
+	await assert.rejects(refreshPrices(db, stubFetch({ provider: { models: [] } }), NOW), /Invalid models.dev price feed/);
+	assert.equal(resolvePrice(db, "disappeared", BOOK)?.price.input, 7);
+	db.exec("DROP TRIGGER reject_price");
+	const result = await refreshPrices(db, stubFetch(modelsDevDoc()), NOW);
+	assert.equal(result.checked, 2);
+	assert.deepEqual(result.models, ["p/llama-3"]);
+	assert.equal(resolvePrice(db, "disappeared", BOOK), null);
+	assert.equal(resolvePrice(db, "manual-other", BOOK)?.price.input, 8);
+});
+
+test("refresh rejects feeds with no usable rates but accepts a priced feed with no local matches", async () => {
+	using db = openDb(":memory:");
+	db.exec(`INSERT INTO daily_usage(day, provider_id, account_id, model, client_protocol, requests)
+		VALUES('2026-01-15','p','a','disappeared','openai-chat',1);
+		INSERT INTO pricing_overrides(model, input, source, updated_at)
+		VALUES('p/disappeared',7,'refresh',1)`);
+	for (const feed of [{}, { p: {} }, { p: { models: {} } }, { p: { models: {
+		disappeared: { cost: { input: -1, output: "bad" } }, missing: {},
+	} } }]) {
+		await assert.rejects(refreshPrices(db, stubFetch(feed), NOW), /Invalid models.dev price feed/);
+		assert.equal(resolvePrice(db, "p/disappeared", BOOK)?.price.input, 7);
+	}
+	const result = await refreshPrices(db, stubFetch({ p: { models: { unrelated: { cost: { input: 0 } } } } }), NOW);
+	assert.equal(result.unpriced, 1);
+	assert.equal(resolvePrice(db, "p/disappeared", BOOK), null);
+});
+
+test("refresh scopes imported upstream model IDs separately from identically spelled live names", async () => {
+	using db = openDb(":memory:");
+	db.exec(`INSERT INTO calls(id, state, started_at, client, client_protocol, stream, provider, model)
+		VALUES('92e40ad2-625a-4fd3-b0b2-a17c59cb970f','done',1,'test','openai-chat',0,'p','p/llama-3'),
+		      ('call_m0_1_m70d3lxx','done',2,'test','openai-chat',0,'p','p/llama-3')`);
+	await refreshPrices(db, stubFetch({ p: { models: {
+		"p/llama-3": { cost: { input: 7 } }, "llama-3": { cost: { input: 3 } },
+	} } }), NOW);
+	assert.equal(resolvePrice(db, "p/p/llama-3", BOOK)?.price.input, 7);
+	assert.equal(resolvePrice(db, "p/llama-3", BOOK)?.price.input, 3);
 });

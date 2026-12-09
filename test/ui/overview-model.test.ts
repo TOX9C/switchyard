@@ -88,6 +88,7 @@ test("accountHealth reports the tightest pool-level window per account", () => {
 			latestAt: NOW,
 			windows: [
 				{ pool: "antigravity:gemini", model: null, usedFraction: 0.2, remaining: null, limit: null, resetAt: NOW + HOUR, at: NOW },
+				{ pool: "antigravity:stale", model: null, usedFraction: 1, remaining: 0, limit: null, resetAt: null, at: NOW - 2 * HOUR },
 				{ pool: "antigravity:gemini:weekly", model: null, usedFraction: 0.7, remaining: null, limit: null, resetAt: NOW + 5 * HOUR, at: NOW },
 				{ pool: "antigravity:gemini", model: "gemini-2.5-flash", usedFraction: 0.99, remaining: null, limit: null, resetAt: null, at: NOW },
 			],
@@ -140,6 +141,7 @@ test("attention lists broken and benched accounts, model benches, exhausted pool
 			},
 			exhaustedPools: [
 				{ providerId: "antigravity", accountId: "x", accountLabel: "xa", pool: "antigravity:gemini:weekly", model: null, usedFraction: 1, remaining: 0, resetAt: NOW + 3 * HOUR, at: NOW },
+				{ providerId: "antigravity", accountId: "old", accountLabel: "old", pool: "antigravity:gemini:weekly", model: null, usedFraction: 1, remaining: 0, resetAt: null, at: NOW - 2 * HOUR },
 			],
 			failedCalls: {
 				lastHour: 1,

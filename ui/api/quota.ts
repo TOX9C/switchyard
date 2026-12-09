@@ -1,7 +1,7 @@
 import { get, post, qs } from "./http.ts";
 import type { QuotaRefreshResult, QuotaSnapshot } from "./types.ts";
 
-export type PoolSharePoint = { at: number; share: number };
+export type PoolSharePoint = { at: number; share: number; accountCount: number };
 export type PoolSeries = { points: PoolSharePoint[]; stepMs: number };
 
 // burnHours is the burn-rate window the server measures pools over: 1, 3 or

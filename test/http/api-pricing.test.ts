@@ -74,7 +74,7 @@ test("POST /api/pricing/refresh stores prices for models in use", async () => {
 	const body = response.json();
 	assert.equal(body.priced, 1);
 	const row = db
-		.prepare("SELECT input, output, source FROM pricing_overrides WHERE model = 'llama-3'")
+		.prepare("SELECT input, output, source FROM pricing_overrides WHERE model = 'p/llama-3'")
 		.get() as Record<string, unknown>;
 	assert.equal(row.input, 3);
 	assert.equal(row.source, "refresh");

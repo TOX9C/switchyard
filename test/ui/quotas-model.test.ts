@@ -80,6 +80,12 @@ test("health counts classify each pool by its mean remaining", () => {
 	assert.deepEqual(counts, { healthy: 2, low: 1, exhausted: 1, stale: 1 });
 });
 
+test("history-only quota is stale even when the browser clock lags the snapshot", () => {
+	assert.deepEqual(healthCounts([pool([], { staleAt: NOW + 1000 })], NOW), {
+		healthy: 0, low: 0, exhausted: 0, stale: 1,
+	});
+});
+
 test("countdowns use the two largest units", () => {
 	assert.equal(formatCountdown(4 * 24 * HOUR + 2 * HOUR + 5 * 60_000), "4d 2h");
 	assert.equal(formatCountdown(3 * HOUR + 12 * 60_000), "3h 12m");
@@ -201,7 +207,7 @@ test("account groups: one table per provider, columns shortest period first", ()
 		},
 	];
 	const label = (id: string) => ({ codex: "Codex", antigravity: "Antigravity" })[id] ?? id;
-	const groups = accountGroups(accounts, "", label);
+	const groups = accountGroups(accounts, "", label, NOW);
 
 	assert.deepEqual(groups.map((g) => g.providerId), ["antigravity", "codex"]);
 	const [ag, codex] = groups;
@@ -226,8 +232,11 @@ test("account groups: one table per provider, columns shortest period first", ()
 		],
 	);
 
-	assert.deepEqual(accountGroups(accounts, "codex", label).map((g) => g.providerId), ["codex"]);
-	assert.deepEqual(accountGroups(accounts, "nobody", label), []);
+	assert.deepEqual(accountGroups(accounts, "codex", label, NOW).map((g) => g.providerId), ["codex"]);
+	assert.deepEqual(accountGroups(accounts, "nobody", label, NOW), []);
+	const [expired] = accountGroups(accounts, "codex", label, NOW + 3 * HOUR);
+	assert.deepEqual(expired?.rows.map(({ sampled, fresh }) => [sampled, fresh]), [[true, false], [false, false], [true, false]]);
+	assert.deepEqual(expired?.columns, []);
 });
 
 test("reset detail pairs a countdown with the clock time, or the day when over a day away", () => {

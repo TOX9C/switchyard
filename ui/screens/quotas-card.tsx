@@ -5,7 +5,7 @@ import type { PoolProjection } from "../api/types.ts";
 import { Card, ProviderLogo, providerLabel } from "../components.tsx";
 import { formatRelative, UNKNOWN } from "../format.ts";
 import { QuotaChart, type ChartData, type XY } from "./quotas-chart.tsx";
-import { chartWindow, dayTime, rangeLabel, formatCountdown, poolTitle, providerAccent, shortDate, type ChartMode, type DateWindow, type ViewPrefs } from "./quotas-model.ts";
+import { chartWindow, dayTime, rangeLabel, formatCountdown, poolIsStale, poolTitle, providerAccent, shortDate, type ChartMode, type DateWindow, type ViewPrefs } from "./quotas-model.ts";
 import {
 	forecastDrain,
 	forecastPool,
@@ -39,19 +39,19 @@ function rateText(v: number): string {
 
 function chartData(mode: ChartMode, series: readonly PoolSharePoint[], accountCount: number, forecast: PoolForecast | null, w: DateWindow): ChartData {
 	if (mode === "drain") {
-		const recorded = recordedDrain(series, accountCount).map((p) => ({ at: p.at, v: p.drain }));
+		const recorded = recordedDrain(series).map((p) => ({ at: p.at, v: p.drain }));
 		const projected = forecast === null ? [] : forecastDrain(forecast).map((p) => ({ at: p.at, v: p.drain }));
 		const visible = [...recorded, ...projected].filter((p) => p.at >= w.start && p.at <= w.end);
 		const max = niceCeil(visible.reduce((m, p) => Math.max(m, p.v), 0));
 		return { recorded, projected, max, tick: rateText, jumps: [], emptyAt: null, nowValue: projected[0]?.v ?? null };
 	}
-	const points = recordedPoints(series, accountCount);
+	const points = recordedPoints(series);
 	const recorded: XY[] = points.map((p) => ({ at: p.at, v: p.remaining }));
 	const projected: XY[] = forecast === null ? [] : forecast.points.map((p) => ({ at: p.at, v: p.remaining }));
 	return {
 		recorded,
 		projected,
-		max: Math.max(1, accountCount),
+		max: series.reduce((max, p) => p.at >= w.start && p.at <= w.end ? Math.max(max, p.accountCount) : max, Math.max(1, accountCount)),
 		tick: pct,
 		jumps: [...recordedRises(points, MIN_RISE), ...(forecast === null ? [] : groupResets(forecast.resets))],
 		emptyAt: forecast?.poolEmptyAt ?? null,
@@ -128,7 +128,7 @@ export function PoolCard(props: {
 	const w = useMemo(() => chartWindow(pool.periodMs, now, props.shift), [pool.periodMs, now, props.shift]);
 	const providerName = providerLabel(pool.providerId);
 	const title = poolTitle(pool.pool, pool.providerId, providerName);
-	const stale = now >= pool.staleAt;
+	const stale = poolIsStale(pool, now);
 	const hours = Math.min(MAX_SERIES_HOURS, Math.ceil((now - w.start) / HOUR));
 	const series = useSeries(pool, hours);
 	const forecast = useMemo(
@@ -145,8 +145,8 @@ export function PoolCard(props: {
 		[pool, now, props.horizon, prefs.future, stale],
 	);
 	const data = useMemo(
-		() => chartData(prefs.mode, stale ? series.points.filter((p) => p.at <= pool.latestAt) : series.points, pool.accountCount, w.end > now ? forecast : null, w),
-		[prefs.mode, series.points, pool.accountCount, pool.latestAt, forecast, w, now, stale],
+		() => chartData(prefs.mode, series.points, pool.accountCount, w.end > now ? forecast : null, w),
+		[prefs.mode, series.points, pool.accountCount, forecast, w, now],
 	);
 	const what = prefs.mode === "drain" ? "drain rate per hour" : "remaining quota";
 
@@ -156,7 +156,7 @@ export function PoolCard(props: {
 				<header class="q-card-h">
 					<ProviderLogo id={pool.providerId} size={14} />
 					<h3 title={pool.pool}>{title}</h3>
-					<span class="q-card-sub">{pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</span>
+					{!stale && <span class="q-card-sub">{pool.accountCount} account{pool.accountCount === 1 ? "" : "s"}</span>}
 					{stale && <span class="q-card-stale">Stale snapshot · last sampled {formatRelative(pool.latestAt, now)}</span>}
 					<span class="q-card-range" title="Time span this chart covers">{rangeLabel(w, now)}</span>
 				</header>
