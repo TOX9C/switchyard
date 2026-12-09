@@ -22,6 +22,10 @@ export function getProviders(signal?: AbortSignal): Promise<ProvidersResponse> {
 	return get<ProvidersResponse>("/api/providers", signal);
 }
 
+export function getProviderCount(signal?: AbortSignal): Promise<{ total: number }> {
+	return get("/api/providers?countOnly=true", signal);
+}
+
 export function getAccounts(signal?: AbortSignal): Promise<AccountsResponse> {
 	return get<AccountsResponse>("/api/accounts", signal);
 }

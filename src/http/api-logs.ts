@@ -3,7 +3,7 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import type { CallRecorder, CallRecorderEvent } from "../logs/recorder.ts";
-import { getCallDetail, listCalls, type CallQuery, type CallSort } from "../logs/query.ts";
+import { countCalls, getCallDetail, listCalls, type CallQuery, type CallSort } from "../logs/query.ts";
 
 const SORTS = new Set<CallSort>(["time", "duration", "tps", "tokens"]);
 const SSE_HEARTBEAT_MS = 15_000;
@@ -34,6 +34,7 @@ function toQuery(query: Record<string, unknown>): CallQuery {
 		order: order === "asc" ? "asc" : order === "desc" ? "desc" : undefined,
 		limit: num("limit"),
 		offset: num("offset"),
+		now: num("now"),
 	};
 }
 
@@ -54,7 +55,11 @@ export function logRoutes(options: LogRoutesOptions): FastifyPluginAsync {
 		});
 
 		app.get("/api/logs", async (request) => {
-			return listCalls(db, toQuery(request.query as Record<string, unknown>));
+			const params = request.query as Record<string, string | string[] | undefined>;
+			const query = toQuery(params);
+			if (single(params.countOnly) === "true") return { total: countCalls(db, query) };
+			// The synchronous listed rows and revision reflect the same recorder state.
+			return { ...listCalls(db, query), revision: recorder.revision() };
 		});
 
 		app.get("/api/logs/stream", async (_request, reply) => {
@@ -88,7 +93,7 @@ export function logRoutes(options: LogRoutesOptions): FastifyPluginAsync {
 			};
 			const unsubscribe = recorder.subscribe((event: CallRecorderEvent) => {
 				if (closed) return;
-				const chunk = `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+				const chunk = `event: ${event.type}\ndata: ${JSON.stringify({ ...event, revision: recorder.revision() })}\n\n`;
 				if (!blocked && queue.length === 0) {
 					write(chunk);
 					return;

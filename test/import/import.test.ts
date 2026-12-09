@@ -342,7 +342,7 @@ test("startup handles interruption before database creation and after SQLite com
 	const { dir, fromDb, dbPath, keyPath, pendingPath } = startupFixture(t);
 	// Ownership was published with its input paths, but no target exists yet.
 	mkdirSync(pendingPath);
-	writeFileSync(join(pendingPath, "inputs.json"), JSON.stringify({ fromDb, fromLogs: join(dir, "logs.sqlite") }));
+	writeFileSync(join(pendingPath, "inputs.json"), JSON.stringify({ fromDb, fromLogs: join(dir, "logs.sqlite"), logsRequired: false }));
 	const first = startup(dir);
 	assert.equal(first.status, 0, first.stderr);
 	assert.match(first.stdout, /import-switchyard summary/);
@@ -416,6 +416,23 @@ test("startup does not start fresh when a pending import loses its source", (t) 
 	assert.match(result.stderr, /legacy database.*missing/);
 	assert.ok(existsSync(pendingPath));
 	assert.equal(existsSync(dbPath), false);
+});
+
+test("startup refuses to finish a pending import after its legacy logs disappear", (t) => {
+	const { dir, fromDb, dbPath, pendingPath } = startupFixture(t);
+	const logsPath = join(dir, "logs.sqlite");
+	new DatabaseSync(logsPath).close();
+	using old = new DatabaseSync(fromDb);
+	old.exec("UPDATE credentials SET secret = 'invalid' WHERE key = 'nvidia/main/key-b'");
+	const first = startup(dir);
+	assert.match(first.stderr, /unrecognized old sealed secret/);
+	old.prepare("UPDATE credentials SET secret = ? WHERE key = 'nvidia/main/key-b'").run(oldSeal("nvapi-secret-b"));
+	rmSync(logsPath);
+	const retried = startup(dir);
+	assert.equal(retried.status, 1, retried.stderr);
+	assert.match(retried.stderr, /legacy logs.*missing/);
+	assert.ok(existsSync(pendingPath));
+	assert.deepEqual(dumpTables(dbPath).providers, []);
 });
 
 test("startup does not claim a new data directory without legacy data", (t) => {

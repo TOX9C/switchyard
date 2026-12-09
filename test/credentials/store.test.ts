@@ -241,19 +241,21 @@ test("separate credential closures share one refresh", async (t) => {
 	} }));
 });
 
-test("invalid_grant refresh rejection throws InvalidGrantError", async () => {
-	const { db, secrets } = setup();
-	const account = storeAccount(db, secrets, "claude-code", {
-		kind: "oauth",
-		accessToken: "old",
-		refreshToken: "dead",
-		expiresAt: NOW + 1000,
-		meta: {},
+for (const [provider, status] of [["claude-code", 400], ["claude-code", 403], ["kimi", 401]] as const) {
+	test(`${provider} HTTP ${status} invalid_grant refresh rejection throws InvalidGrantError`, async () => {
+		const { db, secrets } = setup(provider);
+		const account = storeAccount(db, secrets, provider, {
+			kind: "oauth",
+			accessToken: "old",
+			refreshToken: "dead",
+			expiresAt: NOW + 1000,
+			meta: {},
+		});
+		const fetchImpl: OAuthFetch = async () => jsonResponse(status, provider === "kimi" ? {} : { error: "invalid_grant" });
+		const get = credentialFor({ db, secrets, fetch: fetchImpl, now: () => NOW }, account);
+		await assert.rejects(get(), InvalidGrantError);
 	});
-	const fetchImpl: OAuthFetch = async () => jsonResponse(400, { error: "invalid_grant" });
-	const get = credentialFor({ db, secrets, fetch: fetchImpl, now: () => NOW }, account);
-	await assert.rejects(get(), InvalidGrantError);
-});
+}
 
 test("antigravity accounts refresh against the Google token endpoint", async () => {
 	const { db, secrets } = setup("agy");

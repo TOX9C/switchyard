@@ -9,7 +9,7 @@ import { translatorFor } from "../protocols/registry.ts";
 import type { CodexSocketSession, Executor } from "../providers/types.ts";
 import type { Candidate } from "../routing/selector.ts";
 import { sessionId as extractSessionId } from "../routing/session.ts";
-import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts";
+import { listRoutingAccounts } from "../storage/accounts.ts";
 import { getProvider, providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import type { PipelineDeps } from "./deps.ts";
@@ -66,12 +66,8 @@ export function clientToken(userAgent: string | undefined): string {
 	return product === "" ? "unknown" : product;
 }
 
-export function loadCandidates(db: DatabaseSync, provider: ProviderId, model?: ModelId): Candidate[] {
-	if (model !== undefined && !providerModelEnabled(db, provider, model)) return [];
-	return listAccountsByProvider(db, provider).map((account) => ({
-		account,
-		state: loadAccountState(db, account.id),
-	}));
+export function loadCandidates(db: DatabaseSync, provider: ProviderId, model: ModelId): Candidate[] {
+	return providerModelEnabled(db, provider, model) ? listRoutingAccounts(db, provider, model) : [];
 }
 
 export function enabledAccountCount(candidates: readonly Candidate[]): number {

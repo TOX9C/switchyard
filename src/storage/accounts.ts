@@ -62,6 +62,34 @@ export function listAccountsByProvider(db: DatabaseSync, provider: string): Acco
 	return rows.map(accountFromRow);
 }
 
+export function firstEnabledAccount(db: DatabaseSync, provider: string): Account | null {
+	const row = db.prepare(`
+		SELECT * FROM accounts WHERE provider_id = ? AND enabled = 1
+		ORDER BY priority ASC, id ASC LIMIT 1
+	`).get(providerId(provider)) as Row | undefined;
+	return row === undefined ? null : accountFromRow(row);
+}
+
+export function listRoutingAccounts(db: DatabaseSync, provider: string, model: ModelId): { account: Account; state: AccountState }[] {
+	const rows = db.prepare(`
+		SELECT a.*, s.account_retry_after, s.account_reason,
+		       m.model, m.retry_after, m.backoff_level, m.reason, m.last_error_status, m.last_error_summary
+		FROM accounts a
+		LEFT JOIN account_state s ON s.account_id = a.id
+		LEFT JOIN account_model_state m ON m.account_id = a.id AND m.model = ?
+		WHERE a.provider_id = ?
+		ORDER BY a.priority ASC, a.id ASC
+	`).all(model, providerId(provider)) as Row[];
+	return rows.map((row) => ({
+		account: accountFromRow(row),
+		state: createAccountState({
+			accountRetryAfter: nullableNumberValue(row.account_retry_after, "account_retry_after"),
+			accountReason: accountReason(nullableStringValue(row.account_reason, "account_reason")),
+			models: row.model === null ? undefined : [[model, modelStateFromRow(row)]],
+		}),
+	}));
+}
+
 export function upsertAccount(db: DatabaseSync, account: Account, now: number = Date.now()): Account {
 	db.prepare(`
 		INSERT INTO accounts (id, provider_id, label, priority, enabled, secret_sealed, created_at, updated_at)

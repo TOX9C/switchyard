@@ -95,7 +95,7 @@ export type CallDetail = {
 	next: CallNeighbor | null;
 };
 
-export type CallRecorderEvent = { type: "upsert"; call: Call } | { type: "delete"; ids: string[] };
+export type CallRecorderEvent = ({ type: "upsert"; call: Call } | { type: "delete"; ids: string[] }) & { revision: string };
 
 export type UsageRange = "today" | "24h" | "7d" | "30d" | "all";
 export type UsageSort = "tokens" | "requests" | "cost" | "name";

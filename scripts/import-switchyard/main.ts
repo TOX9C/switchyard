@@ -240,17 +240,22 @@ export async function runImport(options: ImportOptions): Promise<ImportCounts | 
 		}
 	}
 	if (!hasSource) throw new Error(`legacy database ${options.fromDb} is missing; see docs/cutover.md`);
-	const inputs = JSON.stringify({
-		fromDb: resolve(options.fromDb),
-		fromLogs: resolve(options.fromLogs ?? join(dirname(options.fromDb), "logs.sqlite")),
-	});
+	const fromDb = resolve(options.fromDb);
+	const fromLogs = resolve(options.fromLogs ?? join(dirname(options.fromDb), "logs.sqlite"));
+	let logsRequired = options.fromLogs !== undefined || existsSync(fromLogs);
 	if (pending !== undefined) {
 		if (!existsSync(inputsPath)) {
 			throw new Error(`pending legacy import at ${dbPath} has no recorded source; see docs/cutover.md`);
 		}
-		if (readFileSync(inputsPath, "utf8") !== inputs) {
+		const recorded = JSON.parse(readFileSync(inputsPath, "utf8"));
+		if (recorded?.fromDb !== fromDb || recorded.fromLogs !== fromLogs) {
 			throw new Error(`pending legacy import at ${dbPath} belongs to a different source; retry the original import`);
 		}
+		if (typeof recorded.logsRequired !== "boolean") throw new Error(`pending legacy import at ${dbPath} has invalid recorded inputs; see docs/cutover.md`);
+		logsRequired = recorded.logsRequired;
+	}
+	if ((logsRequired || options.fromLogs !== undefined) && !existsSync(fromLogs)) {
+		throw new Error(`legacy logs database ${fromLogs} is missing; see docs/cutover.md`);
 	}
 
 	const env = options.env ?? process.env;
@@ -261,7 +266,7 @@ export async function runImport(options: ImportOptions): Promise<ImportCounts | 
 		mkdirSync(dataDir, { recursive: true });
 		const staging = mkdtempSync(`${pendingPath}-`);
 		try {
-			writeFileSync(join(staging, "inputs.json"), inputs, { mode: 0o600, flush: true });
+			writeFileSync(join(staging, "inputs.json"), JSON.stringify({ fromDb, fromLogs, logsRequired }), { mode: 0o600, flush: true });
 			syncDirectory(staging);
 			renameSync(staging, pendingPath);
 		} finally {
@@ -271,15 +276,14 @@ export async function runImport(options: ImportOptions): Promise<ImportCounts | 
 	// Persist the complete marker before creating the target.
 	syncDirectory(dataDir);
 
-	const counts = await importData(options, dbPath, oldBox, newBox);
+	const counts = await importData(options, dbPath, logsRequired ? fromLogs : null, oldBox, newBox);
 	clearPending();
 	return counts;
 }
 
-async function importData(options: ImportOptions, dbPath: string, oldBox: OldBox, newBox: SecretBox): Promise<ImportCounts | null> {
-	const logsPath = options.fromLogs ?? join(dirname(options.fromDb), "logs.sqlite");
+async function importData(options: ImportOptions, dbPath: string, logsPath: string | null, oldBox: OldBox, newBox: SecretBox): Promise<ImportCounts | null> {
 	using oldDb = new DatabaseSync(options.fromDb, { readOnly: true });
-	using logsDb = existsSync(logsPath) ? new DatabaseSync(logsPath, { readOnly: true }) : null;
+	using logsDb = logsPath === null ? null : new DatabaseSync(logsPath, { readOnly: true });
 	using newDb = openDb(dbPath);
 	newDb.exec("PRAGMA synchronous = FULL");
 	const now = Date.now();

@@ -118,7 +118,7 @@ export async function runAttempts(options: {
 		finishCall(deps, prepared, "cancelled", {}, null, { raw: null, account: null, firstByteAt: null });
 		return { kind: "cancelled" };
 	}
-	const initialCandidates = loadCandidates(db, provider);
+	const initialCandidates = loadCandidates(db, provider, model);
 	const maxAttempts = Math.min(enabledAccountCount(initialCandidates), MAX_ATTEMPTS);
 	if (maxAttempts === 0) {
 		finishCall(deps, prepared, "failed", { status: 503, failure: "no_account", errorSummary: "no enabled accounts" }, null, { raw: null, account: null, firstByteAt: null });
@@ -256,7 +256,7 @@ export async function runAttempts(options: {
 				return failNow("no_account", 503, `provider ${provider} configuration changed; retry the request`, null, null, null);
 			}
 		}
-		let all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider);
+		let all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
 		useInitialCandidates = false;
 		const at = now();
 		if (socket?.accountId != null) {
@@ -371,7 +371,7 @@ export async function runAttempts(options: {
 				try {
 					return await loadCredential();
 				} catch (error) {
-					if (error instanceof CredentialTimeoutError || (scope.timedOut() && error === scope.signal.reason)) {
+					if (error instanceof CredentialTimeoutError || (scope.timeoutMessage !== null && error === scope.signal.reason)) {
 						timedOutWaitingForCredential = true;
 					}
 					throw error;

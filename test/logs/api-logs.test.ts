@@ -36,6 +36,49 @@ test("GET /api/logs lists calls with facets", async (t) => {
 	db.close();
 });
 
+test("sidebar log count returns a filtered total without selecting rows or facets", async (t) => {
+	const { db, dataDir } = tempDirs(t);
+	const { app, recorder } = buildApp(db, dataDir);
+	t.after(async () => { await app.close(); db.close(); });
+	recorder.begin(makeCall({ id: "running" }));
+	recorder.begin(makeCall({ id: "finished", state: "done", endedAt: 1 }));
+	const prepare = db.prepare.bind(db);
+	let prepares = 0;
+	db.prepare = (sql) => { prepares++; return prepare(sql); };
+	const result = await app.inject("/api/logs?countOnly=true&state=running");
+	assert.equal(result.statusCode, 200);
+	assert.deepEqual(result.json(), { total: 1 });
+	assert.equal(prepares, 1);
+});
+
+test("paginated metric sorts break equal values and timestamps by call ID", async (t) => {
+	const { db, dataDir } = tempDirs(t);
+	const { app, recorder } = buildApp(db, dataDir);
+	t.after(async () => { await app.close(); db.close(); });
+	for (const id of ["a", "c", "b"]) recorder.begin(makeCall({ id, state: "done", endedAt: 1_700_000_001_000 }));
+	for (const sort of ["duration", "tps", "tokens"]) {
+		const top = await app.inject(`/api/logs?sort=${sort}&limit=2`);
+		const tail = await app.inject(`/api/logs?sort=${sort}&limit=2&offset=2`);
+		const ids = (r: typeof top) => r.json<{ calls: { id: string }[] }>().calls.map((c) => c.id);
+		assert.deepEqual([...ids(top), ...ids(tail)], ["c", "b", "a"]);
+	}
+});
+
+test("log page revisions change when a terminal event reorders rows without changing the total", async (t) => {
+	const { db, dataDir } = tempDirs(t);
+	const { app, recorder } = buildApp(db, dataDir);
+	t.after(async () => { await app.close(); db.close(); });
+	recorder.begin(makeCall({ id: "running" }));
+	recorder.begin(makeCall({ id: "done", state: "done", endedAt: 1_700_000_001_000 }));
+	const query = "/api/logs?sort=duration&limit=1&now=1700000030000";
+	const first = (await app.inject(query)).json<{ total: number; revision: string }>();
+	recorder.finish("running", { state: "done", endedAt: 1_700_000_000_500 }, null);
+	const second = (await app.inject(`${query}&offset=1`)).json<typeof first>();
+	assert.equal(first.total, second.total);
+	assert.notEqual(first.revision, second.revision);
+	assert.equal(second.revision, (await app.inject(query)).json<typeof first>().revision);
+});
+
 test("GET /api/logs/:id returns detail or 404", async (t) => {
 	const { db, dataDir } = tempDirs(t);
 	const { app, recorder } = buildApp(db, dataDir);
@@ -114,6 +157,8 @@ test("GET /api/logs/stream emits recorder events as SSE and ends on app drain", 
 	await readUntil(": connected");
 	recorder.begin(makeCall({ id: "sse-1", state: "pending" }));
 	const seen = await readUntil('"type":"upsert"');
+	const page = (await app.inject("/api/logs")).json<{ revision: string }>();
+	assert.ok(seen.includes(`"revision":"${page.revision}"`));
 	assert.ok(seen.includes('"id":"sse-1"'));
 	assert.ok(seen.includes("event: upsert"));
 

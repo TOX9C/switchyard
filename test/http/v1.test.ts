@@ -12,11 +12,12 @@ import { buildApp } from "../../src/http/app.ts";
 import { credentialFor } from "../../src/credentials/store.ts";
 import type { OAuthFetch } from "../../src/oauth/http.ts";
 import { createExecutors } from "../../src/providers/registry.ts";
+import { createApiKeyExecutor } from "../../src/providers/apiKey.ts";
 import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { openDb } from "../../src/storage/db.ts";
-import { upsertAccount } from "../../src/storage/accounts.ts";
+import { deleteAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { listProviderModels, setProviderModelEnabled, syncProviderModels, upsertProvider } from "../../src/storage/providers.ts";
 import { createAccount } from "../../src/domain/account.ts";
 import {
@@ -30,7 +31,7 @@ import {
 	SSE_DONE,
 } from "../pipeline/helpers.ts";
 import type { Executor } from "../../src/providers/types.ts";
-import { modelId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
+import { modelId, providerId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
 import { putSetting } from "../../src/storage/settings.ts";
 
 function tempDir(): { dir: string; db: DatabaseSync; dataDir: string; secrets: SecretBox } {
@@ -42,6 +43,7 @@ function tempDir(): { dir: string; db: DatabaseSync; dataDir: string; secrets: S
 async function makeApp(
 	t: TestContext,
 	executors: Executor[],
+	now?: () => number,
 	oauthFetch?: OAuthFetch,
 ): Promise<{ app: FastifyInstance; db: DatabaseSync; dataDir: string; secrets: SecretBox }> {
 	const { dir, db, dataDir, secrets } = tempDir();
@@ -53,6 +55,7 @@ async function makeApp(
 		recorder: createCallRecorder({ db, dataDir }),
 		bindings: createBindingCache({ ttlMs: () => 300_000 }),
 		dataDir,
+		...(now === undefined ? {} : { now }),
 		oauthFetch,
 	});
 	t.after(async () => {
@@ -195,7 +198,7 @@ for (const [method, url] of [["GET", "/v1/models"], ["POST", "/api/providers/cla
 			laterLookups++;
 			return [modelId("later")];
 		};
-		const { app, db, secrets } = await makeApp(t, [first, second], oauthFetch);
+		const { app, db, secrets } = await makeApp(t, [first, second], undefined, oauthFetch);
 		const account = addAccount(db, secrets, { id: "acct-a", provider: "claude-code" });
 		addAccount(db, secrets, { id: "acct-b", provider: "other" });
 		upsertAccount(db, { ...account, secret: secrets.seal(JSON.stringify({
@@ -209,11 +212,19 @@ for (const [method, url] of [["GET", "/v1/models"], ["POST", "/api/providers/cla
 		const survivingWait = credentialFor({ db, secrets, fetch: oauthFetch }, account)();
 		client.destroy();
 		try {
-			const error = await Promise.race([stopped.promise, delay(500, undefined, { ref: false })]);
-			assert.equal((error as Error | undefined)?.name, "AbortError");
 			await setImmediate();
-			assert.equal(laterLookups, 0);
-			assert.deepEqual(listProviderModels(db, account.provider), []);
+			if (method === "POST") {
+				const error = await Promise.race([stopped.promise, delay(500, undefined, { ref: false })]);
+				assert.equal((error as Error | undefined)?.name, "AbortError");
+				assert.equal(laterLookups, 0);
+				assert.deepEqual(listProviderModels(db, account.provider), []);
+			} else {
+				// The parallel catalog job has its own lifetime; another client can join it.
+				const secondClient = app.inject("/v1/models");
+				refresh.resolve(Response.json({ access_token: "new", expires_in: 3600 }));
+				assert.deepEqual((await secondClient).json().data.map((m: { id: string }) => m.id), ["claude-code/fixture", "other/later"]);
+				assert.equal(laterLookups, 1);
+			}
 		} finally {
 			refresh.resolve(Response.json({ access_token: "new", expires_in: 3600 }));
 			const credential = await survivingWait;
@@ -221,6 +232,181 @@ for (const [method, url] of [["GET", "/v1/models"], ["POST", "/api/providers/cla
 		}
 	});
 }
+
+test("overlapping cold catalogs share bounded parallel discovery and honor an account removed mid-flight", async (t) => {
+	const gate = Promise.withResolvers<void>();
+	const calls: string[] = [];
+	const executors = Array.from({ length: 6 }, (_, i) => {
+		const base = stubExecutor(`test-${i}`, () => jsonUpstream(chatCompletion()));
+		return { ...base, async listModels() {
+			calls.push(base.provider);
+			await gate.promise;
+			return [modelId("available")];
+		} };
+	});
+	const { app, db, secrets } = await makeApp(t, executors);
+	for (const { provider } of executors) addAccount(db, secrets, { id: provider, provider });
+	const listing = () => app.inject({ method: "GET", url: "/v1/models" });
+	const first = listing();
+	const second = listing();
+	try {
+		// Drain Fastify injection before checking the blocked discovery workers.
+		await setImmediate();
+		assert.deepEqual(calls, ["test-0", "test-1", "test-2", "test-3"]);
+		deleteAccount(db, "test-0");
+	} finally {
+		gate.resolve();
+		await Promise.all([first, second]);
+	}
+	const ids = (res: Awaited<typeof first>) => res.json<{ data: { id: string }[] }>().data.map((m) => m.id);
+	const expected = ["test-1/available", "test-2/available", "test-3/available", "test-4/available", "test-5/available"];
+	assert.deepEqual(ids(await first), expected);
+	assert.deepEqual(ids(await second), expected);
+	assert.equal(calls.length, 6);
+});
+
+test("a catalog deadline releases the listing even if one provider ignores cancellation", async (t) => {
+	const stalled = stubExecutor("stalled", () => jsonUpstream(chatCompletion()));
+	const working = stubExecutor("working", () => jsonUpstream(chatCompletion()), { models: ["available"] });
+	const started = Promise.withResolvers<AbortSignal>();
+	const { app, db, secrets } = await makeApp(t, [working, {
+		...stalled,
+		async listModels({ signal }) {
+			started.resolve(signal);
+			return Promise.withResolvers<ModelId[]>().promise;
+		},
+	}]);
+	addAccount(db, secrets, { id: "working", provider: "working" });
+	const warm = await app.inject("/v1/models");
+	assert.deepEqual(warm.json<{ data: { id: string }[] }>().data.map((m) => m.id), ["working/available"]);
+	addAccount(db, secrets, { id: "stalled", provider: "stalled" });
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const listing = app.inject("/v1/models");
+	const signal = await started.promise;
+	t.mock.timers.tick(30_000);
+	const result = (await listing).json<{ data: { id: string }[] }>();
+	assert.equal(signal.aborted, true);
+	assert.deepEqual(result.data.map((m) => m.id), ["working/available"]);
+});
+
+test("typed transient catalog failures cannot renew the stale age or cross accounts", async (t) => {
+	let clock = 1_000;
+	let status = 200;
+	const executor = createApiKeyExecutor({
+		provider: providerId("nvidia"), providerBaseUrl: "https://fixture.invalid/v1", defaultProtocol: "openai-chat",
+		fetchFn: async () => Response.json({ data: [{ id: "prior" }] }, { status }),
+	});
+	const { app, db, secrets } = await makeApp(t, [executor], () => clock);
+	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+	const names = async () => (await app.inject({ method: "GET", url: "/v1/models" }))
+		.json<{ data: { id: string }[] }>().data.map((m) => m.id);
+	assert.deepEqual(await names(), ["nvidia/prior"]);
+	clock += 11 * 60_000;
+	status = 503;
+	assert.deepEqual(await names(), ["nvidia/prior"]);
+	clock += 19 * 60_000;
+	assert.deepEqual(await names(), []);
+	status = 200;
+	assert.deepEqual(await names(), ["nvidia/prior"]);
+	clock += 11 * 60_000;
+	status = 503;
+	deleteAccount(db, "acct-a");
+	addAccount(db, secrets, { id: "acct-b", provider: "nvidia" });
+	assert.deepEqual(await names(), []);
+	status = 200;
+	assert.deepEqual(await names(), ["nvidia/prior"]);
+});
+
+for (const invalid of [401, 403, 404]) {
+	test(`HTTP ${invalid} hides and invalidates a previously authorized catalog`, async (t) => {
+		let clock = 1_000;
+		let status = 200;
+		const executor = createApiKeyExecutor({
+			provider: providerId("nvidia"), providerBaseUrl: "https://fixture.invalid/v1", defaultProtocol: "openai-chat",
+			fetchFn: async () => Response.json({ data: [{ id: "prior" }] }, { status }),
+		});
+		const { app, db, secrets } = await makeApp(t, [executor], () => clock);
+		addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+		const ids = async () => (await app.inject("/v1/models")).json<{ data: { id: string }[] }>().data.map((m) => m.id);
+		assert.deepEqual(await ids(), ["nvidia/prior"]);
+		clock += 11 * 60_000;
+		status = invalid;
+		assert.deepEqual(await ids(), []);
+		status = 503;
+		assert.deepEqual(await ids(), []);
+	});
+}
+
+test("the catalog deadline bounds credential waits and reaches OAuth transport", async (t) => {
+	const clock = 1_800_000_000_000;
+	const base = stubExecutor("claude-code", () => jsonUpstream(chatCompletion()));
+	const started = Promise.withResolvers<AbortSignal | undefined>();
+	const upstream = Promise.withResolvers<Response>();
+	const credentialWait = Promise.withResolvers<PromiseSettledResult<unknown>>();
+	const { app, db, secrets } = await makeApp(t, [{ ...base, async listModels({ credential }) {
+		try {
+			credentialWait.resolve({ status: "fulfilled", value: await credential() });
+			return [modelId("late")];
+		} catch (reason) {
+			credentialWait.resolve({ status: "rejected", reason });
+			throw reason;
+		}
+	} }], () => clock, (_url, init) => {
+		started.resolve(init.signal);
+		return upstream.promise; // Even a transport that ignores the signal cannot hold the caller.
+	});
+	const account = addAccount(db, secrets, { id: "acct-a", provider: "claude-code" });
+	const secret = secrets.seal(JSON.stringify({ kind: "oauth", accessToken: "old", refreshToken: "fixture", expiresAt: clock, meta: {} }));
+	upsertAccount(db, { ...account, secret });
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	try {
+		const listing = app.inject("/v1/models");
+		const signal = await started.promise;
+		t.mock.timers.tick(30_000);
+		assert.equal((await listing).json().data.length, 0);
+		assert.equal(signal?.aborted, true);
+		assert.equal((await credentialWait.promise).status, "rejected");
+	} finally {
+		upstream.resolve(Response.json({ access_token: "late-token", expires_in: 3600 }));
+		await setImmediate();
+	}
+	assert.equal(db.prepare("SELECT secret_sealed FROM accounts WHERE id = ?").get(account.id)?.secret_sealed, secret);
+});
+
+test("an OAuth denial cannot reuse a stale catalog while its response body is pending", async (t) => {
+	let clock = 1_800_000_000_000;
+	const started = Promise.withResolvers<void>();
+	const base = stubExecutor("claude-code", () => jsonUpstream(chatCompletion()));
+	let upstreamBody!: ReadableStreamDefaultController<Uint8Array>;
+	const oauthFetch: OAuthFetch = async () => {
+		const body = new ReadableStream<Uint8Array>({ start(controller) { upstreamBody = controller; } });
+		started.resolve();
+		return new Response(body, { status: 401 });
+	};
+	const { app, db, secrets } = await makeApp(t, [{ ...base, async listModels({ credential }) {
+		await credential();
+		return [modelId("prior")];
+	} }], () => clock, oauthFetch);
+	const account = addAccount(db, secrets, { id: "acct-a", provider: "claude-code" });
+	upsertAccount(db, { ...account, secret: secrets.seal(JSON.stringify({
+		kind: "oauth", accessToken: "old", refreshToken: "fixture", expiresAt: clock + 11 * 60_000, meta: {},
+	})) });
+	assert.equal((await app.inject("/v1/models")).json().data.length, 1);
+	clock += 11 * 60_000;
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const refresh = credentialFor({ db, secrets, now: () => clock, fetch: oauthFetch }, account)();
+	const refreshRejected = assert.rejects(refresh, { name: "CredentialTimeoutError" });
+	await started.promise;
+	const listing = app.inject("/v1/models");
+	await setImmediate(); // let the catalog join the refresh started outside discovery
+	try {
+		t.mock.timers.tick(30_000);
+		assert.deepEqual((await listing).json().data, []);
+		await refreshRejected;
+	} finally {
+		upstreamBody.close();
+	}
+});
 
 test("catalog does not advertise a provider name shadowed by an alias", async (t) => {
 	const source = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()), { models: ["one", "two"] });

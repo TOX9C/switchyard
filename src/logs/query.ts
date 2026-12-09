@@ -132,7 +132,7 @@ function orderBy(query: CallQuery, now: number): { sql: string; params: SQLInput
 	const exprParams = sort === "tokens" ? [] : [now];
 	// NULL sort keys (no tokens / no first byte) always sort last.
 	return {
-		sql: `ORDER BY (${expr}) IS NULL, (${expr}) ${dir}, started_at DESC`,
+		sql: `ORDER BY (${expr}) IS NULL, (${expr}) ${dir}, started_at DESC, id DESC`,
 		params: [...exprParams, ...exprParams],
 	};
 }
@@ -177,6 +177,16 @@ export function getCallFacets(db: DatabaseSync): CallFacets {
 	};
 }
 
+function countFilteredCalls(db: DatabaseSync, where: string, params: readonly SQLInputValue[]): number {
+	const row = db.prepare(`SELECT COUNT(*) AS total FROM calls ${where}`).get(...params) as { total: number };
+	return row.total;
+}
+
+export function countCalls(db: DatabaseSync, query: CallQuery): number {
+	const { where, params } = buildFilter(query);
+	return countFilteredCalls(db, where, params);
+}
+
 export function listCalls(db: DatabaseSync, query: CallQuery = {}): { calls: CallListItem[]; total: number; facets: CallFacets } {
 	const { where, params } = buildFilter(query);
 	const now = query.now ?? Date.now();
@@ -184,7 +194,6 @@ export function listCalls(db: DatabaseSync, query: CallQuery = {}): { calls: Cal
 	const offset = clampOffset(query.offset);
 	const order = orderBy(query, now);
 
-	const countRow = db.prepare(`SELECT COUNT(*) AS total FROM calls ${where}`).get(...params) as { total: number };
 	const rows = db
 		.prepare(
 			`SELECT calls.*, (SELECT COUNT(*) FROM call_attempts a WHERE a.call_id = calls.id) AS attempt_count
@@ -194,7 +203,7 @@ export function listCalls(db: DatabaseSync, query: CallQuery = {}): { calls: Cal
 
 	return {
 		calls: rows.map((row) => toListItem(row, now)),
-		total: countRow.total,
+		total: countFilteredCalls(db, where, params),
 		facets: getCallFacets(db),
 	};
 }

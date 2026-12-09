@@ -17,7 +17,8 @@ const REFRESH_WINDOW_MS = 5 * 60 * 1000;
 const CREDENTIAL_WORK_TIMEOUT_MS = 30_000;
 
 type LoadedCredential = { credential: OAuthCredential; secret: Account["secret"] };
-const inflight = new WeakMap<DatabaseSync, Map<string, Promise<LoadedCredential>>>();
+type Flight = { work: Promise<LoadedCredential>; denial: AbortController };
+const inflight = new WeakMap<DatabaseSync, Map<string, Flight>>();
 
 export class InvalidGrantError extends Error {
 	readonly accountId: string;
@@ -43,6 +44,8 @@ export type CredentialStoreDeps = {
 	now?: () => number;
 	// Version used by this caller, updated if shared work reseals the credential.
 	onVersion?: (secret: Account["secret"]) => void;
+	// Catalogs cannot reuse stale data once denial headers arrive, even if the token error body stalls.
+	failOnAuthHeaders?: boolean;
 	// Injectable for tests that exercise Antigravity project discovery polling.
 	sleep?: (ms: number) => Promise<void>;
 	// Flow registry override for tests; defaults to SIGN_IN_FLOWS.
@@ -138,11 +141,16 @@ async function updateCredential(
 	now: () => number,
 	refreshAt: number | null,
 	signal: AbortSignal,
+	denial: AbortController,
 ): Promise<LoadedCredential> {
 	const fetchImpl = deps.fetch ?? defaultOAuthFetch;
-	const fetch: OAuthFetch = (url, init) => {
+	const fetch: OAuthFetch = async (url, init) => {
 		signal.throwIfAborted();
-		return fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
+		const response = await fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal });
+		if ((response.status === 401 || response.status === 403) && !signal.aborted) {
+			denial.abort(new OAuthTokenError(response.status, null, `Credential authorization returned HTTP ${response.status}`));
+		}
+		return response;
 	};
 	if (refreshAt !== null) {
 		credential = await refreshCredential(deps, account, credential, refreshAt, fetch);
@@ -169,7 +177,7 @@ async function updateCredential(
 }
 
 export function credentialFor(deps: CredentialStoreDeps, account: Account, signal?: AbortSignal): () => Promise<Credential> {
-	const { db, secrets, now = Date.now, onVersion } = deps;
+	const { db, secrets, now = Date.now, onVersion, failOnAuthHeaders } = deps;
 	return async () => {
 		signal?.throwIfAborted();
 		const stored = getAccount(db, account.id);
@@ -177,8 +185,8 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account, signa
 		onVersion?.(stored.secret);
 		let pending = inflight.get(db);
 		const key = pending === undefined ? undefined : JSON.stringify([stored.id, stored.provider, stored.secret]);
-		let work = key === undefined ? undefined : pending?.get(key);
-		if (work === undefined) {
+		let flight = key === undefined ? undefined : pending?.get(key);
+		if (flight === undefined) {
 			const credential = parseCredential(secrets.open(stored.secret), stored.id);
 			if (credential.kind !== "oauth") return credential;
 			const refreshAt = now();
@@ -192,19 +200,23 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account, signa
 			const flights = pending;
 			// The flight owns its deadline; callers can only stop their own wait.
 			const deadline = new AbortController();
+			const denial = new AbortController();
 			const timer = setTimeout(() => deadline.abort(new CredentialTimeoutError()), CREDENTIAL_WORK_TIMEOUT_MS);
-			const update = updateCredential(deps, stored, credential, now, refresh ? refreshAt : null, deadline.signal);
-			work = waitFor(update, deadline.signal).finally(() => {
+			const update = updateCredential(deps, stored, credential, now, refresh ? refreshAt : null, deadline.signal, denial);
+			const work = waitFor(update, deadline.signal).finally(() => {
 				clearTimeout(timer);
 				flights.delete(versionKey);
 				if (flights.size === 0) inflight.delete(db);
 			});
-			flights.set(versionKey, work);
+			flight = { work, denial };
+			flights.set(versionKey, flight);
 		}
+		const waitSignal = !failOnAuthHeaders ? signal : signal === undefined ? flight.denial.signal
+			: AbortSignal.any([signal, flight.denial.signal]);
 		let loaded: LoadedCredential;
 		// Revalidate after waiting on both success and failure, including invalid_grant.
 		try {
-			loaded = await waitFor(work, signal);
+			loaded = await waitFor(flight.work, waitSignal);
 		} catch (error) {
 			signal?.throwIfAborted();
 			requireCurrent(db, stored);

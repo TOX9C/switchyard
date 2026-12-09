@@ -1,10 +1,7 @@
 // /v1 pipeline facade: prepares requests, delegates the attempt loop to
 // loop.ts, and adapts outcomes to JSON or SSE responses.
-import type { ProviderId } from "../domain/ids.ts";
 import type { ClientProtocol } from "../protocols/types.ts";
 import type { SseEvent } from "../protocols/sse.ts";
-import { credentialFor } from "../credentials/store.ts";
-import { getProvider, listProviderModels, listProviders } from "../storage/providers.ts";
 import { responsesFailure } from "../protocols/openai-responses/failure.ts";
 import { clientError, isCodexResponsesClient, streamErrorEvent } from "./errors.ts";
 import { runAttempts, type LoopResult } from "./loop.ts";
@@ -15,9 +12,7 @@ import {
 	type AttemptOutcome,
 } from "./outcomes.ts";
 import {
-	loadCandidates,
 	prepareRequest,
-	resolveProviderName,
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
@@ -31,7 +26,7 @@ import {
 	type PipelineDeps,
 } from "./deps.ts";
 import { createUsageTracker } from "../routing/usage.ts";
-import { mediaCapabilities } from "../providers/media.ts";
+import { createModelListing } from "./models.ts";
 
 export type { PipelineInput } from "./prepare.ts";
 
@@ -66,8 +61,6 @@ export type Pipeline = {
 	listModels(signal?: AbortSignal): Promise<ModelListEntry[]>;
 };
 
-const MODELS_CACHE_TTL_MS = 10 * 60_000;
-const MODELS_TIMEOUT_MS = 30_000;
 const JSON_BODY_LIMIT = 64 * 1024 * 1024;
 
 function headerValue(
@@ -104,8 +97,6 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 	const { db } = deps;
 	const usage = deps.usage ?? createUsageTracker();
 	const selectors = createSelectorCache(db, now, { usage, secrets: deps.secrets });
-	type Discovery = { revision: string; at: number; entries: ModelListEntry[] };
-	const modelsCache = new Map<ProviderId, Discovery>();
 
 	return {
 		async handleJson(input) {
@@ -358,77 +349,6 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			};
 		},
 
-		async listModels(clientSignal) {
-			const discovered = new Map<ProviderId, Discovery>();
-			const providers = listProviders(db);
-			const providerIds = new Set(providers.map(({ id }) => id));
-			for (const provider of modelsCache.keys()) {
-				if (!providerIds.has(provider)) modelsCache.delete(provider);
-			}
-			for (const { id: provider } of providers) {
-				clientSignal?.throwIfAborted();
-				const record = getProvider(db, provider);
-				if (record === null || !record.enabled) continue;
-				const candidates = loadCandidates(db, provider).filter((c) => c.account.enabled);
-				if (candidates.length === 0) continue;
-				const cached = modelsCache.get(provider);
-				if (cached !== undefined && cached.revision === record.configRevision && now() - cached.at < MODELS_CACHE_TTL_MS) {
-					discovered.set(provider, cached);
-					continue;
-				}
-				try {
-					const executor = deps.executors.get(provider);
-					if (executor === undefined) continue;
-					const account = candidates[0]!.account;
-					const timeout = AbortSignal.timeout(MODELS_TIMEOUT_MS);
-					const signal = clientSignal === undefined ? timeout : AbortSignal.any([clientSignal, timeout]);
-					const ctx = {
-						account,
-						credential: credentialFor(
-							{ db, secrets: deps.secrets, fetch: deps.oauthFetch, now },
-							account,
-							signal,
-						),
-						signal,
-					};
-					const ids = await executor.listModels(ctx);
-					signal.throwIfAborted();
-					if (getProvider(db, provider)?.configRevision !== record.configRevision) continue;
-					const created = Math.floor(now() / 1000);
-					const entries = ids.map((id) => {
-						const capabilities = mediaCapabilities(provider, id);
-						return {
-							id: `${provider}/${id}`,
-							object: "model" as const,
-							created,
-							owned_by: String(provider),
-							...(capabilities.length === 0 ? {} : { capabilities }),
-						};
-					});
-					const result = { revision: record.configRevision, at: now(), entries };
-					modelsCache.set(provider, result);
-					discovered.set(provider, result);
-				} catch {
-					// A provider whose model list fails is skipped, not fatal.
-				}
-			}
-			clientSignal?.throwIfAborted();
-			// Read switches after all discovery awaits: an earlier provider can
-			// change while a later provider's upstream catalog is loading.
-			const out: ModelListEntry[] = [];
-			for (const [provider, { revision, entries }] of discovered) {
-				if (resolveProviderName(db, provider) !== provider) continue;
-				const current = getProvider(db, provider);
-				if (current === null || !current.enabled || current.configRevision !== revision) continue;
-				const disabled = new Set<string>();
-				for (const { model, enabled } of listProviderModels(db, provider)) {
-					if (!enabled) disabled.add(`${provider}/${model}`);
-				}
-				for (const entry of entries) {
-					if (!disabled.has(entry.id)) out.push(entry);
-				}
-			}
-			return out.sort((a, b) => a.id.localeCompare(b.id));
-		},
+		listModels: createModelListing(deps, now),
 	};
 }

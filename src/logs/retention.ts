@@ -64,7 +64,7 @@ async function deleteArtifactFile(dataDir: string, relativePath: string | null):
 }
 
 // Byte eviction is independent of call age and state, including failures.
-export async function evictArtifactBytes(db: DatabaseSync, dataDir: string, excess: number) {
+export async function evictArtifactBytes(db: DatabaseSync, dataDir: string, excess: number, onEvict?: (id: string) => void) {
 	const evictedIds: string[] = [];
 	let freedBytes = 0;
 	if (excess <= 0) return { evictedIds, freedBytes };
@@ -85,6 +85,7 @@ export async function evictArtifactBytes(db: DatabaseSync, dataDir: string, exce
 			clear.run(row.id);
 			freedBytes += row.artifact_bytes ?? 0;
 			evictedIds.push(row.id);
+			onEvict?.(row.id);
 			if (freedBytes >= excess) break;
 		}
 		if (rows.length < DELETE_BATCH) break;
@@ -128,6 +129,7 @@ export async function runRetention(
 	dataDir: string,
 	overrides: RetentionOverrides = {},
 	now: number = Date.now(),
+	changes?: { onDelete(ids: string[]): void; onEvict(id: string): void },
 ): Promise<RetentionResult> {
 	const settings = resolveRetention(db, overrides);
 	const result: RetentionResult = {
@@ -152,12 +154,15 @@ export async function runRetention(
 				result.freedArtifactBytes += row.artifact_bytes ?? 0;
 			}
 		}
+		const batch: string[] = [];
 		withTransaction(db, () => {
 			for (const { id } of rows) {
 				deleteCall.run(id);
 				result.deletedIds.push(id);
+				batch.push(id);
 			}
 		});
+		changes?.onDelete(batch);
 		result.deletedCalls += rows.length;
 		if (rows.length < DELETE_BATCH) break;
 		await setImmediate();
@@ -165,7 +170,7 @@ export async function runRetention(
 
 	await sweepOrphanArtifacts(db, dataDir, now, settings.bytes, result);
 	const { total } = db.prepare("SELECT COALESCE(SUM(artifact_bytes), 0) AS total FROM calls WHERE artifact_path IS NOT NULL").get() as { total: number };
-	const evicted = await evictArtifactBytes(db, dataDir, total + result.orphanBytes - settings.bytes);
+	const evicted = await evictArtifactBytes(db, dataDir, total + result.orphanBytes - settings.bytes, changes?.onEvict);
 	result.evictedIds = evicted.evictedIds;
 	result.indexedBytes = total - evicted.freedBytes;
 	result.deletedArtifacts += evicted.evictedIds.length;

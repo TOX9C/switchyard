@@ -62,10 +62,10 @@ test("subscribers in one tab share a single stream", () => {
 
 test("delete events reach every subscriber", () => {
 	const h = harness();
-	const gone: string[][] = [];
-	h.hub.subscribe({ onUpsert: () => {}, onDelete: (ids) => gone.push(ids) });
-	h.sources[0]!.fire("delete", { type: "delete", ids: ["a", "b"] });
-	assert.deepEqual(gone, [["a", "b"]]);
+	const gone: { ids: string[]; revision: string }[] = [];
+	h.hub.subscribe({ onUpsert: () => {}, onDelete: (ids, revision) => gone.push({ ids, revision }) });
+	h.sources[0]!.fire("delete", { type: "delete", ids: ["a", "b"], revision: "snapshot-4" });
+	assert.deepEqual(gone, [{ ids: ["a", "b"], revision: "snapshot-4" }]);
 });
 
 test("the stream closes when the last subscriber leaves", () => {

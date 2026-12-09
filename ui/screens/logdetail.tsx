@@ -231,54 +231,56 @@ export function LogDetail(props: {
 	const [error, setError] = useState<string | null>(null);
 	const [attempt, setAttempt] = useState(0);
 	const [now, setNow] = useState(() => Date.now());
-	const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const body = useRef<HTMLDivElement>(null);
 
 	useEffect(() => {
-		const ac = new AbortController();
+		const { id } = props;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let request: AbortController | null = null;
+		let hasDetail = false;
+		const load = async () => {
+			request?.abort();
+			const ac = new AbortController();
+			request = ac;
+			try {
+				const next = await getCall(id, ac.signal);
+				if (ac.signal.aborted || next.call.id !== id) return;
+				setDetail(next);
+				setError(null);
+				if (!hasDetail) body.current?.scrollTo({ top: 0 });
+				hasDetail = true;
+			} catch (e) {
+				if (!ac.signal.aborted && !hasDetail) setError(e instanceof Error ? e.message : "The call could not be loaded.");
+			}
+		};
 		setError(null);
-		getCall(props.id, ac.signal)
-			.then((d) => {
-				setDetail(d);
-				body.current?.scrollTo({ top: 0 });
-			})
-			.catch((e) => {
-				if (!ac.signal.aborted) setError(e instanceof Error ? e.message : "The call could not be loaded.");
-			});
-		return () => ac.abort();
-	}, [props.id, attempt]);
-
-	// Refresh the open call while it streams.
-	useEffect(() => {
+		void load();
 		const unsub = subscribeLogs({
 			onUpsert: (call) => {
-				if (call.id !== props.id || refreshTimer.current !== null) return;
-				refreshTimer.current = setTimeout(() => {
-					refreshTimer.current = null;
-					void getCall(props.id).then(setDetail).catch(() => undefined);
+				if (call.id !== id || timer !== undefined) return;
+				timer = setTimeout(() => {
+					timer = undefined;
+					void load();
 				}, 1500);
 			},
-			onResync: () => void getCall(props.id).then(setDetail).catch(() => undefined),
+			onResync: () => void load(),
 		});
 		const tick = setInterval(() => setNow(Date.now()), 1000);
 		return () => {
 			unsub();
+			request?.abort();
 			clearInterval(tick);
-			if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
-			refreshTimer.current = null;
+			clearTimeout(timer);
 		};
-	}, [props.id]);
+	}, [props.id, attempt]);
 
-	// Keep the previous call on screen while the next one loads, so stepping
-	// through the list does not flash a skeleton.
-	const shown = detail !== null && (detail.call.id === props.id || error === null) ? detail : null;
-	const stale = shown !== null && shown.call.id !== props.id;
+	const shown = detail?.call.id === props.id ? detail : null;
 	const call = shown?.call ?? null;
 
 	return (
 		<>
-			<Header id={props.id} call={stale ? null : call} canPrev={props.canPrev} canNext={props.canNext} onStep={props.onStep} onClose={props.onClose} />
-			<div class={`dbody${stale ? " stale" : ""}`} ref={body}>
+			<Header id={props.id} call={call} canPrev={props.canPrev} canNext={props.canNext} onStep={props.onStep} onClose={props.onClose} />
+			<div class="dbody" ref={body}>
 				{error !== null && (
 					<div class="note logs-error" role="alert">
 						<Icon name="alert" size={14} />

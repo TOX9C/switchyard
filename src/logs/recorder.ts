@@ -3,6 +3,7 @@
 // throttled retention after each save), reshaped to the CallRecorder contract
 // and SSE subscribers instead of polling.
 import { Worker } from "node:worker_threads";
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import type { Attempt, Call, CallArtifact, CallState } from "../domain/call.ts";
@@ -50,6 +51,7 @@ export type CallRecorder = {
 	finish(id: string, final: CallFinish, artifact: CallArtifact | null, usage?: UsageCall): Call | null;
 	subscribe(listener: (event: CallRecorderEvent) => void): () => void;
 	reconcileRetention(): void;
+	revision(): string;
 	flush(): Promise<void>;
 	close(): Promise<void>;
 };
@@ -98,8 +100,11 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 	let lastRetentionAt = Number.NEGATIVE_INFINITY;
 	let retentionQueued = false;
 	let retentionTimer: NodeJS.Timeout | null = null;
+	const epoch = randomUUID();
+	let revision = 0;
 
 	function emit(event: CallRecorderEvent): void {
+		revision++;
 		for (const listener of [...listeners]) {
 			try {
 				listener(event);
@@ -163,9 +168,8 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 				const { bytes: cap } = resolveRetention(db, options.retention);
 				const bytes = payload.compressed.byteLength;
 				const reserve = bytes <= cap ? bytes : 0;
-				const { evictedIds, freedBytes } = await evictArtifactBytes(db, dataDir, storedBytes + reserve - cap);
+				const { freedBytes } = await evictArtifactBytes(db, dataDir, storedBytes + reserve - cap, emitUpsert);
 				storedBytes -= freedBytes;
-				for (const evictedId of evictedIds) emitUpsert(evictedId);
 				if (reserve === 0 || storedBytes + reserve > cap) return;
 				const relativePath = artifactRelativePath(startedAt, id);
 				const prior = db.prepare("SELECT artifact_path, artifact_bytes FROM calls WHERE id = ?").get(id);
@@ -217,10 +221,11 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 			retentionQueued = false;
 			lastRetentionAt = now();
 			storedBytes = null;
-			const result = await runRetention(db, dataDir, options.retention, lastRetentionAt);
+			const result = await runRetention(db, dataDir, options.retention, lastRetentionAt, {
+				onDelete: (ids) => emit({ type: "delete", ids }),
+				onEvict: emitUpsert,
+			});
 			storedBytes = result.indexedBytes + result.orphanBytes;
-			if (result.deletedIds.length > 0) emit({ type: "delete", ids: result.deletedIds });
-			for (const id of result.evictedIds) emitUpsert(id);
 		}, "retention pass failed");
 	}
 
@@ -274,6 +279,7 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
+		revision: () => `${epoch}:${String(revision).padStart(16, "0")}`,
 		reconcileRetention,
 		flush,
 		close() {

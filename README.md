@@ -101,6 +101,18 @@ Send full input for Codex or xAI over HTTP; Codex response IDs can continue a
 turn on the same WebSocket. Gemini adapters reject `parallel_tool_calls: false`
 when they would otherwise enable tools.
 
+Concurrent catalog requests share discovery. Only a typed transient failure or
+the 30-second discovery deadline can reuse a catalog for the same executor,
+account and sealed credential, for at most 30 minutes after the last success.
+Authentication, permanent and unclassified failures discard the old catalog.
+Provider, account, and model switches take effect even with cached catalogs.
+
+The Logs dashboard keeps the last complete window if page offsets shift twice
+during a refresh. It reconciles live updates and only shows detail for the
+selected call. `GET /api/logs?countOnly=true` returns `{ total }` without
+loading rows or filter options; it accepts the same filters as the log list.
+`GET /api/providers?countOnly=true` returns the number of connected providers.
+
 Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `tokens` and legacy exports with flat token fields. Switchyard uses a valid
 `expired` timestamp or the access token's `exp` claim for refresh scheduling,
