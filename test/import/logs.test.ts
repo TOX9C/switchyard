@@ -225,8 +225,11 @@ test("imports request_logs into calls, attempts and artifacts", () => {
 		const toDir = join(dir, "new-data");
 		buildOldDb(oldDb);
 		buildLogsDb(logsDb);
+		const legacyLogs = readFileSync(logsDb);
 
 		const counts = runImport({ fromDb: oldDb, fromLogs: logsDb, toDir, env: env() });
+		assert.ok(counts);
+		assert.deepEqual(readFileSync(logsDb), legacyLogs);
 		assert.deepEqual(counts.logs, {
 			total: 4,
 			inserted: 3,
@@ -282,9 +285,7 @@ test("imports request_logs into calls, attempts and artifacts", () => {
 		db.close();
 
 		// Re-running is a no-op: same rows, no duplicate artifacts.
-		const again = runImport({ fromDb: oldDb, fromLogs: logsDb, toDir, env: env() });
-		assert.equal(again.logs.inserted, 0);
-		assert.equal(again.logs.unchanged, 3);
+		assert.equal(runImport({ fromDb: oldDb, fromLogs: logsDb, toDir, env: env() }), null);
 		const db2 = new DatabaseSync(join(toDir, "switchyard.db"), { readOnly: true });
 		const n = (db2.prepare("SELECT COUNT(*) AS n FROM calls").get() as { n: number }).n;
 		const a = (db2.prepare("SELECT COUNT(*) AS n FROM call_attempts").get() as { n: number }).n;
