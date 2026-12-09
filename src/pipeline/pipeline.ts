@@ -5,6 +5,7 @@ import type { ClientProtocol } from "../protocols/types.ts";
 import type { SseEvent } from "../protocols/sse.ts";
 import { credentialFor } from "../credentials/store.ts";
 import { getProvider, listProviderModels, listProviders } from "../storage/providers.ts";
+import { responsesFailure } from "../protocols/openai-responses/failure.ts";
 import { clientError, isCodexResponsesClient, streamErrorEvent } from "./errors.ts";
 import { runAttempts, type LoopResult } from "./loop.ts";
 import {
@@ -123,6 +124,12 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				} catch {
 					return { kind: "network", message: "upstream returned a non-JSON response" };
 				}
+				if (prepared.upstreamProtocol === "openai-responses") {
+					const failure = responsesFailure(parsedBody);
+					if (failure !== null) {
+						return { kind: "http", status: failure.status, retryAfterMs: null, bodyText: failure.message, upstreamResponse: parsedBody };
+					}
+				}
 				try {
 					const translated = prepared.translator.response(parsedBody, {
 						model: prepared.parsed.model,
@@ -229,6 +236,9 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			let replaysLeft = MAX_STREAM_REPLAYS;
 			let continuationsLeft = MAX_STREAM_CONTINUATIONS;
 			const canRewrite = prepared.upstreamProtocol === "openai-chat";
+			const upstreamResponses = prepared.upstreamProtocol === "openai-responses";
+			const forwardUpstreamError = upstreamResponses && input.protocol === "openai-responses";
+			let forwardedUpstreamError = false;
 			const exec: AttemptExec = async ({ upstream, signal, onClientEvent, onFirstByte }) => {
 				if (upstream.body === null) {
 					return { kind: "network", message: "upstream returned no body" };
@@ -248,11 +258,21 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					onClientEvent,
 					onFirstByte,
 					idleTimeoutMs: idleMs,
-					forwardUpstreamError: input.codexSocket !== undefined,
+					upstreamResponses,
+					forwardUpstreamError,
+					forwardFirstUpstreamError: input.codexSocket !== undefined,
 				});
 				if (pumped.clientGone || signal.aborted) return { kind: "cancelled" };
 				if (pumped.upstreamErrorStatus !== null) {
-					return { kind: "http", status: pumped.upstreamErrorStatus, retryAfterMs: null, bodyText: "Codex upstream rejected the WebSocket turn", upstreamResponse: null };
+					forwardedUpstreamError = pumped.forwardedUpstreamError;
+					return {
+						kind: "http",
+						status: pumped.upstreamErrorStatus,
+						retryAfterMs: null,
+						bodyText: input.codexSocket === undefined ? message(pumped.readError) : "Codex upstream rejected the WebSocket turn",
+						upstreamResponse: pumped.rawText,
+						clientResponse: pumped.wroteClientEvent ? pumped.clientEvents : undefined,
+					};
 				}
 				const truncated = async (summary: string, reason: string): Promise<AttemptOutcome> => {
 					const base = {
@@ -312,6 +332,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				keepAliveMs: kaMs,
 			});
 			if (result.kind === "cancelled" || result.kind === "success") return { kind: "done" };
+			if (forwardedUpstreamError && input.codexSocket === undefined) {
+				countingSink.flush?.();
+				return { kind: "done" };
+			}
 			// Post-commit failures (keep-alive sent or client bytes written)
 			// must end as an SSE error event, not an HTTP status.
 			if (countingSink.committed || result.wroteClientEvent) {

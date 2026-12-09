@@ -64,7 +64,6 @@ test("execute posts shaped body to the ChatGPT codex backend with codex headers"
 		call({
 			body: {
 				model: "gpt-5.5",
-				previous_response_id: "prev_1",
 				stream_options: { include_usage: true },
 				max_output_tokens: 4,
 				parallel_tool_calls: true,
@@ -90,12 +89,30 @@ test("execute posts shaped body to the ChatGPT codex backend with codex headers"
 	assert.equal(body.stream, true);
 	assert.equal(body.instructions, "");
 	assert.equal(body.max_output_tokens, 16);
-	assert.equal("previous_response_id" in body, false);
 	assert.equal("stream_options" in body, false);
 	assert.equal("parallel_tool_calls" in body, false);
 	assert.equal(body.prompt_cache_key, "sess-1");
 	const input = body.input as Record<string, unknown>[];
 	assert.equal(input[0]!.id, "msg_abc");
+});
+
+test("Codex preserves serial calls for tools supplied in input", async () => {
+	const { fetchImpl, seen } = recordingFetch(() => new Response("data: {}\n\n"));
+	const executor = createCodexExecutor({ fetch: fetchImpl });
+	const additional = { type: "additional_tools", tools: [{ type: "function", name: "lookup", parameters: { type: "object" } }] };
+	const response = await executor.execute(call({ body: { input: [additional], tools: [], parallel_tool_calls: false } }), ctx());
+	assert.equal(seen[0]?.body.parallel_tool_calls, false);
+	assert.deepEqual(seen[0]?.body.input, [additional]);
+	await readAll(response.body!);
+});
+
+test("Codex HTTP rejects a previous response ID without dispatching upstream", async () => {
+	const { fetchImpl, seen } = recordingFetch(() => new Response("", { status: 200 }));
+	const executor = createCodexExecutor({ fetch: fetchImpl });
+	const response = await executor.execute(call({ body: { input: "hi", previous_response_id: "resp_1" } }), ctx());
+	assert.equal(response.status, 400);
+	assert.match(await readAll(response.body!), /previous_response_id/);
+	assert.equal(seen.length, 0);
 });
 
 async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {
@@ -167,6 +184,24 @@ test("non-stream surfaces upstream terminal failures with a mapped status", asyn
 	const executor = createCodexExecutor({ fetch: fetchImpl });
 	const res = await executor.execute(call({ stream: false }), ctx());
 	assert.equal(res.status, 400);
+});
+
+test("Codex aggregation classifies code-only and nested terminal failures", async () => {
+	for (const [error, status, expected] of [
+		[{ code: "invalid_request", message: "bad input" }, undefined, 400],
+		[{ code: "previous_response_not_found" }, 404, 400],
+		[{ type: "invalid_request_error", code: "invalid_api_key" }, undefined, 401],
+		[{ type: "invalid_request_error", code: "insufficient_quota" }, undefined, 429],
+		[{ type: "invalid_request_error", code: "model_not_found" }, undefined, 404],
+		[{ status: 429.5 }, 403, 403],
+	] as const) {
+		const payload = { status, response: { status: "failed", error } };
+		const sse = `event: response.failed\ndata: ${JSON.stringify(payload)}\n\n`;
+		const { fetchImpl } = recordingFetch(() => new Response(sse));
+		const res = await createCodexExecutor({ fetch: fetchImpl }).execute(call({ stream: false }), ctx());
+		assert.equal(res.status, expected, JSON.stringify(payload));
+		assert.deepEqual(JSON.parse(await readAll(res.body!)).error, error);
+	}
 });
 
 test("non-2xx upstream responses pass through untouched", async () => {

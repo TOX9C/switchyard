@@ -546,10 +546,10 @@ export function convertOpenAIRequestToGemini(modelName: string, inputRawJSON: un
 		fcc()["mode"] = "VALIDATED";
 	}
 
-	const parallelToolCalls = get(rawJSON, "parallel_tool_calls");
-	if (parallelToolCalls === false) {
-		fcc()["mode"] = "NONE";
-		delete fcc()["allowedFunctionNames"];
+	const hasBuiltInTools = googleSearchNodes.length > 0 || codeExecutionNodes.length > 0 || urlContextNodes.length > 0;
+	if (get(rawJSON, "parallel_tool_calls") === false &&
+		(hasBuiltInTools || (functionDeclarations.length > 0 && get(out, "toolConfig.functionCallingConfig.mode") !== "NONE"))) {
+		throw new Error("Gemini does not support parallel_tool_calls=false with enabled tools");
 	}
 
 	attachDefaultSafetySettings(out, "safetySettings");

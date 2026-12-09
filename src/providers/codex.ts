@@ -14,6 +14,7 @@ import type {
 } from "./types.ts";
 import {
 	aggregateCodexSse,
+	isRecord,
 	jsonStream,
 	patchCodexSseStream,
 	shapeCodexRequestBody,
@@ -118,6 +119,9 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 				if (!current?.enabled || secret === undefined || current.secret !== secret) throw new Error("Codex WebSocket account is unavailable");
 				return { url: `${baseUrl(credential).replace(/^https:/, "wss:")}/responses`, headers, accountSecret: secret };
 			});
+		}
+		if (isRecord(call.body) && call.body.previous_response_id != null) {
+			return Response.json({ error: { message: "previous_response_id is not supported over Codex HTTP; send the full input or use a Codex WebSocket" } }, { status: 400 });
 		}
 		const credential = await ctx.credential();
 		const shaped = shapeCodexRequestBody(call.body, call.sessionId);

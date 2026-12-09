@@ -130,7 +130,7 @@ async function* connectFrames(
 	const fr = new FrameReader(reader);
 	for (;;) {
 		const frame = await readConnectFrameBuffered(fr);
-		if (frame === null) return null;
+		if (frame === null) throw new Error("Connect response ended before the end-stream trailer");
 		const payload = (frame.flag & CONNECT_FLAG_COMPRESSED) !== 0 ? gunzipSync(frame.payload) : frame.payload;
 		if ((frame.flag & CONNECT_FLAG_END_STREAM) !== 0) {
 			const trailer = parseDevinTrailerError(payload);
@@ -207,27 +207,26 @@ function devinStreamBody(
 				next = await frames.next();
 			}
 			const trailerError = next.value;
-			// Tool call deltas were accumulated for grouping; emit in call order.
+			if (trailerError !== null) {
+				yield encoder.encode(sseChunk({ error: { message: trailerError.message, type: "server_error", code: String(trailerError.statusCode) } }));
+				return;
+			}
 			for (const [index, tc] of acc.toolCalls.entries()) {
 				yield chunk({ tool_calls: [{
 					index, id: tc.id !== "" ? tc.id : `call_${index}`, type: "function",
 					function: { name: tc.name, arguments: tc.arguments },
 				}] });
 			}
-			if (trailerError !== null) {
-				yield encoder.encode(sseChunk({ error: { message: trailerError.message, type: "server_error", code: String(trailerError.statusCode) } }));
-			} else {
-				const usage = acc.usage === null ? null : {
-					prompt_tokens: acc.usage.promptTokens,
-					completion_tokens: acc.usage.completionTokens,
-					total_tokens: acc.usage.promptTokens + acc.usage.completionTokens,
-				};
-				yield chunk({}, acc.toolCalls.length > 0 ? "tool_calls" : "stop", usage);
-			}
+			const usage = acc.usage === null ? null : {
+				prompt_tokens: acc.usage.promptTokens,
+				completion_tokens: acc.usage.completionTokens,
+				total_tokens: acc.usage.promptTokens + acc.usage.completionTokens,
+			};
+			yield chunk({}, acc.toolCalls.length > 0 ? "tool_calls" : "stop", usage);
+			yield encoder.encode("data: [DONE]\n\n");
 		} catch (error) {
 			yield encoder.encode(sseChunk({ error: { message: error instanceof Error ? error.message : String(error), type: "server_error" } }));
 		}
-		yield encoder.encode("data: [DONE]\n\n");
 	}
 	const output = events();
 	let cancelled = false;
@@ -316,21 +315,15 @@ export function createDevinExecutor(deps: DevinExecutorDeps = {}): Executor {
 				next = await frames.next();
 			}
 			trailerError = next.value;
+		} catch (error) {
+			ctx.signal.throwIfAborted();
+			trailerError = { statusCode: 502, message: error instanceof Error ? error.message : String(error) };
 		} finally {
 			void reader.cancel().catch(() => {});
 			reader.releaseLock();
 		}
 		if (trailerError !== null) {
-			return {
-				status: trailerError.statusCode === 0 ? 502 : trailerError.statusCode,
-				headers: new Headers({ "content-type": "application/json" }),
-				body: new ReadableStream<Uint8Array>({
-					start(controller) {
-						controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: { message: trailerError.message, type: "server_error" } })));
-						controller.close();
-					},
-				}),
-			};
+			return Response.json({ error: { message: trailerError.message, type: "server_error" } }, { status: trailerError.statusCode || 502 });
 		}
 		const json = chatCompletionJson(acc, call.model);
 		return {

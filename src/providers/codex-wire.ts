@@ -2,6 +2,9 @@
 // and codex_executor_terminal.go @ 47f18e4 (request shaping and terminal-event
 // output patching only; websockets, image tools, SIWC and cloaking dropped).
 import { sanitizeCodexInputItemIds } from "./codex-input-ids.ts";
+import { responsesFailure } from "../protocols/openai-responses/failure.ts";
+import { parseJson } from "../protocols/openai-responses/util.ts";
+import { parseSse } from "../protocols/sse.ts";
 
 // Smallest integer max_output_tokens the ChatGPT Codex backend accepts.
 const MIN_OUTPUT_TOKENS = 16;
@@ -43,11 +46,9 @@ function normalizeOutputBudget(doc: Rec): void {
 	if (value >= 1 && value < MIN_OUTPUT_TOKENS) doc.max_output_tokens = MIN_OUTPUT_TOKENS;
 }
 
-// normalizeCodexParallelToolCallsDoc: parallel_tool_calls is meaningless
-// without tools; drop it (the Responses-Lite "set false" variant needs client
-// headers Switchyard does not forward to executors).
+// Explicit false also governs tools supplied in input or inherited on a socket.
 function normalizeParallelToolCalls(doc: Rec): void {
-	if (!("parallel_tool_calls" in doc)) return;
+	if (!("parallel_tool_calls" in doc) || doc.parallel_tool_calls === false) return;
 	const tools = doc.tools;
 	if (Array.isArray(tools) && tools.length > 0) return;
 	delete doc.parallel_tool_calls;
@@ -71,7 +72,7 @@ export function shapeCodexRequestBody(body: unknown, sessionId: string | null, w
 	if (typeof doc.input === "string") {
 		doc.input = [{ type: "message", role: "user", content: [{ type: "input_text", text: doc.input }] }];
 	}
-	// Only the native socket can resolve connection-local continuation state.
+	// The HTTP executor rejects non-null continuation IDs before shaping.
 	if (!websocket) {
 		delete doc.previous_response_id;
 		delete doc.generate;
@@ -172,86 +173,30 @@ export async function aggregateCodexSse(
 	body: ReadableStream<Uint8Array>,
 	signal: AbortSignal,
 ): Promise<{ kind: "response"; response: unknown } | { kind: "error"; status: number; error: unknown } | { kind: "empty" }> {
-	const reader = body.getReader();
-	const decoder = new TextDecoder();
 	const items = newOutputItems();
-	let buffer = "";
-	const state: {
-		terminal: Rec | null;
-		failure: { status: number; error: unknown } | null;
-	} = { terminal: null, failure: null };
+	let terminal: Rec | null = null;
+	let failure: { status: number; error: unknown } | null = null;
 
-	const handleLine = (line: string): void => {
-		const payload = sseDataPayload(line.trimEnd());
-		if (payload === null || payload === "" || payload === "[DONE]") return;
-		let event: unknown;
-		try {
-			event = JSON.parse(payload);
-		} catch {
-			return;
+	for await (const { event: eventName, data } of parseSse(body, signal)) {
+		const event = parseJson(data);
+		if (event === null) continue;
+		const classified = responsesFailure(event, eventName);
+		if (classified !== null) {
+			failure ??= { status: classified.status, error: event.error ?? event.response ?? event };
+			continue;
 		}
-		if (!isRecord(event)) return;
 		const type = event.type;
 		if (type === "response.output_item.done") {
 			collectOutputItemDone(event, items);
-			return;
+		} else if (typeof type === "string" && CODEX_TERMINAL_TYPES.has(type)) {
+			terminal = patchCompletedResponse(event, items);
 		}
-		if (typeof type !== "string") return;
-		if (type === "error" || type === "response.failed") {
-			state.failure ??= { status: codexErrorStatus(event), error: event.error ?? event.response ?? event };
-			return;
-		}
-		if (CODEX_TERMINAL_TYPES.has(type)) {
-			state.terminal = patchCompletedResponse(event, items);
-		}
-	};
-
-	try {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			buffer += decoder.decode(value, { stream: true });
-			let newline = buffer.indexOf("\n");
-			while (newline !== -1) {
-				let line = buffer.slice(0, newline);
-				buffer = buffer.slice(newline + 1);
-				if (line.endsWith("\r")) line = line.slice(0, -1);
-				handleLine(line);
-				newline = buffer.indexOf("\n");
-			}
-		}
-		buffer += decoder.decode();
-		if (buffer.length > 0) handleLine(buffer);
-	} finally {
-		reader.releaseLock();
 	}
 	if (signal.aborted) throw new Error("upstream read aborted");
-	if (state.failure !== null) return { kind: "error", status: state.failure.status, error: state.failure.error };
-	if (state.terminal === null) return { kind: "empty" };
-	const response = state.terminal.response;
-	return { kind: "response", response: isRecord(response) ? response : state.terminal };
-}
-
-function codexErrorStatus(event: Rec): number {
-	const error = isRecord(event.error) ? event.error : isRecord(event.response) && isRecord(event.response.error) ? event.response.error : event;
-	for (const key of ["status_code", "status"]) {
-		const value = error[key];
-		if (typeof value === "number" && value >= 400 && value <= 599) return value;
-	}
-	const type = strOf(error.type).toLowerCase();
-	const code = strOf(error.code).toLowerCase();
-	if (type === "invalid_request_error" || type === "bad_request_error" || code === "invalid_request_error" || code === "invalid_value") {
-		return 400;
-	}
-	if (type === "authentication_error" || code === "invalid_api_key" || code === "unauthorized") return 401;
-	if (type === "permission_error" || code === "forbidden" || code === "permission_denied") return 403;
-	if (type === "rate_limit_error" || code === "rate_limit_exceeded") return 429;
-	if (type === "not_found_error" || code === "not_found" || code === "model_not_found") return 404;
-	return 502;
-}
-
-function strOf(value: unknown): string {
-	return typeof value === "string" ? value : "";
+	if (failure !== null) return { kind: "error", ...failure };
+	if (terminal === null) return { kind: "empty" };
+	const response = terminal.response;
+	return { kind: "response", response: isRecord(response) ? response : terminal };
 }
 
 export function jsonStream(text: string): ReadableStream<Uint8Array> {

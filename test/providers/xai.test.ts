@@ -86,11 +86,11 @@ test("execute posts /responses with chat-proxy identity headers", async () => {
 	const seen: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = [];
 	const fetchImpl: OAuthFetch = async (url, init) => {
 		seen.push({ url, headers: init.headers, body: JSON.parse(String(init.body)) as Record<string, unknown> });
-		return sseResponse("data: [DONE]\n\n");
+		return sseResponse('data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}\n\n');
 	};
 	const executor = createXaiExecutor({ fetch: fetchImpl });
 	const res = await executor.execute(
-		call({ body: { model: "grok-4", input: "hi", previous_response_id: "prev", stream_options: {}, stop: "x" }, sessionId: "sess-1" }),
+		call({ body: { model: "grok-4", input: "hi", stream_options: {}, stop: "x" }, sessionId: "sess-1" }),
 		ctx(),
 	);
 	assert.equal(res.status, 200);
@@ -105,10 +105,21 @@ test("execute posts /responses with chat-proxy identity headers", async () => {
 	assert.equal(h["x-grok-conv-id"], "sess-1");
 	// Upstream forces stream:true and strips unsupported fields.
 	assert.equal(seen[0].body["stream"], true);
-	assert.equal(seen[0].body["previous_response_id"], undefined);
 	assert.equal(seen[0].body["stream_options"], undefined);
 	assert.equal(seen[0].body["stop"], undefined);
 	assert.equal(seen[0].body["prompt_cache_key"], "sess-1");
+});
+
+test("xAI HTTP rejects a previous response ID without dispatching upstream", async () => {
+	let dispatched = false;
+	const executor = createXaiExecutor({ fetch: async () => {
+		dispatched = true;
+		return sseResponse("data: [DONE]\n\n");
+	} });
+	const response = await executor.execute(call({ body: { input: "hi", previous_response_id: "resp_1" } }), ctx());
+	assert.equal(response.status, 400);
+	assert.match(await readAll(response), /previous_response_id/);
+	assert.equal(dispatched, false);
 });
 
 test("api-key credentials use api.x.ai without chat-proxy headers", async () => {
@@ -170,6 +181,14 @@ test("non-stream calls aggregate response.completed into JSON", async () => {
 	const body = JSON.parse(await readAll(res)) as Record<string, unknown>;
 	assert.equal(body["id"], "resp_1");
 	assert.equal(body["status"], "completed");
+});
+
+test("xAI aggregation classifies an explicitly named Responses error with no body type", async () => {
+	const upstream = 'event: response.failed\r\ndata: {"response":{"error":\r\ndata: {"code":"invalid_prompt","message":"Prompt not accepted"}}}\r\n\r\n';
+	const executor = createXaiExecutor({ fetch: async () => sseResponse(upstream) });
+	const res = await executor.execute(call({ stream: false }), ctx());
+	assert.equal(res.status, 400);
+	assert.equal(JSON.parse(await readAll(res)).error.message, "Prompt not accepted");
 });
 
 test("non-2xx responses pass through untouched", async () => {

@@ -527,7 +527,7 @@ function openAIUsage(u: ClaudeUsageTokens): Record<string, unknown> {
 		},
 	};
 	if (u.hasThinkingTokens) {
-		(out["completion_tokens_details"] as Record<string, unknown>)["reasoning_tokens"] = u.thinkingTokens;
+		out["completion_tokens_details"] = { reasoning_tokens: u.thinkingTokens };
 	}
 	return out;
 }

@@ -3,6 +3,7 @@
 // stream is quiet, and accumulates capped copies for the call artifact.
 import { formatSse, parseSse, type SseEvent } from "../protocols/sse.ts";
 import type { RawUsage, StreamTranslator } from "../protocols/types.ts";
+import { responsesFailure } from "../protocols/openai-responses/failure.ts";
 
 export const KEEP_ALIVE_MS = 15_000;
 export const ARTIFACT_TEXT_LIMIT = 400_000;
@@ -32,20 +33,18 @@ export type StreamPumpResult = {
 	// returned so the caller can classify and record it.
 	readError: unknown;
 	upstreamErrorStatus: number | null;
+	forwardedUpstreamError: boolean;
 };
 
-function upstreamSseError(data: string, nativeSocket: boolean): { message: string; status?: number } | null {
-	if (!data.includes('"error"') && !(nativeSocket && data.includes('"response.failed"'))) return null;
+function upstreamSseError(event: SseEvent, upstreamResponses: boolean): { message: string; status?: number } | null {
+	const { data } = event;
+	if (!data.includes('"error"') && !(upstreamResponses && (event.event === "response.failed" || event.event === "error" || data.includes('"response.failed"')))) return null;
 	try {
 		const root = JSON.parse(data) as Record<string, unknown> | null;
 		if (root === null || typeof root !== "object" || Array.isArray(root)) return null;
-		if (nativeSocket) {
-			if (root.type !== "error" && root.type !== "response.failed") return null;
-			const detail = root.error;
-			const code = detail !== null && typeof detail === "object" ? (detail as Record<string, unknown>).code : root.code;
-			// A cache miss or malformed turn is not evidence that the model/account is unavailable.
-			const status = code === "previous_response_not_found" ? 400 : root.status ?? root.status_code ?? 502;
-			return { message: "Codex upstream rejected the WebSocket turn", ...(typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? { status } : {}) };
+		if (upstreamResponses) {
+			const failure = responsesFailure(root, event.event);
+			if (failure !== null) return failure;
 		}
 		const error = root.error;
 		if (typeof error !== "object" || error === null || Array.isArray(error)) return null;
@@ -70,7 +69,10 @@ export async function pumpStream(options: {
 	// After the first parsed SSE event, bound gaps between upstream bytes
 	// while reading, not time spent waiting for the downstream sink.
 	idleTimeoutMs?: number;
+	upstreamResponses?: boolean;
 	forwardUpstreamError?: boolean;
+	// Socket clients need the native frame even if it is the first event.
+	forwardFirstUpstreamError?: boolean;
 }): Promise<StreamPumpResult> {
 	const keepAliveMs = options.keepAliveMs ?? KEEP_ALIVE_MS;
 	const now = options.now ?? (() => Date.now());
@@ -94,6 +96,7 @@ export async function pumpStream(options: {
 	let reachedEof = false;
 	let readError: unknown = null;
 	let upstreamErrorStatus: number | null = null;
+	let forwardedUpstreamError = false;
 	let firstByteSent = false;
 
 	const writeClient = async (event: SseEvent): Promise<void> => {
@@ -158,9 +161,12 @@ export async function pumpStream(options: {
 				rawParts.push(raw);
 				rawLength += raw.length;
 			}
-			const upstreamError = upstreamSseError(value.data, options.forwardUpstreamError === true);
+			const upstreamError = upstreamSseError(value, options.upstreamResponses === true);
 			if (upstreamError !== null) {
-				if (options.forwardUpstreamError === true) await writeClient(value);
+				if (upstreamError.status !== undefined && options.forwardUpstreamError && (wroteClientEvent || options.forwardFirstUpstreamError)) {
+					await writeClient(value);
+					forwardedUpstreamError = !clientGone;
+				}
 				readError = new Error(upstreamError.message);
 				upstreamErrorStatus = upstreamError.status ?? null;
 				break;
@@ -180,9 +186,11 @@ export async function pumpStream(options: {
 	}
 
 	const end = options.translator.finish();
-	for (const out of end.events) {
-		await writeClient(out);
-		if (clientGone) break;
+	if (upstreamErrorStatus === null) {
+		for (const out of end.events) {
+			await writeClient(out);
+			if (clientGone) break;
+		}
 	}
 
 	return {
@@ -194,6 +202,7 @@ export async function pumpStream(options: {
 		clientGone,
 		readError,
 		upstreamErrorStatus,
+		forwardedUpstreamError,
 	};
 }
 

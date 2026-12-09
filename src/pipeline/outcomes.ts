@@ -43,6 +43,8 @@ export type AttemptOutcome =
 			retryAfterMs: number | null;
 			bodyText: string;
 			upstreamResponse: unknown;
+			// Present when a terminal SSE failure followed committed client events.
+			clientResponse?: unknown;
 	  }
 	| { kind: "invalid_grant"; summary: string }
 	| {

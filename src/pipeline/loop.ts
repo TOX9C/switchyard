@@ -508,16 +508,15 @@ export async function runAttempts(options: {
 		}
 
 		const clientErr = outcomeError(outcome);
-		// Request-scoped statuses and disabled-account errors are returned
-		// immediately: retrying another account cannot fix the request.
-		if (terminalHttpError) {
+		// Do not retry a request-scoped failure or a terminal response already shown to the client.
+		if (terminalHttpError || (outcome.kind === "http" && outcome.clientResponse !== undefined)) {
 			return failNow(
 				clientErr.failure,
 				clientErr.status,
 				clientErr.message,
 				clientErr.retryAfterSeconds,
 				account,
-				null,
+				outcome.kind === "http" ? outcome.clientResponse ?? null : null,
 			);
 		}
 		if (egressDown) {

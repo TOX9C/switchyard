@@ -88,6 +88,12 @@ the dashboard catalog. In-flight attempts may finish without updating the new
 route's cooldowns; queued work on the old route returns `503`. Fixed adapters
 such as Codex and Claude Code ignore DB endpoint and protocol overrides.
 
+Cross-protocol Responses adapters reject `previous_response_id` and
+`tool_choice.type=allowed_tools` instead of dropping those restrictions.
+Send full input for Codex or xAI over HTTP; Codex response IDs can continue a
+turn on the same WebSocket. Gemini adapters reject `parallel_tool_calls: false`
+when they would otherwise enable tools.
+
 Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `tokens` and legacy exports with flat token fields. Switchyard uses a valid
 `expired` timestamp or the access token's `exp` claim for refresh scheduling,

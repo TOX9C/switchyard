@@ -67,6 +67,28 @@ test("passthrough reports truncation without terminal event", () => {
 	assert.equal(end.usage, null);
 });
 
+test("stateless Responses adapters reject tool allowlists and continuation without widening or dropping them", () => {
+	const tools = ["lookup", "format"].map((name) => ({ type: "function", name }));
+	const tool_choice = { type: "allowed_tools", mode: "required", tools: [tools[0]] };
+	for (const target of ["openai-chat", "anthropic", "gemini"] as const) {
+		const translator = byTarget.get(target)!;
+		assert.throws(() => translator.request({ input: "hi", tools, tool_choice }, ctx), /allowed_tools/, target);
+		assert.throws(() => translator.request({ input: "hi", previous_response_id: "resp_1" }, ctx), /previous_response_id/, target);
+	}
+	const native = byTarget.get("openai-responses")!.request({ input: "hi", tools, tool_choice, previous_response_id: "resp_1" }, ctx) as Rec;
+	assert.equal(native.previous_response_id, "resp_1");
+	assert.deepEqual(native.tool_choice, tool_choice);
+});
+
+test("Responses serial tool use is enforced or rejected", () => {
+	const body = { input: "hi", tools: [{ type: "function", name: "lookup" }], parallel_tool_calls: false };
+	const chat = byTarget.get("openai-chat")!.request(body, ctx) as Rec;
+	assert.equal(chat.parallel_tool_calls, false);
+	const anthropic = byTarget.get("anthropic")!.request(body, ctx) as Rec;
+	assert.deepEqual(anthropic.tool_choice, { type: "auto", disable_parallel_tool_use: true });
+	assert.throws(() => byTarget.get("gemini")!.request(body, ctx), /parallel_tool_calls/);
+});
+
 test("openai-chat request maps instructions, input, tools, choice and reasoning", () => {
 	const translator = byTarget.get("openai-chat");
 	assert.ok(translator);
@@ -105,6 +127,26 @@ test("openai-chat response and stream translate terminal usage", () => {
 	const end = stream.finish();
 	assert.equal(end.terminated, true);
 	assert.equal(end.usage?.protocol, "openai-chat");
+});
+
+test("Chat finish reasons determine Responses incomplete status in JSON, DONE and EOF", () => {
+	const translator = byTarget.get("openai-chat")!;
+	for (const [finish_reason, reason] of [["length", "max_output_tokens"], ["max_tokens", "max_output_tokens"], ["content_filter", "content_filter"]]) {
+		const json = translator.response({ choices: [{ message: { content: "partial" }, finish_reason }] }, ctx).body as Rec;
+		assert.equal(json.status, "incomplete");
+		assert.deepEqual(json.incomplete_details, { reason });
+		for (const done of [true, false]) {
+			const stream = translator.stream(ctx);
+			stream.push({ event: null, data: '{"choices":[{"delta":{"content":"partial"}}]}' });
+			stream.push({ event: null, data: JSON.stringify({ choices: [{ delta: {}, finish_reason }] }) });
+			const terminal = (done ? stream.push({ event: null, data: "[DONE]" }) : stream.finish().events).at(-1)!;
+			assert.equal(terminal.event, "response.incomplete");
+			const { response } = JSON.parse(terminal.data);
+			assert.equal(response.status, "incomplete");
+			assert.deepEqual(response.incomplete_details, { reason });
+			assert.equal(stream.finish().terminated, true);
+		}
+	}
 });
 
 test("openai-chat stream reports truncation without finish or DONE", () => {
