@@ -13,7 +13,8 @@ import type { Protocol } from "../protocols/types.ts";
 import { getAccount, listAccountsByProvider, upsertAccount } from "../storage/accounts.ts";
 import { getProvider, updateProviderConfig, upsertProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
-import { KNOWN_PROTOCOLS, isRecord } from "../pipeline/prepare.ts";
+import { isRecord } from "../pipeline/prepare.ts";
+import { effectiveProviderConfig, KNOWN_PROTOCOLS } from "../providers/config.ts";
 
 export type CatalogRoutesDeps = {
 	db: DatabaseSync;
@@ -125,11 +126,12 @@ function ensureCatalogProvider(
 	now: number,
 ): void {
 	const record = getProvider(db, entry.id) ?? upsertProvider(db, { id: entry.id, label: entry.name, enabled: true }, now);
-	if (entry.baseUrl !== undefined && record.baseUrl == null) {
+	const config = effectiveProviderConfig(db, record);
+	if (entry.baseUrl !== undefined && config.baseUrl === null) {
 		updateProviderConfig(
 			db,
 			entry.id,
-			{ baseUrl: entry.baseUrl, defaultProtocol: entry.protocol ?? null },
+			{ baseUrl: entry.baseUrl, defaultProtocol: config.defaultProtocol ?? entry.protocol ?? null },
 			now,
 		);
 	}

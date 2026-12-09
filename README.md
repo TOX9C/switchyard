@@ -81,6 +81,12 @@ Point a client at `http://127.0.0.1:20128/v1` and use model names such as
 `nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
 `GET /v1/models` lists enabled models. A request for an explicitly disabled
 model returns `404`, even if the client still has it in its local catalog.
+New API-key providers and endpoint/protocol edits take effect without a
+restart. A route change clears cooldowns and discovered models from the old
+destination but preserves explicit disables. Use **Sync models** to refresh
+the dashboard catalog. In-flight attempts may finish without updating the new
+route's cooldowns; queued work on the old route returns `503`. Fixed adapters
+such as Codex and Claude Code ignore DB endpoint and protocol overrides.
 
 Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `tokens` and legacy exports with flat token fields. Switchyard uses a valid

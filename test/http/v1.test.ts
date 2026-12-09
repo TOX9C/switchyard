@@ -19,7 +19,6 @@ import { openDb } from "../../src/storage/db.ts";
 import { upsertAccount } from "../../src/storage/accounts.ts";
 import { listProviderModels, setProviderModelEnabled, syncProviderModels, upsertProvider } from "../../src/storage/providers.ts";
 import { createAccount } from "../../src/domain/account.ts";
-import { listProviderConfigs } from "../../src/providers/config.ts";
 import {
 	addAccount,
 	TEST_SECRET_ENV,
@@ -287,7 +286,7 @@ test("end-to-end streamed chat completion against a fake OpenAI upstream", async
 		"openai-chat",
 		"fake",
 	);
-	const executors = createExecutors(listProviderConfigs(db), [], {});
+	const executors = createExecutors(db);
 	const credential = JSON.stringify({ kind: "api-key", key: "sk-fake" });
 	upsertAccount(
 		db,

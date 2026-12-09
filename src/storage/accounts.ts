@@ -100,9 +100,19 @@ export function clearAllAccountStates(db: DatabaseSync): void {
 	});
 }
 
-export function saveAccountState(db: DatabaseSync, id: string, state: AccountState, now: number = Date.now()): void {
+export function saveAccountState(
+	db: DatabaseSync,
+	id: string,
+	state: AccountState,
+	now: number = Date.now(),
+	expectedRoute?: { provider: Account["provider"]; revision: string | null },
+): boolean {
 	const accountKey = accountId(id);
-	withTransaction(db, () => {
+	return withTransaction(db, () => {
+		if (expectedRoute !== undefined && db.prepare(`
+			SELECT 1 FROM accounts a JOIN providers p ON p.id = a.provider_id
+			WHERE a.id = ? AND p.id = ? AND p.config_revision = ?
+		`).get(accountKey, expectedRoute.provider, expectedRoute.revision) === undefined) return false;
 		db.prepare(`
 			INSERT INTO account_state (account_id, account_retry_after, account_reason, updated_at)
 			VALUES (?, ?, ?, ?)
@@ -130,6 +140,7 @@ export function saveAccountState(db: DatabaseSync, id: string, state: AccountSta
 				now,
 			);
 		}
+		return true;
 	});
 }
 

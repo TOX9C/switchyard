@@ -4,7 +4,7 @@ import type { ProviderId } from "../domain/ids.ts";
 import type { ClientProtocol } from "../protocols/types.ts";
 import type { SseEvent } from "../protocols/sse.ts";
 import { credentialFor } from "../credentials/store.ts";
-import { getProvider, listProviderModels } from "../storage/providers.ts";
+import { getProvider, listProviderModels, listProviders } from "../storage/providers.ts";
 import { clientError, isCodexResponsesClient, streamErrorEvent } from "./errors.ts";
 import { runAttempts, type LoopResult } from "./loop.ts";
 import {
@@ -103,7 +103,8 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 	const { db } = deps;
 	const usage = deps.usage ?? createUsageTracker();
 	const selectors = createSelectorCache(db, now, { usage, secrets: deps.secrets });
-	const modelsCache = new Map<ProviderId, { at: number; entries: ModelListEntry[] }>();
+	type Discovery = { revision: string; at: number; entries: ModelListEntry[] };
+	const modelsCache = new Map<ProviderId, Discovery>();
 
 	return {
 		async handleJson(input) {
@@ -336,19 +337,26 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 		},
 
 		async listModels(clientSignal) {
-			const discovered = new Map<ProviderId, readonly ModelListEntry[]>();
-			for (const [provider, executor] of deps.executors) {
+			const discovered = new Map<ProviderId, Discovery>();
+			const providers = listProviders(db);
+			const providerIds = new Set(providers.map(({ id }) => id));
+			for (const provider of modelsCache.keys()) {
+				if (!providerIds.has(provider)) modelsCache.delete(provider);
+			}
+			for (const { id: provider } of providers) {
 				clientSignal?.throwIfAborted();
 				const record = getProvider(db, provider);
-				if (record !== null && !record.enabled) continue;
+				if (record === null || !record.enabled) continue;
 				const candidates = loadCandidates(db, provider).filter((c) => c.account.enabled);
 				if (candidates.length === 0) continue;
 				const cached = modelsCache.get(provider);
-				if (cached !== undefined && now() - cached.at < MODELS_CACHE_TTL_MS) {
-					discovered.set(provider, cached.entries);
+				if (cached !== undefined && cached.revision === record.configRevision && now() - cached.at < MODELS_CACHE_TTL_MS) {
+					discovered.set(provider, cached);
 					continue;
 				}
 				try {
+					const executor = deps.executors.get(provider);
+					if (executor === undefined) continue;
 					const account = candidates[0]!.account;
 					const timeout = AbortSignal.timeout(MODELS_TIMEOUT_MS);
 					const signal = clientSignal === undefined ? timeout : AbortSignal.any([clientSignal, timeout]);
@@ -363,6 +371,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					};
 					const ids = await executor.listModels(ctx);
 					signal.throwIfAborted();
+					if (getProvider(db, provider)?.configRevision !== record.configRevision) continue;
 					const created = Math.floor(now() / 1000);
 					const entries = ids.map((id) => {
 						const capabilities = mediaCapabilities(provider, id);
@@ -374,8 +383,9 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 							...(capabilities.length === 0 ? {} : { capabilities }),
 						};
 					});
-					modelsCache.set(provider, { at: now(), entries });
-					discovered.set(provider, entries);
+					const result = { revision: record.configRevision, at: now(), entries };
+					modelsCache.set(provider, result);
+					discovered.set(provider, result);
 				} catch {
 					// A provider whose model list fails is skipped, not fatal.
 				}
@@ -384,9 +394,10 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			// Read switches after all discovery awaits: an earlier provider can
 			// change while a later provider's upstream catalog is loading.
 			const out: ModelListEntry[] = [];
-			for (const [provider, entries] of discovered) {
+			for (const [provider, { revision, entries }] of discovered) {
 				if (resolveProviderName(db, provider) !== provider) continue;
-				if (getProvider(db, provider)?.enabled === false) continue;
+				const current = getProvider(db, provider);
+				if (current === null || !current.enabled || current.configRevision !== revision) continue;
 				const disabled = new Set<string>();
 				for (const { model, enabled } of listProviderModels(db, provider)) {
 					if (!enabled) disabled.add(`${provider}/${model}`);
