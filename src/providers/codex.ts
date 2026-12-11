@@ -27,15 +27,17 @@ export const CODEX_API_BASE_URL = "https://api.openai.com/v1";
 const CODEX_USER_AGENT = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)";
 const CODEX_ORIGINATOR = "codex-tui";
 
-// The ChatGPT backend serves the live catalog at /models; it filters models by
-// client_version, so this tracks a recent Codex CLI release, not the pinned
-// wire identity above, or newer models are withheld.
-const CODEX_MODELS_CLIENT_VERSION = "0.177.0";
+// The ChatGPT backend serves the live catalog at /models and withholds models
+// newer than the reported client_version (gpt-6.3-astra needed >= 0.177.1, the
+// newest CLI on release day). Report a far-future version so new models list
+// as soon as they ship; execution keeps the pinned wire identity above.
+const CODEX_MODELS_CLIENT_VERSION = "99.0.0";
 
 // Fallback catalog, ported from cliproxy/internal/registry/models/
 // codex_client_models.json @ 47f18e4. Used for api-key accounts and when the
 // live catalog is unreachable.
 const CODEX_MODELS: readonly string[] = [
+	"gpt-6.3-astra",
 	"gpt-6-chat-thinking",
 	"gpt-6.2-sol",
 	"gpt-6.2-astra",

@@ -259,7 +259,7 @@ test("listModels fetches the live ChatGPT codex catalog for OAuth accounts", asy
 	const models = await executor.listModels(ctx());
 	assert.deepEqual(models, [modelId("gpt-6.3-sol"), modelId("gpt-6.3-luna")]);
 	assert.equal(seen.length, 1);
-	assert.match(seen[0]!.url, /^https:\/\/chatgpt\.com\/backend-api\/codex\/models\?client_version=\d+\.\d+\.\d+$/);
+	assert.equal(seen[0]!.url, "https://chatgpt.com/backend-api/codex/models?client_version=99.0.0");
 	assert.equal(seen[0]!.method, "GET");
 	assert.equal(seen[0]!.headers.authorization, "Bearer at-test");
 	assert.equal(seen[0]!.headers["chatgpt-account-id"], "acc_123");
