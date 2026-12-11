@@ -248,6 +248,51 @@ test("listModels returns the codex catalog and protocolFor is openai-responses",
 	assert.ok(models.includes(modelId("gpt-6-sol")));
 });
 
+test("listModels fetches the live ChatGPT codex catalog for OAuth accounts", async () => {
+	const seen: { url: string; method: string | undefined; headers: Record<string, string> }[] = [];
+	const executor = createCodexExecutor({
+		fetch: async (url, init) => {
+			seen.push({ url, method: init.method, headers: init.headers });
+			return Response.json({ models: [{ slug: "gpt-6.3-sol" }, { slug: "gpt-6.3-luna" }, { slug: "" }, { display_name: "no slug" }] });
+		},
+	});
+	const models = await executor.listModels(ctx());
+	assert.deepEqual(models, [modelId("gpt-6.3-sol"), modelId("gpt-6.3-luna")]);
+	assert.equal(seen.length, 1);
+	assert.match(seen[0]!.url, /^https:\/\/chatgpt\.com\/backend-api\/codex\/models\?client_version=\d+\.\d+\.\d+$/);
+	assert.equal(seen[0]!.method, "GET");
+	assert.equal(seen[0]!.headers.authorization, "Bearer at-test");
+	assert.equal(seen[0]!.headers["chatgpt-account-id"], "acc_123");
+	assert.equal(seen[0]!.headers.originator, "codex-tui");
+});
+
+test("listModels falls back to the static catalog when the live catalog fails", async () => {
+	for (const fetchImpl of [
+		async () => new Response("nope", { status: 403 }),
+		async () => new Response("not json", { status: 200 }),
+		async () => Response.json({ models: [] }),
+		async (): Promise<Response> => { throw new Error("network down"); },
+	] satisfies OAuthFetch[]) {
+		const models = await createCodexExecutor({ fetch: fetchImpl }).listModels(ctx());
+		assert.ok(models.includes(modelId("gpt-5.5")));
+	}
+});
+
+test("listModels propagates aborts instead of falling back", async () => {
+	const controller = new AbortController();
+	controller.abort();
+	const executor = createCodexExecutor({ fetch: async (_url, init) => { init.signal?.throwIfAborted(); return Response.json({ models: [] }); } });
+	await assert.rejects(executor.listModels({ ...ctx(), signal: controller.signal }));
+});
+
+test("listModels uses the static catalog for api-key accounts", async () => {
+	let calls = 0;
+	const executor = createCodexExecutor({ fetch: async () => { calls += 1; return Response.json({}); } });
+	const models = await executor.listModels(ctx({ kind: "api-key", key: "sk-test" }));
+	assert.equal(calls, 0);
+	assert.ok(models.includes(modelId("gpt-5.5")));
+});
+
 test("shapeCodexRequestBody reconciles web_search_call history", () => {
 	const shaped = shapeCodexRequestBody(
 		{

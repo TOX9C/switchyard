@@ -27,9 +27,14 @@ export const CODEX_API_BASE_URL = "https://api.openai.com/v1";
 const CODEX_USER_AGENT = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)";
 const CODEX_ORIGINATOR = "codex-tui";
 
-// Model catalog ported from cliproxy/internal/registry/models/
-// codex_client_models.json @ 47f18e4; the ChatGPT backend has no /models
-// endpoint, so the executor reports this static list.
+// The ChatGPT backend serves the live catalog at /models; it filters models by
+// client_version, so this tracks a recent Codex CLI release, not the pinned
+// wire identity above, or newer models are withheld.
+const CODEX_MODELS_CLIENT_VERSION = "0.177.0";
+
+// Fallback catalog, ported from cliproxy/internal/registry/models/
+// codex_client_models.json @ 47f18e4. Used for api-key accounts and when the
+// live catalog is unreachable.
 const CODEX_MODELS: readonly string[] = [
 	"gpt-6-chat-thinking",
 	"gpt-6.2-sol",
@@ -165,7 +170,33 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 		};
 	};
 
-	const listModels = async (_ctx: ExecuteContext): Promise<ModelId[]> => {
+	const fetchLiveModels = async (ctx: ExecuteContext, credential: Credential): Promise<string[]> => {
+		const headers = codexHeaders(credential, tokenOf(credential), {}, null);
+		delete headers["content-type"];
+		delete headers["x-codex-routing-hint"];
+		headers.accept = "application/json";
+		const url = `${baseUrl(credential)}/models?client_version=${CODEX_MODELS_CLIENT_VERSION}`;
+		const res = await fetchImpl(url, { method: "GET", headers, signal: ctx.signal });
+		if (res.status < 200 || res.status >= 300) throw new Error(`codex model listing failed with HTTP ${res.status}`);
+		const body: unknown = await res.json();
+		const models = isRecord(body) && Array.isArray(body.models) ? body.models : [];
+		return models
+			.map((entry: unknown) => (isRecord(entry) ? entry.slug : undefined))
+			.filter((slug): slug is string => typeof slug === "string" && slug.trim() !== "");
+	};
+
+	const listModels = async (ctx: ExecuteContext): Promise<ModelId[]> => {
+		const credential = await ctx.credential();
+		if (credential.kind === "oauth") {
+			try {
+				const live = await fetchLiveModels(ctx, credential);
+				if (live.length > 0) return live.map((id) => modelId(id));
+			} catch (error) {
+				ctx.signal.throwIfAborted();
+				// Live catalog unavailable: keep Sync working with the bundled list.
+				console.warn("[codex] live model catalog unavailable, using bundled list:", error instanceof Error ? error.message : error);
+			}
+		}
 		return CODEX_MODELS.map((id) => modelId(id));
 	};
 
