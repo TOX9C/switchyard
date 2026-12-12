@@ -67,5 +67,6 @@ export interface Executor {
 	readonly provider: ProviderId;
 	protocolFor(model: ModelId): Protocol;
 	execute(call: UpstreamCall, ctx: ExecuteContext): Promise<UpstreamResponse>;
-	listModels(ctx: ExecuteContext): Promise<ModelId[]>;
+	// Diagnostics need a live response without bundled fallback models.
+	listModels(ctx: ExecuteContext, options?: { liveOnly?: boolean }): Promise<ModelId[]>;
 }

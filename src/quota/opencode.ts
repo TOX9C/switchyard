@@ -3,7 +3,7 @@
 // previous Switchyard implementation had no OpenCode quota reader; the
 // endpoint and window names are taken from OmniRoute.
 import { createHash } from "node:crypto";
-import { isRecord, num, parseResetAt, type QuotaReadContext, type QuotaWindow } from "./types.ts";
+import { isRecord, num, parseResetAt, QuotaHttpError, type QuotaReadContext, type QuotaWindow } from "./types.ts";
 
 const USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -65,7 +65,8 @@ export async function readOpencodeQuota(ctx: QuotaReadContext, provider: string)
 		signal: ctx.signal,
 	});
 	if (res.status < 200 || res.status >= 300) {
-		throw new Error(`${provider}: quota fetch failed (HTTP ${res.status})`);
+		void res.body?.cancel().catch(() => {});
+		throw new QuotaHttpError(res.status, `${provider}: quota fetch failed (HTTP ${res.status})`);
 	}
 	const text = await res.text();
 	const parsed: unknown = JSON.parse(text);

@@ -1,17 +1,17 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Account } from "../domain/account.ts";
-import { credentialFor, type CredentialStoreDeps } from "../credentials/store.ts";
+import { CredentialTimeoutError, credentialFor, type CredentialStoreDeps } from "../credentials/store.ts";
 import { directFetch, type UpstreamFetch } from "../net/egress.ts";
-import { defaultOAuthFetch, type OAuthFetch } from "../oauth/http.ts";
-import { listAccountsByProvider } from "../storage/accounts.ts";
+import { defaultOAuthFetch, OAuthTokenError, type OAuthFetch } from "../oauth/http.ts";
+import { getAccount, listAccountsByProvider } from "../storage/accounts.ts";
 import { getProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { readAntigravityQuota } from "./antigravity.ts";
 import { readClaudeCodeQuota } from "./claude-code.ts";
-import { CodexQuotaAuthError, readCodexQuota } from "./codex.ts";
+import { readCodexQuota } from "./codex.ts";
 import { readOpencodeQuota } from "./opencode.ts";
 import { insertQuotaSamples, pruneQuotaSamplesIfDue, QUOTA_RETENTION_MS } from "./store.ts";
-import type { QuotaReader, QuotaWindow } from "./types.ts";
+import { QuotaHttpError, type QuotaReader, type QuotaWindow } from "./types.ts";
 
 export const QUOTA_SAMPLE_INTERVAL_MS = 30 * 60_000;
 
@@ -64,7 +64,12 @@ export type QuotaSamplerDeps = {
 
 export type SampleFailure = { category: QuotaSampleError["category"]; count: number; at: number };
 
+export type QuotaCheck = { status: "quota" | "empty" | "denied" | "limited" | QuotaSampleError["category"]; at: number };
+type Outcome = { windows: number } | QuotaSampleError;
+
 export type QuotaSampler = {
+	checkAccount(account: Account): Promise<QuotaCheck | undefined>;
+	lastCheck(account: Account): QuotaCheck | undefined;
 	lastFailure?(accountId: string): SampleFailure | undefined;
 	// providerId limits a manual sample to that provider's accounts; omitted
 	// samples every quota account.
@@ -87,8 +92,12 @@ export type QuotaTickResult = {
 	errors: QuotaSampleError[];
 };
 
+export function hasQuotaReader(provider: string): boolean {
+	return Object.hasOwn(READERS, provider);
+}
+
 function readerFor(provider: string): ((ctx: Parameters<QuotaReader>[0]) => Promise<QuotaWindow[]>) | null {
-	const entry = READERS[provider];
+	const entry = hasQuotaReader(provider) ? READERS[provider] : undefined;
 	if (entry === undefined) return null;
 	if ("reader" in entry) return entry.reader;
 	return (ctx) => readOpencodeQuota(ctx, provider);
@@ -113,14 +122,27 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 	// providerId is undefined for a sample of every account.
 	let inFlight: { providerId: string | undefined; promise: Promise<QuotaTickResult> } | null = null;
 	let lastPrune = 0;
-	const failures = new Map<string, SampleFailure>();
+	const checks = new Map<string, { secret: Account["secret"]; check: QuotaCheck; failure?: SampleFailure }>();
+	const pending = new Map<string, Promise<Outcome>>();
+	const lastCheck = (account: Account) => {
+		const saved = checks.get(account.id);
+		return saved?.secret === account.secret ? saved.check : undefined;
+	};
 
 	// One account: refresh its credential, read its windows, store them.
-	const sampleAccount = async (account: Account): Promise<{ windows: number } | QuotaSampleError> => {
+	const readAccount = async (account: Account): Promise<Outcome> => {
+		let secret = account.secret;
+		const current = () => {
+			const stored = getAccount(deps.db, account.id);
+			return stored?.enabled && stored.provider === account.provider && stored.secret === secret &&
+				getProvider(deps.db, account.provider)?.enabled;
+		};
+		let outcome: Outcome;
+		let detail: "denied" | "limited" | undefined;
 		let category: QuotaSampleError["category"] = "credential";
 		let signal: AbortSignal | undefined;
 		try {
-			const load = credentialFor(credentialDeps, account);
+			const load = credentialFor({ ...credentialDeps, onVersion: value => { secret = value; } }, account);
 			const credential = await load();
 			const reader = readerFor(account.provider);
 			if (reader === null) return { windows: 0 };
@@ -135,14 +157,40 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 					return updated;
 				},
 			});
+			if (!current()) throw new Error("Account changed during quota check");
 			category = "store";
 			insertQuotaSamples(deps.db, account.provider, account.id, now(), windows);
-			return { windows: windows.length };
+			outcome = { windows: windows.length };
 		} catch (error) {
-			if (error instanceof CodexQuotaAuthError) category = "credential";
-			if (category === "read" && signal?.aborted) category = "timeout";
-			return { providerId: account.provider, accountId: account.id, category, error: "Quota read failed" };
+			const code = error instanceof QuotaHttpError || error instanceof OAuthTokenError ? error.status : undefined;
+			if (code === 401) category = "credential";
+			if (code === 403 || code === 429) {
+				category = "read";
+				detail = code === 403 ? "denied" : "limited";
+			}
+			if (code !== undefined && code >= 500) category = "read";
+			if (signal?.aborted || error instanceof CredentialTimeoutError) category = "timeout";
+			outcome = { providerId: account.provider, accountId: account.id, category, error: "Quota read failed" };
 		}
+		if (current()) {
+			const at = now();
+			const previous = checks.get(account.id);
+			const count = previous?.secret === secret ? previous.failure?.count ?? 0 : 0;
+			const failure = "error" in outcome ? { category: outcome.category, count: count + 1, at } : undefined;
+			const status = "error" in outcome ? detail ?? outcome.category : outcome.windows ? "quota" : "empty";
+			checks.set(account.id, { secret, check: { status, at }, failure });
+		}
+		return outcome;
+	};
+
+	// A key test and a scheduled sample can overlap. Record one outcome per read.
+	const sampleAccount = (account: Account): Promise<Outcome> => {
+		const key = JSON.stringify([account.id, account.secret]);
+		const existing = pending.get(key);
+		if (existing) return existing;
+		const work = readAccount(account).finally(() => pending.delete(key));
+		pending.set(key, work);
+		return work;
 	};
 
 	const sample = async (providerId: string | undefined): Promise<QuotaTickResult> => {
@@ -151,16 +199,8 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 			const outcomes = await mapLimit(accounts, SAMPLE_CONCURRENCY, sampleAccount);
 			if (providerId === undefined) {
 				const active = new Set<string>(accounts.map(a => a.id));
-				for (const id of failures.keys()) if (!active.has(id)) failures.delete(id);
+				for (const id of checks.keys()) if (!active.has(id)) checks.delete(id);
 			}
-			outcomes.forEach((outcome, i) => {
-				const id = accounts[i].id;
-				if ("error" in outcome) {
-					failures.set(id, { category: outcome.category, at: now(), count: (failures.get(id)?.count ?? 0) + 1 });
-				} else {
-					failures.delete(id);
-				}
-			});
 			const errors = outcomes.filter((o): o is QuotaSampleError => "error" in o);
 			const windows = outcomes.reduce((n, o) => n + ("windows" in o ? o.windows : 0), 0);
 			lastPrune = pruneQuotaSamplesIfDue(deps.db, now(), lastPrune);
@@ -209,7 +249,16 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 
 	return {
 		tick,
-		lastFailure: id => failures.get(id),
+		lastCheck,
+		lastFailure(id) {
+			const saved = checks.get(id);
+			return saved?.failure && getAccount(deps.db, id)?.secret === saved.secret ? saved.failure : undefined;
+		},
+		async checkAccount(account) {
+			await sampleAccount(account);
+			const current = getAccount(deps.db, account.id);
+			return current?.enabled && getProvider(deps.db, current.provider)?.enabled ? lastCheck(current) : undefined;
+		},
 		start() {
 			const id = setInterval(() => void tick("scheduled"), deps.intervalMs ?? QUOTA_SAMPLE_INTERVAL_MS);
 			id.unref?.();

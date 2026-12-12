@@ -8,13 +8,14 @@ import {
 	clearAccountBench,
 	clearModelBench,
 	deleteAccount,
+	testAccount,
 	updateAccount,
 } from "../api/providers.ts";
 import type { AccountView } from "../api/types.ts";
 import { Button, Chip, EmptyState, Icon, IconButton, Toggle, toast } from "../components.tsx";
 import { formatRelative, formatTimeLeft } from "../format.ts";
 import { ConfirmDialog } from "./providers-confirm.tsx";
-import { accountMatches } from "./providers-model.ts";
+import { accountMatches, checkLabel, checkTone } from "./providers-model.ts";
 
 // A provider's accounts as an inset grouped list: switch, name (click to
 // rename), credential, bench chips, priority, remove behind a confirm.
@@ -29,7 +30,7 @@ function idShort(id: string): string {
 	return id.length > 22 ? `${id.slice(0, 12)}…${id.slice(-6)}` : id;
 }
 
-export function AccountList(props: { accounts: readonly AccountView[]; now: number; onChanged: () => void; onAdd: () => void }): JSX.Element {
+export function AccountList(props: { active: boolean; accounts: readonly AccountView[]; now: number; onChanged: () => void; onAdd: () => void }): JSX.Element {
 	const [query, setQuery] = useState("");
 	const shown = props.accounts.filter((a) => accountMatches(a, query));
 	if (props.accounts.length === 0) {
@@ -41,6 +42,7 @@ export function AccountList(props: { accounts: readonly AccountView[]; now: numb
 	}
 	return (
 		<div class="pv-accounts">
+			<span class="pv-section-sub">Check quota or model list access without sending a prompt.</span>
 			{props.accounts.length >= FILTER_AT && (
 				<label class="pv-filter">
 					<Icon name="filter" size={12} />
@@ -61,7 +63,7 @@ export function AccountList(props: { accounts: readonly AccountView[]; now: numb
 			) : (
 				<ul class="pv-list" aria-label="Accounts">
 					{shown.map((a) => (
-						<AccountRow key={a.id} account={a} now={props.now} onChanged={props.onChanged} />
+						<AccountRow active={props.active} onAdd={props.onAdd} key={a.id} account={a} now={props.now} onChanged={props.onChanged} />
 					))}
 				</ul>
 			)}
@@ -69,16 +71,18 @@ export function AccountList(props: { accounts: readonly AccountView[]; now: numb
 	);
 }
 
-function AccountRow(props: { account: AccountView; now: number; onChanged: () => void }): JSX.Element {
+function AccountRow(props: { active: boolean; onAdd: () => void; account: AccountView; now: number; onChanged: () => void }): JSX.Element {
 	const { account: a, now, onChanged } = props;
-	const [busy, setBusy] = useState(false);
+	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [enabled, setEnabled] = useState<boolean | null>(null); // optimistic switch
+	const [testing, setTesting] = useState(false);
+	const busy = saving || testing;
 	const [confirming, setConfirming] = useState(false);
 	const title = accountTitle(a);
 
 	const run = async (fn: () => Promise<unknown>, done?: string): Promise<boolean> => {
-		setBusy(true);
+		setSaving(true);
 		setError(null);
 		try {
 			await fn();
@@ -90,7 +94,7 @@ function AccountRow(props: { account: AccountView; now: number; onChanged: () =>
 			toast(`Couldn't update ${title}`, "bad");
 			return false;
 		} finally {
-			setBusy(false);
+			setSaving(false);
 		}
 	};
 
@@ -100,6 +104,19 @@ function AccountRow(props: { account: AccountView; now: number; onChanged: () =>
 	};
 	// Drop the optimistic value once the reload brings the stored one.
 	useEffect(() => setEnabled(null), [a.enabled]);
+
+	const test = async () => {
+		setTesting(true);
+		setError(null);
+		try {
+			await testAccount(a.id);
+			await onChanged();
+		} catch (e) {
+			setError(message(e));
+		} finally {
+			setTesting(false);
+		}
+	};
 
 	const on = enabled ?? a.enabled;
 	const keyTail = accountKeyTail(a);
@@ -123,7 +140,14 @@ function AccountRow(props: { account: AccountView; now: number; onChanged: () =>
 						{a.lastUsedAt !== null && <span>used {formatRelative(a.lastUsedAt, now)}</span>}
 					</div>
 				</div>
-				<div class="pv-row-chips">
+				<div class="pv-row-chips" role="status">
+					{!testing && a.check && (
+						<span class="pv-bench" title={new Date(a.check.at).toLocaleString()}>
+							<Chip tone={checkTone(a.check.status)}>{checkLabel(a, a.check.status)} · {now - a.check.at < 1000 ? "just now" : formatRelative(a.check.at, now)}</Chip>
+							{a.check.status === "credential" && a.credential.kind === "oauth" &&
+								<Button size="sm" variant="plain" onClick={props.onAdd}>Sign in</Button>}
+						</span>
+					)}
 					{a.bench !== null && (
 						<BenchChip
 							active={a.bench.active}
@@ -134,6 +158,10 @@ function AccountRow(props: { account: AccountView; now: number; onChanged: () =>
 						/>
 					)}
 				</div>
+				<Button size="sm" disabled={busy || !on || !props.active} onClick={() => void test()}
+					title={on && props.active ? `Test ${title} without generating a response` : "Enable the provider and account to test"}>
+					{testing ? "Testing…" : "Test"}
+				</Button>
 				<PriorityField key={a.priority} account={a} disabled={busy} onSave={(n) => void run(() => updateAccount(a.id, { priority: n }), `Priority set to ${n}`)} />
 				<IconButton icon="trash" title={`Remove ${title}`} disabled={busy} onClick={() => setConfirming(true)} />
 			</div>

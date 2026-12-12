@@ -14,6 +14,7 @@ import {
 	parseResetAt,
 	slug,
 	str,
+	QuotaHttpError,
 	type QuotaReadContext,
 	type QuotaWindow,
 } from "./types.ts";
@@ -55,7 +56,8 @@ async function postJson(
 		signal: ctx.signal,
 	});
 	if (res.status < 200 || res.status >= 300) {
-		throw new Error(`antigravity: quota request failed (HTTP ${res.status})`);
+		void res.body?.cancel().catch(() => {});
+		throw new QuotaHttpError(res.status, `antigravity: quota request failed (HTTP ${res.status})`);
 	}
 	const text = await res.text();
 	const parsed: unknown = JSON.parse(text);

@@ -2,7 +2,7 @@
 // routes, and the /api usage/logs/quota routes.
 import type { FastifyInstance } from "fastify";
 import type { Server } from "node:http";
-import type { QuotaSampler } from "../quota/sampler.ts";
+import { createQuotaSampler, type QuotaSampler } from "../quota/sampler.ts";
 import type { UpstreamFetch } from "../net/egress.ts";
 import { createPipeline } from "../pipeline/index.ts";
 import type { Pipeline, PipelineDeps } from "../pipeline/index.ts";
@@ -33,7 +33,7 @@ export type AppDeps = PipelineDeps & {
 	network?: { settings: EgressSettings; supervisor: MihomoSupervisor };
 	// Upstream fetch used by the quota sampler's quota-endpoint reads.
 	upstreamFetch?: UpstreamFetch;
-	quotaSampler?: Pick<QuotaSampler, "tick" | "lastFailure">;
+	quotaSampler?: Pick<QuotaSampler, "tick" | "lastFailure"> & Partial<Pick<QuotaSampler, "checkAccount" | "lastCheck">>;
 	// Injectable pipeline for tests; defaults to createPipeline(deps).
 	pipeline?: Pipeline;
 	// Sign-in flow registry override for tests; defaults to SIGN_IN_FLOWS.
@@ -61,16 +61,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 		}),
 	);
 	await app.register(logRoutes({ recorder: deps.recorder, db: deps.db, dataDir: deps.dataDir }));
-	await app.register(
-		quotaApi({
-			db: deps.db,
-			secrets: deps.secrets,
-			...(deps.quotaSampler === undefined ? {} : { sampler: deps.quotaSampler }),
-			...(deps.upstreamFetch === undefined ? {} : { fetch: deps.upstreamFetch }),
-			...(deps.oauthFetch === undefined ? {} : { oauthFetch: deps.oauthFetch }),
-			...(deps.now === undefined ? {} : { now: deps.now }),
-		}),
-	);
+	const sampler = deps.quotaSampler ?? createQuotaSampler({
+		db: deps.db, secrets: deps.secrets, fetch: deps.upstreamFetch, oauthFetch: deps.oauthFetch, now: deps.now,
+	});
+	await app.register(quotaApi({ db: deps.db, secrets: deps.secrets, sampler, now: deps.now }));
 	const now = deps.now;
 	await app.register(providerRoutes({
 		db: deps.db,
@@ -82,6 +76,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	await app.register(catalogRoutes({ db: deps.db, secrets: deps.secrets, ...(now === undefined ? {} : { now }) }));
 	await app.register(
 		accountRoutes({
+			sampler, executors: deps.executors, oauthFetch: deps.oauthFetch, upstreamFetch: deps.upstreamFetch,
 			db: deps.db,
 			secrets: deps.secrets,
 			...(now === undefined ? {} : { now }),

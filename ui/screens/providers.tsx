@@ -36,14 +36,19 @@ export function ProvidersScreen(): JSX.Element {
 	const [sheet, setSheet] = useState<SheetState>(() => ({ open: hashParam(window.location.hash, "add") === "1", target: null }));
 	const detail = useRef<HTMLDivElement>(null);
 
-	const reload = () => {
-		Promise.all([getProviders(), getAccounts()])
-			.then(([p, a]) => {
-				setProviders(p.providers);
-				setAccounts(a.accounts);
-				setError(null);
-			})
-			.catch((e) => setError(e instanceof Error ? e.message : "Couldn't load providers"));
+	const generation = useRef(0);
+	const reload = async () => {
+		const request = ++generation.current;
+		try {
+			const [p, a] = await Promise.all([getProviders(), getAccounts()]);
+			if (request !== generation.current) return;
+			setProviders(p.providers);
+			setAccounts(a.accounts);
+			setNow(Date.now());
+			setError(null);
+		} catch (e) {
+			if (request === generation.current) setError(e instanceof Error ? e.message : "Couldn't load providers");
+		}
 	};
 
 	useEffect(() => {
@@ -132,7 +137,7 @@ export function ProvidersScreen(): JSX.Element {
 			{providers !== null && providers.length > 0 && (
 				<div class="pv-grid" role="listbox" aria-label="Providers">
 					{providers.map((p) => (
-						<ProviderTile key={p.id} provider={p} selected={p.id === current?.id} onSelect={() => select(p.id)} />
+						<ProviderTile key={p.id} provider={p} accounts={byProvider.get(p.id)} selected={p.id === current?.id} onSelect={() => select(p.id)} />
 					))}
 				</div>
 			)}
@@ -156,9 +161,9 @@ export function ProvidersScreen(): JSX.Element {
 	);
 }
 
-function ProviderTile(props: { provider: ProviderView; selected: boolean; onSelect: () => void }): JSX.Element {
+function ProviderTile(props: { provider: ProviderView; accounts?: AccountView[]; selected: boolean; onSelect: () => void }): JSX.Element {
 	const p = props.provider;
-	const h = providerHealth(p);
+	const h = providerHealth(p, props.accounts);
 	return (
 		<button
 			type="button"
@@ -305,12 +310,12 @@ function ProviderDetail(props: {
 	onAddAccount: () => void;
 }): JSX.Element {
 	const p = props.provider;
-	const h = providerHealth(p);
+	const h = providerHealth(p, props.accounts);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [enabled, setEnabled] = useState<boolean | null>(null);
 	const [strategy, setStrategy] = useState<string | null>(null);
-	const [keysOpen, setKeysOpen] = useState(false);
+	const [keysOpen, setKeysOpen] = useState(h.failed > 0);
 	const name = p.label || p.id;
 
 	const save = async (patch: { enabled?: boolean; strategy?: string; maxConcurrent?: number }) => {
@@ -413,12 +418,13 @@ function ProviderDetail(props: {
 					<span class="pv-section-summary">{props.accounts.length.toLocaleString()}</span>
 					<span class="pv-counts">
 						<Chip tone="ok">{h.healthy.toLocaleString()} healthy</Chip>
+						{h.failed > 0 && <Chip tone="bad">{h.failed} failed</Chip>}
 						{h.benched > 0 && <Chip tone="warn">{h.benched} benched</Chip>}
 						{h.broken > 0 && <Chip tone="bad">{h.broken} broken</Chip>}
 						{h.off > 0 && <Chip>{h.off} off</Chip>}
 					</span>
 				</button>
-				{keysOpen && <AccountList accounts={props.accounts} now={props.now} onChanged={props.onChanged} onAdd={props.onAddAccount} />}
+				{keysOpen && <AccountList active={p.enabled} accounts={props.accounts} now={props.now} onChanged={props.onChanged} onAdd={props.onAddAccount} />}
 			</section>
 			<ProviderModels provider={p} onChanged={props.onChanged} />
 		</Card>

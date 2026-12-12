@@ -191,3 +191,18 @@ test("the per-key limit box accepts whole numbers from 1 and ignores the rest", 
 	assert.equal(parseKeyLimit(" 12 "), 12);
 	for (const bad of ["", "0", "-1", "2.5", "abc", "1000"]) assert.equal(parseKeyLimit(bad), null, bad);
 });
+
+test("failed checks mark the provider and exclude an account from healthy only once", () => {
+	const check = { status: "credential" as const, at: 123 };
+	const failed = account({ check });
+	const ok = account({ id: "b", check: { status: "quota", at: 123 } });
+	const health = providerHealth(provider({}), [failed, ok]);
+	assert.equal(health.summary, "1 failed check");
+	assert.equal(health.healthy, 1);
+	assert.equal(health.tone, "bad");
+	assert.equal(providerHealth(provider({ accounts: { total: 2, enabled: 2, benched: 1, broken: 1 } }),
+		[{ ...failed, bench: { reason: "unauthorized", active: true, until: 200 } }, ok]).healthy, 1);
+	assert.equal(providerHealth(provider({}), [ok, { ...failed, enabled: false }]).failed, 0);
+	assert.equal(providerModel.checkLabel(failed, "credential"), "Check key");
+	assert.equal(providerModel.checkLabel(account({ credential: { kind: "oauth", email: null, expiresAt: null } }), "credential"), "Check sign-in");
+});

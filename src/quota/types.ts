@@ -22,6 +22,14 @@ export type QuotaReadContext = {
 	signal: AbortSignal;
 };
 
+export class QuotaHttpError extends Error {
+	readonly status: number;
+	constructor(status: number, message: string) {
+		super(message);
+		this.status = status;
+	}
+}
+
 export type QuotaReader = (ctx: QuotaReadContext) => Promise<QuotaWindow[]>;
 
 export const QUOTA_FRESH_MS = 2 * 3_600_000;

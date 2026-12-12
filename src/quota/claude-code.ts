@@ -2,7 +2,7 @@
 // (getClaudeUsage -> GET /api/oauth/usage) and the window normalization in
 // claudeQuota.ts. Cross-checked with the previous Switchyard implementation
 // (main:src/providers/claude-code.ts fetchQuota).
-import { isRecord, num, parseResetAt, slug, str, type QuotaReadContext, type QuotaWindow } from "./types.ts";
+import { isRecord, num, parseResetAt, slug, str, QuotaHttpError, type QuotaReadContext, type QuotaWindow } from "./types.ts";
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 
@@ -29,7 +29,8 @@ export async function readClaudeCodeQuota(ctx: QuotaReadContext): Promise<QuotaW
 		signal: ctx.signal,
 	});
 	if (res.status < 200 || res.status >= 300) {
-		throw new Error(`claude-code: quota fetch failed (HTTP ${res.status})`);
+		void res.body?.cancel().catch(() => {});
+		throw new QuotaHttpError(res.status, `claude-code: quota fetch failed (HTTP ${res.status})`);
 	}
 	const text = await res.text();
 	const parsed: unknown = JSON.parse(text);
