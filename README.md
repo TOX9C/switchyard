@@ -13,8 +13,9 @@ both MIT.
 - **One model name, many accounts.** NVIDIA NIM keys, Antigravity and Claude
   Code OAuth accounts, amd, and OpenCode Go and Zen sit behind `provider/model`.
   Switchyard never falls back to a different provider or model.
-- **Cache-friendly stickiness.** A conversation stays on the same account for
-  5 minutes (configurable), so the provider's prompt cache keeps working.
+- **Cache-friendly stickiness.** Switchyard prefers the same account for each
+  session and model. Each routed request renews the 30-minute window
+  (configurable under Settings → Routing). The provider controls cache retention.
   A full slot alone never moves the binding. Permissive policies can use
   another key for that request; strict affinity waits for the original key.
 - **Routing defaults.** Antigravity and Claude Code prefer the earliest
@@ -41,8 +42,11 @@ both MIT.
   capacity, forecasts, and routing signals use enabled providers/accounts and
   windows sampled within two hours that have not reached their reported reset.
   A pool without current contributors remains visible as history, with unknown live capacity.
-- **Usage.** Requests and tokens by provider, model, and account. The rolling
-  24-hour report uses finished calls by start time; it excludes cancellations
+- **Usage.** Requests and tokens by provider, model, and account. Logs and
+  Usage show the share of input tokens read from cache. Usage divides total
+  cache reads by total input tokens for the selected range or group. Cache
+  writes count only toward input. A dash means no usable input total.
+  The rolling 24-hour report uses finished calls by start time; it excludes cancellations
   and lists pre-account routing rejections separately from account failures.
   Terminal call metadata and both rollups commit together. Log payload eviction
   does not remove the call rows used by this report. USD figures are estimates

@@ -88,6 +88,18 @@ test("live rows sit above fetched rows without duplicates; client sorts reorder"
 	assert.deepEqual(nulls.map((r) => r.id), ["v", "n"]);
 });
 
+test("cache sort compares ratios and puts missing usage last in either direction", () => {
+	function cached(total: number, cacheRead: number) {
+		return row(String(total), 1, { tokens: {
+			quality: "complete", total, input: { total, cacheRead, uncached: total - cacheRead, cacheWrite: 0 },
+			output: { total: 0, nonReasoning: 0, reasoning: 0 }, unclassified: 0,
+		} });
+	}
+	const calls = [row("unknown", 2), cached(10, 9), cached(100, 40), cached(1, 0)];
+	assert.deepEqual(mergeRows([], calls, "cache", "asc").map(r => r.id), ["1", "100", "10", "unknown"]);
+	assert.deepEqual(mergeRows([], calls, "cache", "desc").map(r => r.id), ["10", "100", "1", "unknown"]);
+});
+
 test("live updates reconcile fetched rows without resurrecting terminal or deleted calls", () => {
 	const fetched = [row("pending", 50, { state: "pending" }), row("finished", 40, { state: "streaming" }), row("done", 30), row("deleted", 20)];
 	const live = [row("pending", 50, { state: "streaming" }), row("finished", 40), row("done", 30, { state: "streaming" })];

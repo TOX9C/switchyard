@@ -1,6 +1,7 @@
 // Pure logic behind the Logs screen and its detail sheet: filters, the
 // deep-link hash, keyboard selection, sorting and the timing bar. No DOM.
 import type { Call, CallListItem } from "../api/types.ts";
+import { cacheRate } from "../format.ts";
 import { listCalls, type LogsPage, type LogsQuery } from "../api/logs.ts";
 
 export type StateFilter = "all" | "running" | "failed";
@@ -26,7 +27,7 @@ export function clearFacets(f: LogsFilters): LogsFilters {
 	return { ...f, provider: "", model: "", account: "", client: "" };
 }
 
-export type SortKey = "state" | "time" | "provider" | "model" | "account" | "client" | "tokens" | "tps" | "ttft" | "duration";
+export type SortKey = "state" | "time" | "provider" | "model" | "account" | "client" | "tokens" | "cache" | "tps" | "ttft" | "duration";
 export type SortDir = "asc" | "desc";
 
 // The server sorts these; the rest sort client-side over the loaded page.
@@ -112,6 +113,7 @@ function sortValue(row: CallListItem, key: SortKey): string | number | null {
 		case "account": return row.accountLabel ?? row.accountId ?? "";
 		case "client": return row.client;
 		case "tokens": return row.tokens?.total ?? null;
+		case "cache": return cacheRate(row.tokens?.input);
 		case "tps": return row.tps;
 		case "ttft": return row.ttftMs;
 		case "duration": return row.durationMs;

@@ -279,13 +279,13 @@
 }
 
 .u-list {
-	min-width: 760px;
+	min-width: 890px;
 	font-size: 12.5px;
 }
 
 .u-row {
 	display: grid;
-	grid-template-columns: minmax(220px, 1fr) 96px 78px 78px 84px 112px 116px;
+	grid-template-columns: minmax(210px, 1fr) 64px 84px 66px 66px 74px 102px 116px;
 	align-items: center;
 	gap: 0 12px;
 	min-height: 40px;

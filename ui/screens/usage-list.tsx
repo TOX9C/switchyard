@@ -2,7 +2,7 @@ import { useMemo, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import type { UsageDir, UsageGroupNode, UsageReport, UsageSort } from "../api/types.ts";
 import { Card, CardHeader, Icon, ProviderLogo, SegmentedControl } from "../components.tsx";
-import { formatCount, formatTokens } from "../format.ts";
+import { formatCacheRate, formatCount, formatTokens } from "../format.ts";
 import {
 	compareUsageNodes,
 	costLabel,
@@ -79,6 +79,7 @@ function NodeRow(props: { node: UsageGroupNode; depth: number; path: readonly st
 					)}
 					<NodeLabel node={node} depth={depth} groupBy={ctx.groupBy} />
 				</span>
+				<span class="num" role="cell" title={inputTitle(node)}>{formatCacheRate(node.input)}</span>
 				<span class="num" role="cell" title={node.failures > 0 ? `${formatCount(node.failures)} failed` : undefined}>
 					{formatCount(node.requests)}
 					{node.failures > 0 && <span class="u-fail">{formatCount(node.failures)} failed</span>}
@@ -108,10 +109,15 @@ function NodeRow(props: { node: UsageGroupNode; depth: number; path: readonly st
 	);
 }
 
-function SortCell(props: { label: string; column?: UsageSort; sort: UsageSort; dir: UsageDir; onSort: (c: UsageSort) => void; num?: boolean }): JSX.Element {
+const COLUMNS: readonly [label: string, column?: UsageSort][] = [
+	["Name", "name"], ["Cache %"], ["Requests", "requests"], ["Input"], ["Output"],
+	["Tokens", "tokens"], ["Est. cost", "cost"], ["Share"],
+];
+
+function SortCell(props: { label: string; column: UsageSort | undefined; sort: UsageSort; dir: UsageDir; onSort: (c: UsageSort) => void }): JSX.Element {
 	const { column } = props;
 	const on = column !== undefined && column === props.sort;
-	const cls = props.num ? "num" : "";
+	const cls = column === "name" ? "" : "num";
 	if (column === undefined) return <span class={cls} role="columnheader">{props.label}</span>;
 	return (
 		<span class={cls} role="columnheader" aria-sort={on ? (props.dir === "asc" ? "ascending" : "descending") : "none"}>
@@ -163,13 +169,9 @@ export function UsageList(props: {
 			<div class="u-scroll">
 				<div class="u-list" role="table" aria-label="Usage breakdown">
 					<div class="u-row u-head" role="row">
-						<SortCell label="Name" column="name" sort={sort} dir={dir} onSort={onSort} />
-						<SortCell label="Requests" column="requests" sort={sort} dir={dir} onSort={onSort} num />
-						<SortCell label="Input" sort={sort} dir={dir} onSort={onSort} num />
-						<SortCell label="Output" sort={sort} dir={dir} onSort={onSort} num />
-						<SortCell label="Tokens" column="tokens" sort={sort} dir={dir} onSort={onSort} num />
-						<SortCell label="Est. cost" column="cost" sort={sort} dir={dir} onSort={onSort} num />
-						<SortCell label="Share" sort={sort} dir={dir} onSort={onSort} num />
+						{COLUMNS.map(([label, column]) => (
+							<SortCell key={label} label={label} column={column} sort={sort} dir={dir} onSort={onSort} />
+						))}
 					</div>
 					{roots.map((n) => (
 						<NodeRow key={n.key} node={n} depth={0} path={[]} ctx={ctx} />
