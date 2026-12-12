@@ -7,7 +7,7 @@ import { formatRelative } from "../format.ts";
 import { Banner } from "./usage-banner.tsx";
 import { AccountTables } from "./quotas-accounts.tsx";
 import { PoolCard } from "./quotas-card.tsx";
-import { accountGroups, dateWindow, healthCounts, parsePrefs, poolName, providerTabs, type ViewPrefs } from "./quotas-model.ts";
+import { accountGroups, dateWindow, healthCounts, parsePrefs, poolName, providerTabs, quotaNow, type ViewPrefs } from "./quotas-model.ts";
 import { ProviderTabs, QuotaToolbar } from "./quotas-toolbar.tsx";
 
 const PREFS_KEY = "switchyard.quotas.view";
@@ -90,17 +90,19 @@ function byDisplayName(a: PoolProjection, b: PoolProjection): number {
 export function QuotasScreen(): JSX.Element {
 	const [snapshot, setSnapshot] = useState<QuotaSnapshot | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const [refreshing, setRefreshing] = useState(false);
+	const [samplingTab, setSamplingTab] = useState<string | null>(null);
+	const refreshing = samplingTab !== null;
 	const [prefs, setPrefs] = useState<ViewPrefs>(loadPrefs);
 	const [shift, setShift] = useState(0);
 	const [nonce, setNonce] = useState(0);
-	const now = useNow(TICK_MS);
+	const now = quotaNow(snapshot, useNow(TICK_MS));
 
 	useEffect(() => {
 		const ac = new AbortController();
 		getQuota(prefs.burnHours, ac.signal)
 			.then((s) => {
-				setSnapshot(s);
+				// An earlier load can finish after a manual refresh.
+				setSnapshot((prev) => prev !== null && prev.now > s.now ? prev : s);
 				setError(null);
 			})
 			.catch((e: unknown) => {
@@ -129,7 +131,7 @@ export function QuotasScreen(): JSX.Element {
 	const horizon = Math.max(range.end, dateWindow(now, 0).end);
 
 	const onRefresh = async () => {
-		setRefreshing(true);
+		setSamplingTab(tab);
 		try {
 			const res = await refreshQuota(prefs.burnHours, tab === "" ? undefined : tab);
 			setSnapshot(res);
@@ -142,14 +144,15 @@ export function QuotasScreen(): JSX.Element {
 		} catch (e) {
 			toast(e instanceof Error ? `Sampling failed: ${e.message}` : "Sampling failed", "bad");
 		} finally {
-			setRefreshing(false);
+			setSamplingTab(null);
 		}
 	};
 
+	const sampled = now - latest < 1000 ? "just now" : formatRelative(latest, now);
 	const subtitle =
 		snapshot === null
 			? undefined
-			: `${pools.length} pool${pools.length === 1 ? "" : "s"} across ${accountCount} account${accountCount === 1 ? "" : "s"}${latest > 0 ? ` · sampled ${formatRelative(latest, now)}` : ""}`;
+			: `${pools.length} pool${pools.length === 1 ? "" : "s"} across ${accountCount} account${accountCount === 1 ? "" : "s"}${latest > 0 ? ` · sampled ${sampled}` : ""}`;
 
 	return (
 		<Page
@@ -202,7 +205,7 @@ export function QuotasScreen(): JSX.Element {
 					)}
 				</div>
 			)}
-			{snapshot !== null && groups.length > 0 && <AccountTables groups={groups} now={now} />}
+			{snapshot !== null && groups.length > 0 && <AccountTables groups={groups} now={now} samplingTab={samplingTab} />}
 		</Page>
 	);
 }

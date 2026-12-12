@@ -11,6 +11,7 @@ import { formatCount, formatTokens, UNKNOWN } from "../format.ts";
 import { accountHealth, attentionItems, dismissAttentionNotices, poolHealth, pruneDismissedNotices } from "./overview-model.ts";
 import type { AttentionItem } from "./overview-model.ts";
 import { AttentionSheet, attentionLabel, InlineError, QuotaHealth, RecentCalls, StatTile } from "./overview-parts.tsx";
+import { quotaNow } from "./quotas-model.ts";
 
 const RECENT_CALLS = 8;
 const REFRESH_MS = 60_000;
@@ -141,8 +142,9 @@ export function OverviewScreen(): JSX.Element {
 		if (attention.length === 0) setSheetOpen(false);
 	}, [attention.length]);
 
-	const pools = useMemo(() => (quota === null ? null : poolHealth(quota.pools, now)), [quota, now]);
-	const accounts = useMemo(() => (quota === null ? null : accountHealth(quota.accounts, now)), [quota, now]);
+	const quotaTime = quotaNow(quota, now);
+	const pools = useMemo(() => (quota === null ? null : poolHealth(quota.pools, quotaTime)), [quota, quotaTime]);
+	const accounts = useMemo(() => (quota === null ? null : accountHealth(quota.accounts, quotaTime)), [quota, quotaTime]);
 
 	const clearBench = async (item: AttentionItem) => {
 		if (item.accountId === undefined) return;
@@ -246,7 +248,7 @@ export function OverviewScreen(): JSX.Element {
 
 			<div class="ov-cols">
 				<RecentCalls calls={rows} streaming={streaming} now={now} error={errors.calls} onRetry={load} />
-				<QuotaHealth pools={pools} accounts={accounts} now={now} error={errors.quota} onRetry={load} />
+				<QuotaHealth pools={pools} accounts={accounts} now={quotaTime} error={errors.quota} onRetry={load} />
 			</div>
 			<AttentionSheet
 				open={sheetOpen}

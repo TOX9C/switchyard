@@ -29,7 +29,7 @@ function WindowCell(props: { cell: AccountCell | null; name: string; now: number
 	);
 }
 
-function GroupCard(props: { group: AccountGroup; now: number }): JSX.Element {
+function GroupCard(props: { group: AccountGroup; now: number; sampling: boolean }): JSX.Element {
 	const { group } = props;
 	const n = group.rows.length;
 	const style = `--q-at-cols: ${Math.max(1, group.columns.length)}`;
@@ -53,7 +53,7 @@ function GroupCard(props: { group: AccountGroup; now: number }): JSX.Element {
 							<span class="q-at-name mono" role="rowheader" title={r.accountId}>{r.label}</span>
 							{r.fresh
 								? r.cells.map((cell, i) => <WindowCell key={group.columns[i]!.pool} cell={cell} name={group.columns[i]!.name} now={props.now} />)
-								: <span class="q-at-na q-at-span" role="cell">{r.sampled ? "No fresh quota windows" : "Not sampled yet"}</span>}
+								: <span class="q-at-na q-at-span" role="cell">{props.sampling ? "Sampling…" : r.sampled ? "No fresh quota windows" : "Not sampled yet"}</span>}
 						</div>
 					))}
 				</div>
@@ -63,7 +63,7 @@ function GroupCard(props: { group: AccountGroup; now: number }): JSX.Element {
 }
 
 // Below the pool cards: each account's used share and reset time per window.
-export function AccountTables(props: { groups: readonly AccountGroup[]; now: number }): JSX.Element {
+export function AccountTables(props: { groups: readonly AccountGroup[]; now: number; samplingTab: string | null }): JSX.Element {
 	return (
 		<section class="q-at-section" aria-labelledby="q-at-title">
 			<div class="q-at-h">
@@ -72,7 +72,7 @@ export function AccountTables(props: { groups: readonly AccountGroup[]; now: num
 			</div>
 			<div class="q-cards">
 				{props.groups.map((g) => (
-					<GroupCard key={g.providerId} group={g} now={props.now} />
+					<GroupCard key={g.providerId} group={g} now={props.now} sampling={props.samplingTab === "" || props.samplingTab === g.providerId} />
 				))}
 			</div>
 		</section>
