@@ -240,7 +240,13 @@ export type ModelBench = {
 	lastError: { status: number | null; summary: string } | null;
 };
 
+export type AccountCheck = {
+	at: number;
+	status: "quota" | "models" | "empty" | "credential" | "denied" | "limited" | "read" | "store" | "timeout" | "unavailable" | "unsupported";
+};
+
 export type AccountView = {
+	check?: AccountCheck;
 	id: string;
 	provider: string;
 	label: string;

@@ -1,7 +1,7 @@
 // Pure logic behind the Providers screen and the Add provider flow: how a
 // provider connects, its health summary, the step machine, hash params.
 import { accountTitle } from "../api/providers.ts";
-import type { AccountView, CatalogEntry, ProviderView } from "../api/types.ts";
+import type { AccountCheck, AccountView, CatalogEntry, ProviderView } from "../api/types.ts";
 
 // How an account gets added. browser and device both run the OAuth box;
 // the label differs. api-keys bulk-adds through the catalog; account-key adds
@@ -175,20 +175,39 @@ export type HealthTone = "ok" | "warn" | "bad" | "dim";
 export type Health = {
 	readonly tone: HealthTone;
 	readonly summary: string;
+	readonly failed: number;
 	readonly healthy: number;
 	readonly benched: number;
 	readonly broken: number;
 	readonly off: number;
 };
 
-// broken accounts (signed out, unpaid) are a subset of benched ones.
-export function providerHealth(p: ProviderView): Health {
+export function checkLabel(a: AccountView, status: AccountCheck["status"]): string {
+	return {
+		quota: "Quota verified", models: "Models available", empty: "No quota returned",
+		credential: a.credential.kind === "oauth" ? "Check sign-in" : "Check key",
+		denied: "Access denied", limited: "Rate limited", read: "Quota check failed",
+		store: "Quota save failed", timeout: "Timed out", unavailable: "Check failed", unsupported: "Test unavailable",
+	}[status];
+}
+
+export function checkTone(status: AccountCheck["status"]): HealthTone {
+	if (status === "quota" || status === "models") return "ok";
+	if (status === "unsupported" || status === "empty") return "dim";
+	return status === "credential" ? "bad" : "warn";
+}
+
+// Account cooldowns already exclude the affected row from the healthy total.
+export function providerHealth(p: ProviderView, accounts: readonly AccountView[] = []): Health {
 	const { total, enabled, benched, broken } = p.accounts;
-	const healthy = Math.max(0, enabled - benched);
+	const issues = accounts.filter(a => a.enabled && a.check && ["bad", "warn"].includes(checkTone(a.check.status)));
+	const failed = issues.length;
+	const healthy = Math.max(0, enabled - benched - issues.filter(a => !a.bench?.active).length);
 	const off = Math.max(0, total - enabled);
-	const counts = { healthy, benched, broken, off };
+	const counts = { healthy, benched, broken, off, failed };
 	if (!p.enabled) return { ...counts, tone: "dim", summary: "Turned off" };
 	if (total === 0) return { ...counts, tone: "dim", summary: "No accounts" };
+	if (failed > 0) return { ...counts, tone: "bad", summary: `${failed} failed check${failed === 1 ? "" : "s"}` };
 	if (broken > 0) return { ...counts, tone: "bad", summary: `${broken} need attention` };
 	if (benched > 0) return { ...counts, tone: "warn", summary: `${benched} benched` };
 	if (healthy === 0) return { ...counts, tone: "dim", summary: "All accounts off" };

@@ -69,8 +69,9 @@ export function createNvidiaExecutor(options: {
 		execute(call, ctx) {
 			return call.operation === "speech-to-text" ? recognize(call, ctx) : base.execute(call, ctx);
 		},
-		async listModels(ctx) {
+		async listModels(ctx, options) {
 			const discovered = await base.listModels(ctx);
+			if (options?.liveOnly) return discovered;
 			return [...new Set([...discovered, ...mediaModels(NVIDIA_PROVIDER_ID)])].sort((a, b) => a.localeCompare(b));
 		},
 	};

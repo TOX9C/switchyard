@@ -339,7 +339,7 @@ export function createDevinExecutor(deps: DevinExecutorDeps = {}): Executor {
 		};
 	};
 
-	const listModels = async (ctx: ExecuteContext): Promise<ReturnType<typeof modelId>[]> => {
+	const listModels = async (ctx: ExecuteContext, options?: { liveOnly?: boolean }): Promise<ReturnType<typeof modelId>[]> => {
 		const credential = await ctx.credential();
 		const sessionToken = devinSessionToken(credential);
 		const base = devinBaseURL(credential);
@@ -362,7 +362,7 @@ export function createDevinExecutor(deps: DevinExecutorDeps = {}): Executor {
 		}
 		const buf = await res.arrayBuffer();
 		const ids = parseCliModelConfigs(new Uint8Array(buf));
-		return (ids.length > 0 ? ids : DEVIN_MODEL_IDS).map((id) => modelId(id));
+		return (ids.length > 0 || options?.liveOnly ? ids : DEVIN_MODEL_IDS).map((id) => modelId(id));
 	};
 
 	return {

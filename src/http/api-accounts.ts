@@ -2,6 +2,8 @@
 // API-key accounts, patch/delete, and clear account- or model-level benches.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
+import { accountChecks, type AccountCheck, type CheckDeps } from "./account-checks.ts";
+import { clientDisconnectSignal } from "./server.ts";
 import { createAccount } from "../domain/account.ts";
 import type { Account } from "../domain/account.ts";
 import { accountId, modelId } from "../domain/ids.ts";
@@ -10,12 +12,6 @@ import type { AccountState, ModelState } from "../domain/state.ts";
 import { clearAllAccountStates, deleteAccount, getAccount, listAccountsWithState, loadAccountState, saveAccountState, upsertAccount } from "../storage/accounts.ts";
 import { getProvider, upsertProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
-
-export type AccountRoutesDeps = {
-	db: DatabaseSync;
-	secrets: SecretBox;
-	now?: () => number;
-};
 
 const OAUTH_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
 const BUILTIN_API_KEY_PROVIDERS: ReadonlySet<string> = new Set(["nvidia", "opencode-go", "opencode-zen"]);
@@ -90,6 +86,7 @@ export type AccountBenchView = {
 };
 
 export type AccountView = {
+	check?: AccountCheck;
 	id: string;
 	provider: string;
 	label: string;
@@ -174,7 +171,8 @@ function uniqueAccountId(db: DatabaseSync, provider: string, label: string): str
 	throw new Error("could not allocate an account id");
 }
 
-export function accountRoutes(deps: AccountRoutesDeps) {
+export function accountRoutes(deps: CheckDeps) {
+	const checks = accountChecks(deps);
 	const now = deps.now ?? (() => Date.now());
 	return async function routes(app: FastifyInstance): Promise<void> {
 		app.get("/api/accounts", async (request: FastifyRequest, reply: FastifyReply) => {
@@ -187,9 +185,10 @@ export function accountRoutes(deps: AccountRoutesDeps) {
 			const lastUsed = lastUsedMap(deps.db);
 			const at = now();
 			return {
-				accounts: resolved.map(({ account, state }) =>
-					accountView({ db: deps.db, secrets: deps.secrets, now: at }, account, state, lastUsed.get(account.id) ?? null),
-				),
+				accounts: resolved.map(({ account, state }) => ({
+					...accountView({ db: deps.db, secrets: deps.secrets, now: at }, account, state, lastUsed.get(account.id) ?? null),
+					check: checks.latest(account),
+				})),
 			};
 		});
 
@@ -299,7 +298,18 @@ export function accountRoutes(deps: AccountRoutesDeps) {
 				return sendError(reply, 404, "account not found");
 			}
 			deleteAccount(deps.db, request.params.id);
+			checks.forget(request.params.id);
 			return { deleted: true };
+		});
+
+		app.post<{ Params: { id: string } }>("/api/accounts/:id/test", async (request, reply) => {
+			const account = getAccount(deps.db, accountId(request.params.id));
+			if (!account) return sendError(reply, 404, "Account not found");
+			const provider = getProvider(deps.db, account.provider);
+			if (!account.enabled || !provider?.enabled) return sendError(reply, 409, "Enable this provider and account to test it.");
+			const check = await checks.test(account, provider.configRevision, clientDisconnectSignal(reply));
+			if (!check) return sendError(reply, 409, "Account changed during the test. Try again.");
+			return { check };
 		});
 
 		app.post("/api/accounts/clear", async () => {

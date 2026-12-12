@@ -1,5 +1,6 @@
 import { del, get, patch, post, qs } from "./http.ts";
 import type {
+	AccountCheck,
 	AccountResponse,
 	AccountView,
 	AccountsResponse,
@@ -78,6 +79,10 @@ export function addAccount(body: {
 	enabled?: boolean;
 }): Promise<AccountResponse> {
 	return post<AccountResponse>("/api/accounts", body);
+}
+
+export function testAccount(id: string): Promise<{ check: AccountCheck }> {
+	return post(`/api/accounts/${encodeURIComponent(id)}/test`, {});
 }
 
 export function deleteAccount(id: string): Promise<DeletedResponse> {
