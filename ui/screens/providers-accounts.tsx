@@ -15,7 +15,7 @@ import type { AccountView } from "../api/types.ts";
 import { Button, Chip, EmptyState, Icon, IconButton, Toggle, toast } from "../components.tsx";
 import { formatRelative, formatTimeLeft } from "../format.ts";
 import { ConfirmDialog } from "./providers-confirm.tsx";
-import { accountMatches, checkLabel, checkTone } from "./providers-model.ts";
+import { accountMatches, checkAccounts, checkLabel, checkTone } from "./providers-model.ts";
 
 // A provider's accounts as an inset grouped list: switch, name (click to
 // rename), credential, bench chips, priority, remove behind a confirm.
@@ -30,8 +30,29 @@ function idShort(id: string): string {
 	return id.length > 22 ? `${id.slice(0, 12)}…${id.slice(-6)}` : id;
 }
 
-export function AccountList(props: { active: boolean; accounts: readonly AccountView[]; now: number; onChanged: () => void; onAdd: () => void }): JSX.Element {
+// Keep tests alive when the user collapses Keys or changes provider.
+export function useAccountTests(reload: () => Promise<void>) {
+	const [pending, setPending] = useState<readonly AccountView[]>([]);
+	const [done, setDone] = useState(0);
+	const [errors, setErrors] = useState(new Map<string, string>());
+	const run = async (accounts: readonly AccountView[]) => {
+		setPending(accounts);
+		setDone(0);
+		setErrors(new Map());
+		const failures = await checkAccounts(accounts, testAccount, setDone);
+		await reload();
+		setErrors(failures);
+		setPending([]);
+	};
+	return { pending, done, errors, run, ids: new Set(pending.map(a => a.id)) };
+}
+
+type Tests = ReturnType<typeof useAccountTests>;
+
+export function AccountList(props: { tests: Tests; active: boolean; accounts: readonly AccountView[]; now: number; onChanged: () => void; onAdd: () => void }): JSX.Element {
 	const [query, setQuery] = useState("");
+	const { pending, done, run } = props.tests;
+	const enabled = props.accounts.filter((a) => a.enabled);
 	const shown = props.accounts.filter((a) => accountMatches(a, query));
 	if (props.accounts.length === 0) {
 		return (
@@ -41,8 +62,15 @@ export function AccountList(props: { active: boolean; accounts: readonly Account
 		);
 	}
 	return (
-		<div class="pv-accounts">
-			<span class="pv-section-sub">Check quota or model list access without sending a prompt.</span>
+		<div class="pv-section-body">
+			<div class="pv-section-tools">
+				<span class="pv-section-sub spacer" role="status">
+					{pending.length ? `Testing ${pending[0].provider} · ${done} of ${pending.length} complete` : "Check quota or model list access without sending a prompt."}
+				</span>
+				<Button size="sm" disabled={!props.active || enabled.length === 0 || pending.length > 0} onClick={() => void run(enabled)}>
+					Test all ({enabled.length})
+				</Button>
+			</div>
 			{props.accounts.length >= FILTER_AT && (
 				<label class="pv-filter">
 					<Icon name="filter" size={12} />
@@ -63,7 +91,7 @@ export function AccountList(props: { active: boolean; accounts: readonly Account
 			) : (
 				<ul class="pv-list" aria-label="Accounts">
 					{shown.map((a) => (
-						<AccountRow active={props.active} onAdd={props.onAdd} key={a.id} account={a} now={props.now} onChanged={props.onChanged} />
+						<AccountRow tests={props.tests} active={props.active} onAdd={props.onAdd} key={a.id} account={a} now={props.now} onChanged={props.onChanged} />
 					))}
 				</ul>
 			)}
@@ -71,12 +99,12 @@ export function AccountList(props: { active: boolean; accounts: readonly Account
 	);
 }
 
-function AccountRow(props: { active: boolean; onAdd: () => void; account: AccountView; now: number; onChanged: () => void }): JSX.Element {
+function AccountRow(props: { tests: Tests; active: boolean; onAdd: () => void; account: AccountView; now: number; onChanged: () => void }): JSX.Element {
 	const { account: a, now, onChanged } = props;
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [enabled, setEnabled] = useState<boolean | null>(null); // optimistic switch
-	const [testing, setTesting] = useState(false);
+	const testing = props.tests.ids.has(a.id);
 	const busy = saving || testing;
 	const [confirming, setConfirming] = useState(false);
 	const title = accountTitle(a);
@@ -105,20 +133,9 @@ function AccountRow(props: { active: boolean; onAdd: () => void; account: Accoun
 	// Drop the optimistic value once the reload brings the stored one.
 	useEffect(() => setEnabled(null), [a.enabled]);
 
-	const test = async () => {
-		setTesting(true);
-		setError(null);
-		try {
-			await testAccount(a.id);
-			await onChanged();
-		} catch (e) {
-			setError(message(e));
-		} finally {
-			setTesting(false);
-		}
-	};
-
 	const on = enabled ?? a.enabled;
+	const failure = props.tests.errors.get(a.id);
+	const issue = failure ?? error;
 	const keyTail = accountKeyTail(a);
 	const email = accountEmail(a);
 	const expires = accountTokenExpiresAt(a);
@@ -141,7 +158,7 @@ function AccountRow(props: { active: boolean; onAdd: () => void; account: Accoun
 					</div>
 				</div>
 				<div class="pv-row-chips" role="status">
-					{!testing && a.check && (
+					{!testing && !failure && a.check && (
 						<span class="pv-bench" title={new Date(a.check.at).toLocaleString()}>
 							<Chip tone={checkTone(a.check.status)}>{checkLabel(a, a.check.status)} · {now - a.check.at < 1000 ? "just now" : formatRelative(a.check.at, now)}</Chip>
 							{a.check.status === "credential" && a.credential.kind === "oauth" &&
@@ -158,7 +175,7 @@ function AccountRow(props: { active: boolean; onAdd: () => void; account: Accoun
 						/>
 					)}
 				</div>
-				<Button size="sm" disabled={busy || !on || !props.active} onClick={() => void test()}
+				<Button size="sm" disabled={saving || props.tests.pending.length > 0 || !on || !props.active} onClick={() => void props.tests.run([a])}
 					title={on && props.active ? `Test ${title} without generating a response` : "Enable the provider and account to test"}>
 					{testing ? "Testing…" : "Test"}
 				</Button>
@@ -182,9 +199,9 @@ function AccountRow(props: { active: boolean; onAdd: () => void; account: Accoun
 					))}
 				</ul>
 			)}
-			{error !== null && (
+			{issue && (
 				<p class="field-error pv-row-error" role="alert">
-					{error}
+					{issue}
 				</p>
 			)}
 			{confirming && (
