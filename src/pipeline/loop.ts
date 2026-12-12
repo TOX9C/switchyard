@@ -413,9 +413,9 @@ export async function runAttempts(options: {
 		const ctx = {
 			account,
 			...(socket === undefined ? {} : { currentAccount: () => getAccount(db, account.id), loadedSecret: () => loadedSecret }),
-			async credential() {
+			async credential(reason?: "unauthorized") {
 				try {
-					credential = await loadCredential();
+					credential = await loadCredential(reason);
 					return credential;
 				} catch (error) {
 					if (error instanceof CredentialTimeoutError || (scope.timeoutMessage !== null && error === scope.signal.reason)) {

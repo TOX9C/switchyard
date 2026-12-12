@@ -198,9 +198,9 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 						throw new Error("Model discovery source changed");
 					}
 				};
-				const credential = async () => {
+				const credential = async (reason?: "unauthorized") => {
 					checkSource();
-					const value = await load();
+					const value = await load(reason);
 					signal.throwIfAborted();
 					checkSource();
 					return value;

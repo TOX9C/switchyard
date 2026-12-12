@@ -1,6 +1,6 @@
 import type { Account } from "../domain/account.ts";
 import type { UpstreamFetch } from "../net/egress.ts";
-import type { Credential } from "../providers/types.ts";
+import type { Credential, CredentialLoader } from "../providers/types.ts";
 
 // One observed quota window. `pool` names the bucket the window belongs to
 // (e.g. "antigravity:gemini", "claude-code:5-hour", "opencode-go:weekly");
@@ -17,6 +17,7 @@ export type QuotaWindow = {
 export type QuotaReadContext = {
 	account: Account;
 	credential: Credential;
+	loadCredential?: CredentialLoader;
 	fetch: UpstreamFetch;
 	signal: AbortSignal;
 };

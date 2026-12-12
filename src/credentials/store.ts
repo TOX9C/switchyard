@@ -5,8 +5,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Account } from "../domain/account.ts";
-import type { Credential } from "../providers/types.ts";
-import { getAccount } from "../storage/accounts.ts";
+import type { Credential, CredentialLoader } from "../providers/types.ts";
+import { clearUnauthorizedState, getAccount } from "../storage/accounts.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { discoverAntigravityProject, ANTIGRAVITY_ENDPOINTS } from "../oauth/antigravity.ts";
 import { signInFlow, SIGN_IN_FLOWS } from "../oauth/flows.ts";
@@ -173,15 +173,22 @@ async function updateCredential(
 		WHERE id = ? AND provider_id = ? AND enabled = 1 AND secret_sealed = ?`)
 		.run(secret, now(), account.id, account.provider, account.secret);
 	if (result.changes === 0) throw new Error("Account changed during credential refresh");
+	if (account.provider === "codex") clearUnauthorizedState(deps.db, account.id);
 	return { credential, secret };
 }
 
-export function credentialFor(deps: CredentialStoreDeps, account: Account, signal?: AbortSignal): () => Promise<Credential> {
+export function credentialFor(deps: CredentialStoreDeps, account: Account, signal?: AbortSignal): CredentialLoader {
 	const { db, secrets, now = Date.now, onVersion, failOnAuthHeaders } = deps;
-	return async () => {
+	let issuedVersion: Account["secret"] | undefined;
+	return async (reason) => {
 		signal?.throwIfAborted();
 		const stored = getAccount(db, account.id);
 		if (!stored?.enabled || stored.provider !== account.provider) throw new Error("Account is unavailable");
+		// A delayed rejection must never rotate or bench a replacement sign-in.
+		if (reason === "unauthorized" && stored.secret !== issuedVersion) {
+			throw new Error("Account changed after the request was sent");
+		}
+		issuedVersion = stored.secret;
 		onVersion?.(stored.secret);
 		let pending = inflight.get(db);
 		const key = pending === undefined ? undefined : JSON.stringify([stored.id, stored.provider, stored.secret]);
@@ -190,7 +197,7 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account, signa
 			const credential = parseCredential(secrets.open(stored.secret), stored.id);
 			if (credential.kind !== "oauth") return credential;
 			const refreshAt = now();
-			const refresh = needsRefresh(credential, refreshAt);
+			const refresh = reason === "unauthorized" || needsRefresh(credential, refreshAt);
 			if (!refresh && !needsProject(stored, credential)) return credential;
 			if (pending === undefined) {
 				pending = new Map();
@@ -224,6 +231,7 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account, signa
 		}
 		signal?.throwIfAborted();
 		requireCurrent(db, stored, loaded.secret);
+		issuedVersion = loaded.secret;
 		onVersion?.(loaded.secret);
 		return loaded.credential;
 	};

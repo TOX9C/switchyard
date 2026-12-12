@@ -5,6 +5,7 @@ import { ModelListingHttpError } from "./types.ts";
 import { requireTrustedHttpsUrl } from "../net/trusted-url.ts";
 import { modelId, providerId, type ModelId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
+import { withCodexAuthRetry } from "../oauth/codex-request.ts";
 import { defaultOAuthFetch } from "../oauth/http.ts";
 import type {
 	Credential,
@@ -134,14 +135,13 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 		const credential = await ctx.credential();
 		const shaped = shapeCodexRequestBody(call.body, call.sessionId);
 		const upstreamBody = JSON.stringify(shaped);
-		const token = tokenOf(credential);
-		const url = `${baseUrl(credential)}/responses`;
-		const res = await fetchImpl(url, {
-			method: "POST",
-			headers: codexHeaders(credential, token, shaped, call.sessionId),
-			body: upstreamBody,
-			signal: ctx.signal,
-		});
+		const res = await withCodexAuthRetry(credential, ctx.credential, ctx.signal, (current) =>
+			fetchImpl(`${baseUrl(current)}/responses`, {
+				method: "POST",
+				headers: codexHeaders(current, tokenOf(current), shaped, call.sessionId),
+				body: upstreamBody,
+				signal: ctx.signal,
+			}));
 		if (res.status < 200 || res.status >= 300) {
 			return { status: res.status, headers: res.headers, body: res.body };
 		}
@@ -174,12 +174,14 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 	};
 
 	const fetchLiveModels = async (ctx: ExecuteContext, credential: Credential): Promise<string[]> => {
-		const headers = codexHeaders(credential, tokenOf(credential), {}, null);
-		delete headers["content-type"];
-		delete headers["x-codex-routing-hint"];
-		headers.accept = "application/json";
-		const url = `${baseUrl(credential)}/models?client_version=${CODEX_MODELS_CLIENT_VERSION}`;
-		const res = await fetchImpl(url, { method: "GET", headers, signal: ctx.signal });
+		const res = await withCodexAuthRetry(credential, ctx.credential, ctx.signal, (current) => {
+			const headers = codexHeaders(current, tokenOf(current), {}, null);
+			delete headers["content-type"];
+			delete headers["x-codex-routing-hint"];
+			headers.accept = "application/json";
+			const url = `${baseUrl(current)}/models?client_version=${CODEX_MODELS_CLIENT_VERSION}`;
+			return fetchImpl(url, { method: "GET", headers, signal: ctx.signal });
+		});
 		if (!res.ok) {
 			void res.body?.cancel().catch(() => {});
 			throw new ModelListingHttpError(res.status, `codex model listing failed with HTTP ${res.status}`);

@@ -15,7 +15,7 @@ import { defaultOAuthFetch, type OAuthFetch, OAuthTokenError } from "../oauth/ht
 import type { Pending, SignInFlow, SignedIn } from "../oauth/flow.ts";
 import { CODEX_ENDPOINTS, CODEX_PROVIDER } from "../oauth/codex.ts";
 import { SIGN_IN_FLOWS, signInFlow } from "../oauth/flows.ts";
-import { getAccount, listAccountsByProvider, upsertAccount } from "../storage/accounts.ts";
+import { clearUnauthorizedState, getAccount, listAccountsByProvider, upsertAccount } from "../storage/accounts.ts";
 import { getProvider, upsertProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { oauthEmail } from "./api-accounts.ts";
@@ -150,6 +150,7 @@ function finishSignIn(
 			createAccount({ ...existing, secret: deps.secrets.seal(credential) }),
 			deps.now,
 		);
+		if (provider === CODEX_PROVIDER) clearUnauthorizedState(deps.db, existing.id);
 	} else {
 		const label = signedIn.label !== "" ? signedIn.label : `${provider} account`;
 		const credential = JSON.stringify(signedIn.credential);
