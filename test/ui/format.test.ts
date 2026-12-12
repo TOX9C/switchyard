@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	formatBytes,
+	formatCacheRate,
 	formatClock,
 	formatCount,
 	formatDateTime,
@@ -24,6 +25,18 @@ test("tokens format compactly and never fake unknowns", () => {
 	assert.equal(formatTokens(null), UNKNOWN);
 	assert.equal(formatTokens(undefined), UNKNOWN);
 	assert.equal(formatTokens(Number.NaN), UNKNOWN);
+});
+
+test("cache rates distinguish zero reuse from unknown or invalid input", () => {
+	assert.equal(formatCacheRate({ total: 32000, cacheRead: 30848 }), "96.4%");
+	assert.equal(formatCacheRate({ total: 42, cacheRead: 0 }), "0.0%");
+	assert.equal(formatCacheRate({ total: 42, cacheRead: 42 }), "100.0%");
+	assert.equal(formatCacheRate(), UNKNOWN);
+	assert.equal(formatCacheRate({ total: 0, cacheRead: 0 }), UNKNOWN);
+	assert.equal(formatCacheRate({ total: 1, cacheRead: 2 }), UNKNOWN);
+	assert.equal(formatCacheRate({ total: 1, cacheRead: -1 }), UNKNOWN);
+	assert.equal(formatCacheRate({ total: Infinity, cacheRead: 0 }), UNKNOWN);
+	assert.equal(formatCacheRate({ total: 1, cacheRead: NaN }), UNKNOWN);
 });
 
 test("durations stay honest for null and sub-second values", () => {

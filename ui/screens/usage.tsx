@@ -4,7 +4,7 @@ import { getUsage } from "../api/usage.ts";
 import { refreshPricing } from "../api/pricing.ts";
 import type { UsageDir, UsageRange, UsageReport, UsageSort } from "../api/types.ts";
 import { Button, Card, EmptyState, Icon, Page, PopoverChip, SegmentedControl, Skeleton, toast } from "../components.tsx";
-import { formatCount, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
+import { formatCacheRate, formatCount, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
 import { Banner } from "./usage-banner.tsx";
 import { UsageHero } from "./usage-hero.tsx";
 import { UsageList, type GroupBy } from "./usage-list.tsx";
@@ -58,7 +58,7 @@ function StatRow(props: { report: UsageReport }): JSX.Element {
 			<Stat
 				label="Input tokens"
 				value={formatTokens(t.input.total)}
-				detail={`${formatTokens(t.input.cacheRead)} cached · ${formatTokens(t.input.uncached)} uncached · ${formatTokens(t.input.cacheWrite)} written`}
+				detail={`${formatCacheRate(t.input)} cached (${formatTokens(t.input.cacheRead)}) · ${formatTokens(t.input.uncached)} uncached · ${formatTokens(t.input.cacheWrite)} written`}
 			/>
 			<Stat label="Output tokens" value={formatTokens(t.output.total)} detail={`${formatTokens(t.output.reasoning)} reasoning`} />
 			<Stat label="Estimated cost" value={t.cost.usd === null ? UNKNOWN : formatCost(t.cost.usd)} detail={costDetail} />

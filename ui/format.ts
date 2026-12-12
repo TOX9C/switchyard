@@ -21,6 +21,20 @@ export function formatTokens(n: number | null | undefined): string {
 	return `${(n / 1_000_000_000).toFixed(2)}B`;
 }
 
+type CacheInput = { total: number; cacheRead: number };
+
+// Always divide the accumulated counts, including for regrouped accounts.
+export function cacheRate(input?: CacheInput): number | null {
+	if (!input || !Number.isFinite(input.total) || input.total <= 0 ||
+		!Number.isFinite(input.cacheRead) || input.cacheRead < 0 || input.cacheRead > input.total) return null;
+	return input.cacheRead / input.total;
+}
+
+export function formatCacheRate(input?: CacheInput): string {
+	const rate = cacheRate(input);
+	return rate === null ? UNKNOWN : `${(rate * 100).toFixed(1)}%`;
+}
+
 export function formatCount(n: number | null | undefined): string {
 	if (n === null || n === undefined || !Number.isFinite(n)) return UNKNOWN;
 	return COUNT_FORMAT.format(n);

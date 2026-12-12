@@ -1,7 +1,7 @@
 import type { JSX } from "preact";
 import type { CallListItem } from "../api/types.ts";
 import { LiveDot, ProviderLogo, Skeleton, SortHeader } from "../components.tsx";
-import { formatClock, formatDateTime, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
+import { formatCacheRate, formatClock, formatDateTime, formatDuration, formatTokens, formatTps, UNKNOWN } from "../format.ts";
 import type { SortDir, SortKey } from "./logs-model.ts";
 
 export type RowsProps = {
@@ -11,17 +11,18 @@ export type RowsProps = {
 	onOpen: (id: string) => void;
 };
 
-const COLUMNS: readonly { key: SortKey; label: string; num?: boolean }[] = [
-	{ key: "state", label: "Status" },
-	{ key: "time", label: "Time" },
-	{ key: "provider", label: "Provider" },
-	{ key: "model", label: "Model" },
-	{ key: "account", label: "Account" },
-	{ key: "ttft", label: "TTFT", num: true },
-	{ key: "tps", label: "TPS", num: true },
-	{ key: "duration", label: "Duration", num: true },
-	{ key: "tokens", label: "Tokens in → out", num: true },
-	{ key: "client", label: "Client" },
+const COLUMNS: readonly [key: SortKey, label: string, numeric?: boolean][] = [
+	["state", "Status"],
+	["time", "Time"],
+	["provider", "Provider"],
+	["model", "Model"],
+	["account", "Account"],
+	["ttft", "TTFT", true],
+	["tps", "TPS", true],
+	["duration", "Duration", true],
+	["tokens", "Tokens in → out", true],
+	["cache", "Cache %", true],
+	["client", "Client"],
 ];
 
 function account(row: CallListItem): string {
@@ -62,15 +63,15 @@ export function LogsTable(props: RowsProps & { sort: { key: SortKey; dir: SortDi
 			<table class="tbl logs-tbl" aria-busy={props.loading}>
 				<thead>
 					<tr>
-						{COLUMNS.map((col) => (
+						{COLUMNS.map(([key, label, numeric]) => (
 							<SortHeader
-								key={col.key}
-								label={col.label}
-								column={col.key}
+								key={key}
+								label={label}
+								column={key}
 								active={props.sort.key}
 								dir={props.sort.dir}
 								onSort={props.onSort}
-								align={col.num ? "right" : "left"}
+								align={numeric ? "right" : "left"}
 							/>
 						))}
 					</tr>
@@ -103,6 +104,7 @@ export function LogsTable(props: RowsProps & { sort: { key: SortKey; dir: SortDi
 								<td class="num">{formatTps(row.tps)}</td>
 								<td class="num">{formatDuration(row.durationMs)}</td>
 								<td class="num" title={tokensTitle(row)}>{tokensText(row)}</td>
+								<td class="num" title={tokensTitle(row)}>{formatCacheRate(row.tokens?.input)}</td>
 								<td class="truncate logs-client" title={row.client}>{row.client}</td>
 							</tr>
 						))}
@@ -133,11 +135,11 @@ export function LogsCompactList(props: RowsProps & { loading: boolean }): JSX.El
 						<span class="lrow-line">
 							<ProviderLogo id={row.provider} size={14} />
 							<span class="mono lrow-model">{row.model}</span>
-							<span class="lrow-time" title={formatDateTime(row.startedAt)}>{formatClock(row.startedAt)}</span>
+							<span class="lrow-time" title={formatDateTime(row.startedAt)}>{formatDuration(row.durationMs)} · {formatClock(row.startedAt)}</span>
 						</span>
 						<span class="lrow-line lrow-sub">
 							<span class="lrow-who">{account(row)} · {row.client}</span>
-							<span class="lrow-nums">{formatDuration(row.durationMs)} · {tokensText(row)}</span>
+							<span class="lrow-nums">{tokensText(row)} · Cache {formatCacheRate(row.tokens?.input)}</span>
 						</span>
 					</span>
 				</button>

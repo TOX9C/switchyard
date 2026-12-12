@@ -4,7 +4,7 @@ import { getCall, subscribeLogs } from "../api/logs.ts";
 import type { Attempt, Call, CallDetail, CallNeighbor, TokenBreakdown } from "../api/types.ts";
 import { Button, callTone, Chip, copyText, EmptyState, Icon, IconButton, ProviderLogo, Skeleton } from "../components.tsx";
 import type { StatusTone } from "../components.tsx";
-import { formatBytes, formatDateTime, formatDuration, formatTimeLeft, formatTokens, UNKNOWN } from "../format.ts";
+import { formatBytes, formatCacheRate, formatDateTime, formatDuration, formatTimeLeft, formatTokens, UNKNOWN } from "../format.ts";
 import { timingSplit } from "./logs-model.ts";
 import { LogConversation, PayloadSections } from "./logs-conversation.tsx";
 
@@ -125,17 +125,23 @@ function Tokens(props: { call: Call }): JSX.Element {
 			</Group>
 		);
 	}
+	const rows: [string, string, boolean?][] = [
+		["Input", formatTokens(t.input.total)],
+		["Uncached", formatTokens(t.input.uncached), true],
+		["Cache read", formatTokens(t.input.cacheRead), true],
+		["Cache rate", formatCacheRate(t.input), true],
+		["Cache write", formatTokens(t.input.cacheWrite), true],
+		["Output", formatTokens(t.output.total)],
+		["Non-reasoning", formatTokens(t.output.nonReasoning), true],
+		["Reasoning", formatTokens(t.output.reasoning), true],
+		["Unclassified", formatTokens(t.unclassified)],
+	];
 	const qualityTone = t.quality === "complete" ? "ok" : t.quality === "inconsistent" ? "warn" : "dim";
 	return (
 		<Group title="Tokens">
-			<Row k="Input">{formatTokens(t.input.total)}</Row>
-			<Row k="Uncached" sub>{formatTokens(t.input.uncached)}</Row>
-			<Row k="Cache read" sub>{formatTokens(t.input.cacheRead)}</Row>
-			<Row k="Cache write" sub>{formatTokens(t.input.cacheWrite)}</Row>
-			<Row k="Output">{formatTokens(t.output.total)}</Row>
-			<Row k="Non-reasoning" sub>{formatTokens(t.output.nonReasoning)}</Row>
-			<Row k="Reasoning" sub>{formatTokens(t.output.reasoning)}</Row>
-			<Row k="Unclassified">{formatTokens(t.unclassified)}</Row>
+			{rows.map(([label, value, sub]) => (
+				<Row key={label} k={label} sub={sub}>{value}</Row>
+			))}
 			<Row k="Total" strong>{formatTokens(t.total)}</Row>
 			<Row k="Quality"><Chip tone={qualityTone}>{t.quality}</Chip></Row>
 			{t.quality !== "complete" && (

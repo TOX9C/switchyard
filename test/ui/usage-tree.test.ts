@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { formatCacheRate } from "../../ui/format.ts";
 import {
 	compareUsageNodes,
 	costLabel,
@@ -85,6 +86,16 @@ test("regroupByAccount flips provider -> model -> account into account -> model"
 	const m1 = a1.children.find((c) => c.key === "provA/m1");
 	assert.ok(m1 !== undefined);
 	assert.equal(totalTokens(m1), 100);
+});
+
+test("account cache rates weight input tokens across models and exclude writes from reads", () => {
+	const models = [
+		node("p/m1", { children: [node("acct", { input: { total: 900, cacheRead: 810, cacheWrite: 90, uncached: 0 } })] }),
+		node("p/m2", { children: [withTokens("acct", 100)] }),
+	];
+	const [account] = regroupByAccount([node("p", { children: models })]);
+	assert.ok(account);
+	assert.equal(formatCacheRate(account.input), "81.0%");
 });
 
 test("regroupByAccount merges cost honestly: priced sums, unpriced counts", () => {

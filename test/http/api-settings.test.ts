@@ -7,6 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../../src/http/app.ts";
 import { createCallRecorder, type CallRecorder } from "../../src/logs/recorder.ts";
+import { sessionTtlMs } from "../../src/pipeline/deps.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox } from "../../src/storage/secrets.ts";
 import { openDb } from "../../src/storage/db.ts";
@@ -26,7 +27,7 @@ async function makeApp(t: TestContext): Promise<{ app: FastifyInstance; db: Data
 		secrets,
 		executors: new Map(),
 		recorder,
-		bindings: createBindingCache({ ttlMs: () => 300_000 }),
+		bindings: createBindingCache({ ttlMs: () => sessionTtlMs(db) }),
 		dataDir,
 	});
 	t.after(async () => {
@@ -41,7 +42,11 @@ test("GET /api/settings returns defaults and per-provider strategies", async (t)
 	const { app, db } = await makeApp(t);
 	upsertProvider(db, { id: "nvidia" });
 	upsertProvider(db, { id: "antigravity" });
+	const defaults = await app.inject({ method: "GET", url: "/api/settings" });
+	assert.equal(defaults.json()["routing.sessionTtlMs"], 1_800_000);
+	assert.equal(sessionTtlMs(db), 1_800_000);
 	putSetting(db, "routing.sessionTtlMs", 42_000);
+	assert.equal(sessionTtlMs(db), 42_000);
 
 	const res = await app.inject({ method: "GET", url: "/api/settings" });
 	assert.equal(res.statusCode, 200);
