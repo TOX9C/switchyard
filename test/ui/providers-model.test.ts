@@ -206,3 +206,31 @@ test("failed checks mark the provider and exclude an account from healthy only o
 	assert.equal(providerModel.checkLabel(failed, "credential"), "Check key");
 	assert.equal(providerModel.checkLabel(account({ credential: { kind: "oauth", email: null, expiresAt: null } }), "credential"), "Check sign-in");
 });
+
+test("Test all checks enabled accounts once with at most three in flight and continues after errors", async () => {
+	const accounts = ["a", "b", "off", "c", "d", "e", "f"].map(id => account({ id, enabled: id !== "off" }));
+	const gate = Promise.withResolvers<void>();
+	const seen: string[] = [];
+	const progress: number[] = [];
+	let active = 0;
+	let peak = 0;
+	const result = providerModel.checkAccounts(accounts, async id => {
+		seen.push(id);
+		peak = Math.max(peak, ++active);
+		await gate.promise;
+		active--;
+		if (id === "b") throw new Error("Account changed");
+		return { check: { status: id === "d" ? "credential" : "quota" } };
+	}, n => progress.push(n));
+	assert.deepEqual(seen, ["a", "b", "c"]);
+	gate.resolve();
+	assert.deepEqual(await result, new Map([["b", "Account changed"]]));
+	assert.equal(peak, 3);
+	assert.deepEqual(seen, ["a", "b", "c", "d", "e", "f"]);
+	assert.deepEqual(progress, [1, 2, 3, 4, 5, 6]);
+});
+
+test("Test all leaves disabled accounts alone even when none are enabled", async () => {
+	const errors = await providerModel.checkAccounts([account({ enabled: false })], async () => assert.fail(), () => assert.fail());
+	assert.equal(errors.size, 0);
+});

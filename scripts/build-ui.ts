@@ -20,6 +20,7 @@ for (const file of ["favicon.svg", "favicon-32.png", "apple-touch-icon.png", "ic
 
 const result = await build({
 	entryPoints: [join(uiDir, "main.tsx")],
+	charset: "utf8", // Match the static server and avoid escaping UI text.
 	bundle: true,
 	minify: true,
 	target: "es2022",

@@ -5,7 +5,7 @@ import type { AccountView, ProviderView } from "../api/types.ts";
 import { Button, Card, Chip, EmptyState, Icon, Page, PopUpButton, ProviderLogo, SearchField, Skeleton, StatusDot, Toggle, toast } from "../components.tsx";
 import { NARROW_QUERY } from "../components/hooks.ts";
 import { AddProviderSheet } from "./add-provider.tsx";
-import { AccountList } from "./providers-accounts.tsx";
+import { AccountList, useAccountTests } from "./providers-accounts.tsx";
 import { KeyLimitSetting } from "./providers-limit.tsx";
 import { filterModels, hashParam, providerHealth, sortAccounts, strategyLabel, syncModelsMessage, targetFromProvider, withHashParam } from "./providers-model.ts";
 import type { ConnectTarget } from "./providers-model.ts";
@@ -50,6 +50,8 @@ export function ProvidersScreen(): JSX.Element {
 			if (request === generation.current) setError(e instanceof Error ? e.message : "Couldn't load providers");
 		}
 	};
+
+	const tests = useAccountTests(reload);
 
 	useEffect(() => {
 		reload();
@@ -146,6 +148,7 @@ export function ProvidersScreen(): JSX.Element {
 				<div ref={detail} class="pv-detail-anchor">
 					<ProviderDetail
 						key={current.id}
+						tests={tests}
 						provider={current}
 						accounts={sortAccounts(byProvider.get(current.id) ?? [])}
 						strategies={strategies}
@@ -254,7 +257,7 @@ function ProviderModels(props: { provider: ProviderView; onChanged: () => void }
 			</button>
 			{open && (
 				<div class="pv-section-body">
-					<div class="pv-models-h">
+					<div class="pv-section-tools">
 						<span class="pv-section-sub">One catalog shared by every {name} key.</span>
 						<Button size="sm" disabled={busy} onClick={() => void run(syncModels)}>
 							<Icon name="refresh" size={12} /> Sync models
@@ -302,6 +305,7 @@ function ProviderModels(props: { provider: ProviderView; onChanged: () => void }
 }
 
 function ProviderDetail(props: {
+	tests: ReturnType<typeof useAccountTests>;
 	provider: ProviderView;
 	accounts: AccountView[];
 	strategies: StrategyInfo[];
@@ -424,7 +428,7 @@ function ProviderDetail(props: {
 						{h.off > 0 && <Chip>{h.off} off</Chip>}
 					</span>
 				</button>
-				{keysOpen && <AccountList active={p.enabled} accounts={props.accounts} now={props.now} onChanged={props.onChanged} onAdd={props.onAddAccount} />}
+				{keysOpen && <AccountList tests={props.tests} active={p.enabled} accounts={props.accounts} now={props.now} onChanged={props.onChanged} onAdd={props.onAddAccount} />}
 			</section>
 			<ProviderModels provider={p} onChanged={props.onChanged} />
 		</Card>

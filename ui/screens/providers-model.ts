@@ -160,6 +160,29 @@ export function accountMatches(a: AccountView, query: string): boolean {
 	return [a.label, a.id, cred].some((s) => s.toLowerCase().includes(q));
 }
 
+// A failed request must not prevent checks for the rest of this provider.
+export async function checkAccounts(
+	accounts: readonly AccountView[],
+	check: (id: string) => Promise<unknown>,
+	onProgress: (done: number) => void,
+): Promise<Map<string, string>> {
+	const pending = accounts.filter((a) => a.enabled).values();
+	const errors = new Map<string, string>();
+	let done = 0;
+	async function worker() {
+		for (const account of pending) {
+			try {
+				await check(account.id);
+			} catch (e) {
+				errors.set(account.id, e instanceof Error ? e.message : "Request failed");
+			}
+			onProgress(++done);
+		}
+	}
+	await Promise.all([worker(), worker(), worker()]);
+	return errors;
+}
+
 export function sortAccounts(accounts: readonly AccountView[]): AccountView[] {
 	return [...accounts].sort((a, b) => a.priority - b.priority || accountTitle(a).localeCompare(accountTitle(b), undefined, { numeric: true }));
 }
