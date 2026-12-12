@@ -2,13 +2,19 @@
 // fraction, health levels, reset countdowns, provider tabs and accents, the
 // chart's date window and the saved view settings.
 import { isFreshQuotaWindow } from "../../src/quota/types.ts";
-import type { PoolProjection, QuotaAccountView } from "../api/types.ts";
+import type { PoolProjection, QuotaAccountView, QuotaSnapshot } from "../api/types.ts";
 import { UNKNOWN } from "../format.ts";
 import type { FutureUsage } from "./quotas-projection.ts";
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+
+// A manual sample can arrive between clock ticks. Checking it against the
+// previous tick would hide its windows as future observations.
+export function quotaNow(snapshot: QuotaSnapshot | null, tick: number): number {
+	return Math.max(tick, snapshot?.now ?? tick);
+}
 
 // Below this remaining fraction a pool or account reads as low.
 export const LOW_REMAINING = 0.25;

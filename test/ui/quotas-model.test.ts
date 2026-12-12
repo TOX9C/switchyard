@@ -19,6 +19,7 @@ import {
 	poolTitle,
 	providerAccent,
 	providerTabs,
+	quotaNow,
 	resetDetail,
 	resetText,
 	windowDays,
@@ -84,6 +85,20 @@ test("history-only quota is stale even when the browser clock lags the snapshot"
 	assert.deepEqual(healthCounts([pool([], { staleAt: NOW + 1000 })], NOW), {
 		healthy: 0, low: 0, exhausted: 0, stale: 1,
 	});
+});
+
+test("Sample now shows windows recorded since the last tick and still expires them at reset", () => {
+	const at = NOW + 15_000;
+	const resetAt = NOW + 30_000;
+	const window = { at, pool: "codex:codex:5h", model: null, usedFraction: 0.42, remaining: null, limit: null, resetAt };
+	const snapshot = {
+		now: at + 1,
+		accounts: [{ accountId: "main", providerId: "codex", label: "Main", latestAt: at, windows: [window] }],
+		pools: [],
+	};
+	const rowAt = (tick: number) => accountGroups(snapshot.accounts, "", String, quotaNow(snapshot, tick))[0]!.rows[0]!;
+	assert.deepEqual(rowAt(NOW).cells, [{ used: 0.42, resetAt }]);
+	assert.equal(rowAt(resetAt).fresh, false);
 });
 
 test("countdowns use the two largest units", () => {
