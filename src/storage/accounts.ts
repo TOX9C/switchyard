@@ -152,6 +152,11 @@ export function deleteAccount(db: DatabaseSync, id: string): boolean {
 	return Number(result.changes) > 0;
 }
 
+// A new OAuth credential supersedes an old 401, but not a payment or model limit.
+export function clearUnauthorizedState(db: DatabaseSync, id: Account["id"]): void {
+	db.prepare("DELETE FROM account_state WHERE account_id = ? AND account_reason = 'unauthorized'").run(id);
+}
+
 export function clearAllAccountStates(db: DatabaseSync): void {
 	withTransaction(db, () => {
 		db.prepare("DELETE FROM account_model_state").run();

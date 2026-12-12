@@ -30,6 +30,11 @@ both MIT.
   call. A caller deadline or HTTP disconnect stops that caller's wait, not
   the shared work, which has its own 30-second deadline. A request that times
   out waiting for credentials does not bench the model.
+  If Codex rejects an OAuth access token with HTTP 401 before expiry, Switchyard
+  tries the saved refresh token and retries the HTTP request once. This covers
+  inference, model discovery and quota reads. It never replays a started
+  stream or WebSocket turn. If the refresh token is missing or revoked, sign
+  in again under Providers → Codex → Add account using the same email.
 - **Quota management.** Startup, the 30-minute schedule, and manual refresh
   share one sampler; a manual refresh joins a running batch. History is kept
   for 30 days, including samples from disabled or deleted accounts. Current

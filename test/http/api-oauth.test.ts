@@ -12,7 +12,8 @@ import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { openDb } from "../../src/storage/db.ts";
-import { getAccount, listAccountsByProvider } from "../../src/storage/accounts.ts";
+import { getAccount, listAccountsByProvider, loadAccountState, saveAccountState } from "../../src/storage/accounts.ts";
+import { createAccountState } from "../../src/domain/state.ts";
 import { providerId } from "../../src/domain/ids.ts";
 import type { SignInFlow, SignedIn } from "../../src/oauth/flow.ts";
 import type { OAuthFetch } from "../../src/oauth/http.ts";
@@ -479,4 +480,20 @@ test("Codex re-import does not inherit the previous access token's expiry or ref
 	assert.equal(credential.accessToken, "fresh-token");
 	assert.equal(credential.refreshToken, null);
 	assert.equal(credential.expiresAt, null);
+});
+
+test("reconnecting Codex clears only an old authorization cooldown", async (t) => {
+	const { app, db } = await makeApp(t);
+	const login = async (access_token: string) => {
+		const text = JSON.stringify({ access_token, email: "fixture@example.com" });
+		const res = await app.inject({ method: "POST", url: "/api/oauth/codex/import", payload: { text } });
+		assert.equal(res.statusCode, 200);
+		return res.json().accountId as string;
+	};
+	const id = await login("old");
+	for (const accountReason of ["unauthorized", "payment_required"] as const) {
+		saveAccountState(db, id, createAccountState({ accountRetryAfter: NOW + 60_000, accountReason }));
+		assert.equal(await login("new-" + accountReason), id);
+		assert.equal(loadAccountState(db, id).accountReason, accountReason === "unauthorized" ? null : accountReason);
+	}
 });

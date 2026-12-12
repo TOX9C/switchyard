@@ -70,10 +70,10 @@ export function createModelListing(deps: PipelineDeps, now: () => number): (sign
 					failOnAuthHeaders: true,
 					onVersion: (secret) => { source.secret = secret; },
 				}, account, controller.signal);
-				const credential = async () => {
+				const credential = async (reason?: "unauthorized") => {
 					controller.signal.throwIfAborted();
 					if (!isCurrent(provider, source)) throw new Error("model discovery source changed");
-					const value = await loadCredential();
+					const value = await loadCredential(reason);
 					controller.signal.throwIfAborted();
 					if (!isCurrent(provider, source)) throw new Error("model discovery source changed");
 					return value;

@@ -3,6 +3,7 @@
 // codex-backend-openapi-models RateLimitStatusPayload. ChatGPT-subscription
 // accounts read GET /backend-api/wham/usage; api-key accounts bill per token
 // and have no subscription windows.
+import { withCodexAuthRetry } from "../oauth/codex-request.ts";
 import { clamp01, isRecord, num, slug, str, type QuotaReadContext, type QuotaWindow } from "./types.ts";
 
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
@@ -45,18 +46,23 @@ function detailWindows(family: string, details: unknown): QuotaWindow[] {
 	);
 }
 
+export class CodexQuotaAuthError extends Error {}
+
 export async function readCodexQuota(ctx: QuotaReadContext): Promise<QuotaWindow[]> {
 	const credential = ctx.credential;
 	if (credential.kind !== "oauth") return [];
-	const headers: Record<string, string> = {
-		accept: "application/json",
-		authorization: `Bearer ${credential.accessToken}`,
-		"user-agent": USER_AGENT,
-	};
-	const accountId = credential.meta["account_id"]?.trim();
-	if (accountId !== undefined && accountId !== "") headers["chatgpt-account-id"] = accountId;
-
-	const res = await ctx.fetch(USAGE_URL, { method: "GET", headers, signal: ctx.signal });
+	const res = await withCodexAuthRetry(credential, ctx.loadCredential, ctx.signal, (current) => {
+		if (current.kind !== "oauth") throw new CodexQuotaAuthError("Codex subscription required");
+		const headers: Record<string, string> = {
+			accept: "application/json",
+			authorization: `Bearer ${current.accessToken}`,
+			"user-agent": USER_AGENT,
+		};
+		const accountId = current.meta["account_id"]?.trim();
+		if (accountId !== undefined && accountId !== "") headers["chatgpt-account-id"] = accountId;
+		return ctx.fetch(USAGE_URL, { method: "GET", headers, signal: ctx.signal });
+	});
+	if (res.status === 401) throw new CodexQuotaAuthError("codex: quota fetch failed (HTTP 401)");
 	if (res.status < 200 || res.status >= 300) {
 		throw new Error(`codex: quota fetch failed (HTTP ${res.status})`);
 	}

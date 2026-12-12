@@ -8,7 +8,7 @@ import { getProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { readAntigravityQuota } from "./antigravity.ts";
 import { readClaudeCodeQuota } from "./claude-code.ts";
-import { readCodexQuota } from "./codex.ts";
+import { CodexQuotaAuthError, readCodexQuota } from "./codex.ts";
 import { readOpencodeQuota } from "./opencode.ts";
 import { insertQuotaSamples, pruneQuotaSamplesIfDue, QUOTA_RETENTION_MS } from "./store.ts";
 import type { QuotaReader, QuotaWindow } from "./types.ts";
@@ -120,16 +120,26 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 		let category: QuotaSampleError["category"] = "credential";
 		let signal: AbortSignal | undefined;
 		try {
-			const credential = await credentialFor(credentialDeps, account)();
+			const load = credentialFor(credentialDeps, account);
+			const credential = await load();
 			const reader = readerFor(account.provider);
 			if (reader === null) return { windows: 0 };
 			category = "read";
 			signal = AbortSignal.timeout(READ_TIMEOUT_MS);
-			const windows = await reader({ account, credential, fetch: fetchFor(account.provider), signal });
+			const windows = await reader({
+				account, credential, fetch: fetchFor(account.provider), signal,
+				async loadCredential(reason) {
+					category = "credential";
+					const updated = await load(reason);
+					category = "read";
+					return updated;
+				},
+			});
 			category = "store";
 			insertQuotaSamples(deps.db, account.provider, account.id, now(), windows);
 			return { windows: windows.length };
-		} catch {
+		} catch (error) {
+			if (error instanceof CodexQuotaAuthError) category = "credential";
 			if (category === "read" && signal?.aborted) category = "timeout";
 			return { providerId: account.provider, accountId: account.id, category, error: "Quota read failed" };
 		}

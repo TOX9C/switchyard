@@ -13,6 +13,9 @@ export type Credential =
 			meta: Readonly<Record<string, string>>;
 	  };
 
+// An explicit HTTP 401 may reject an OAuth token before its local expiry.
+export type CredentialLoader = (reason?: "unauthorized") => Promise<Credential>;
+
 export type UpstreamCall = {
 	protocol: Protocol;
 	model: ModelId;
@@ -46,7 +49,7 @@ export type ExecuteContext = {
 	currentAccount?: () => Account | null;
 	loadedSecret?: () => Account["secret"] | undefined;
 	// Returns a usable credential, refreshing OAuth tokens first when needed.
-	credential: () => Promise<Credential>;
+	credential: CredentialLoader;
 	signal: AbortSignal;
 };
 
