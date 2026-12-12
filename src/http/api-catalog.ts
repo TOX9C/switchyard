@@ -2,6 +2,8 @@
 // import for catalog entries, and custom OpenAI/Anthropic-compatible provider
 // creation. The Providers page lists only connected providers; this catalog
 // lists everything Switchyard supports minus those.
+import { parseProviderBaseUrl } from "../net/trusted-url.ts";
+import { withTransaction } from "../storage/db.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import { createAccount } from "../domain/account.ts";
@@ -154,39 +156,6 @@ function parseKeysBody(body: Record<string, unknown>): { keys: string[]; label: 
 	return { keys, label: typeof label === "string" ? label.trim() : undefined };
 }
 
-function isPrivateHostname(hostname: string): boolean {
-	const host = hostname.toLowerCase();
-	if (host === "localhost" || host === "::1" || host === "[::1]") return true;
-	if (host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return true;
-	const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-	if (ipv4 !== null) {
-		const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-		if (a === 10 || a === 127 || a === 0) return true;
-		if (a === 169 && b === 254) return true;
-		if (a === 172 && b >= 16 && b <= 31) return true;
-		if (a === 192 && b === 168) return true;
-		if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-		return false;
-	}
-	// IPv6 unique-local (fc00::/7) and link-local (fe80::/10)
-	return host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80");
-}
-
-function parseCustomBaseUrl(value: unknown): string | null | undefined {
-	if (typeof value !== "string" || value.trim() === "") return undefined;
-	let url: URL;
-	try {
-		url = new URL(value.trim());
-	} catch {
-		return undefined;
-	}
-	if (url.protocol === "https:") return url.toString().replace(/\/+$/, "");
-	if (url.protocol === "http:" && isPrivateHostname(url.hostname)) {
-		return url.toString().replace(/\/+$/, "");
-	}
-	return undefined;
-}
-
 export function catalogRoutes(deps: CatalogRoutesDeps) {
 	const now = deps.now ?? (() => Date.now());
 	return async function routes(app: FastifyInstance): Promise<void> {
@@ -232,9 +201,9 @@ export function catalogRoutes(deps: CatalogRoutesDeps) {
 			if (typeof name !== "string" || name.trim() === "" || name.length > 200) {
 				return sendError(reply, 400, "name must be a non-empty string of at most 200 characters");
 			}
-			const baseUrl = parseCustomBaseUrl(body.baseUrl ?? body.base_url);
+			const baseUrl = parseProviderBaseUrl(body.baseUrl ?? body.base_url);
 			if (baseUrl === undefined) {
-				return sendError(reply, 400, "baseUrl must be an https URL (http is allowed only for localhost/private addresses)");
+				return sendError(reply, 400, "baseUrl must be an HTTPS URL or local HTTP URL without credentials, query or fragment");
 			}
 			const protocol = body.protocol;
 			if (typeof protocol !== "string" || !KNOWN_PROTOCOLS.has(protocol)) {
@@ -243,14 +212,12 @@ export function catalogRoutes(deps: CatalogRoutesDeps) {
 			const parsed = parseKeysBody({ keys: body.keys ?? [], label: body.label });
 			if (typeof parsed === "string") return sendError(reply, 400, parsed);
 
-			upsertProvider(deps.db, { id, label: name.trim(), enabled: true }, now());
-			updateProviderConfig(deps.db, id, { baseUrl, defaultProtocol: protocol as Protocol }, now());
-			const { added, skipped } = addKeyAccounts(
-				{ db: deps.db, secrets: deps.secrets, now: now() },
-				id,
-				parsed.keys,
-				parsed.label,
-			);
+			const { added, skipped } = withTransaction(deps.db, () => {
+				const at = now();
+				upsertProvider(deps.db, { id, label: name.trim(), enabled: true }, at);
+				updateProviderConfig(deps.db, id, { baseUrl, defaultProtocol: protocol as Protocol }, at);
+				return addKeyAccounts({ db: deps.db, secrets: deps.secrets, now: at }, id, parsed.keys, parsed.label);
+			});
 			return reply.code(201).send({
 				provider: { id, name: name.trim(), baseUrl, protocol },
 				added: added.length,

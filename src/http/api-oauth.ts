@@ -11,7 +11,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { createAccount } from "../domain/account.ts";
 import type { Account } from "../domain/account.ts";
 import { generateState } from "../oauth/pkce.ts";
-import { defaultOAuthFetch, type OAuthFetch } from "../oauth/http.ts";
+import { defaultOAuthFetch, type OAuthFetch, OAuthTokenError } from "../oauth/http.ts";
 import type { Pending, SignInFlow, SignedIn } from "../oauth/flow.ts";
 import { CODEX_ENDPOINTS, CODEX_PROVIDER } from "../oauth/codex.ts";
 import { SIGN_IN_FLOWS, signInFlow } from "../oauth/flows.ts";
@@ -30,6 +30,16 @@ export type OAuthRoutesDeps = {
 	flows?: readonly SignInFlow[];
 	codexCallback?: Server;
 };
+
+function signInError(error: unknown, fallback: string): string {
+	if (error instanceof OAuthTokenError) return fallback + " (HTTP " + error.status + ")";
+	return fallback;
+}
+
+function publicOAuthCode(value: string): string {
+	return ["access_denied", "invalid_request", "server_error", "temporarily_unavailable"].includes(value)
+		? value : "authorization failed";
+}
 
 const PENDING_TTL_MS = 10 * 60_000;
 const CALLBACK_PATH = "/api/oauth/callback";
@@ -178,7 +188,7 @@ function parsePasted(input: string): { code: string; callbackState: string | nul
 			throw new Error("pasted value is not a valid URL");
 		}
 		const error = url.searchParams.get("error");
-		if (error !== null && error !== "") throw new Error(`OAuth error: ${error}`);
+		if (error !== null && error !== "") throw new Error(`OAuth error: ${publicOAuthCode(error)}`);
 		const code = url.searchParams.get("code");
 		if (code === null || code === "") throw new Error("callback URL has no code");
 		const state = url.searchParams.get("state");
@@ -312,7 +322,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 				pending.set(state, { flow, pending: flowPending, expiresAt: now() + PENDING_TTL_MS, autoComplete });
 				return { state, start: autoComplete ? { ...start, autoComplete: true } : start };
 			} catch (error) {
-				const message = error instanceof Error ? error.message : "sign-in start failed";
+				const message = signInError(error, "sign-in start failed");
 				return sendError(reply, 502, message);
 			}
 		});
@@ -323,7 +333,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			const state = typeof rawState === "string" ? rawState : "";
 			const rawError = query.error;
 			if (typeof rawError === "string" && rawError !== "") {
-				return reply.code(400).type("text/html").send(htmlPage("Sign-in failed", `The provider returned an error: ${rawError}`, false));
+				return reply.code(400).type("text/html").send(htmlPage("Sign-in failed", `The provider returned an error: ${publicOAuthCode(rawError)}`, false));
 			}
 			const rawCode = query.code;
 			const code = typeof rawCode === "string" ? rawCode : "";
@@ -348,7 +358,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 					htmlPage("Signed in", `${result.label} was added to ${result.provider}.`, true),
 				);
 			} catch (error) {
-				const message = error instanceof Error ? error.message : "token exchange failed";
+				const message = signInError(error, "token exchange failed");
 				return reply.code(502).type("text/html").send(htmlPage("Sign-in failed", message, false));
 			}
 		});
@@ -401,7 +411,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 				return reply.send(result);
 			} catch (error) {
 				if (status !== undefined) status.result = "failed";
-				const message = error instanceof Error ? error.message : "token exchange failed";
+				const message = signInError(error, "token exchange failed");
 				return sendError(reply, 502, message);
 			}
 		});
@@ -437,7 +447,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 				const persisted = persist(result, flow.provider);
 				return { status: "done", accountId: persisted.accountId, label: persisted.label, email: persisted.email };
 			} catch (error) {
-				const message = error instanceof Error ? error.message : "device sign-in failed";
+				const message = signInError(error, "device sign-in failed");
 				return sendError(reply, 502, message);
 			}
 		});
@@ -458,7 +468,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 				const result = persist(signedIn, flow.provider, flow.provider === "codex");
 				return reply.send({ accountId: result.accountId, label: result.label, email: result.email });
 			} catch (error) {
-				const message = error instanceof Error ? error.message : "token import failed";
+				const message = signInError(error, "token import failed");
 				return sendError(reply, 502, message);
 			}
 		});

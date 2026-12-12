@@ -1,14 +1,19 @@
 // Providers admin API: list with aliases, endpoint config, account health
 // counts and effective routing strategy; patch, create custom
 // OpenAI-compatible providers, and delete custom providers.
+import { parseProviderBaseUrl } from "../net/trusted-url.ts";
+import { withTransaction } from "../storage/db.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import type { Protocol } from "../protocols/types.ts";
 import { modelId } from "../domain/ids.ts";
+import { signInFlow } from "../oauth/flows.ts";
+import { OAuthTokenError } from "../oauth/http.ts";
+import { ModelListingHttpError } from "../providers/types.ts";
 import { credentialFor } from "../credentials/store.ts";
 import { defaultStrategyFor, isConcurrencyLimit, MAX_CONCURRENT_PREFIX, maxConcurrent, routingStrategy, type PipelineDeps } from "../pipeline/deps.ts";
 import type { SecretBox } from "../storage/secrets.ts";
-import { listAccountsByProvider, loadAccountState } from "../storage/accounts.ts";
+import { firstEnabledAccount } from "../storage/accounts.ts";
 import { deleteProvider, getProvider, listProviderModels, listProviders, setProviderModelEnabled, setProviderModelsEnabled, syncProviderModels, updateProviderConfig, upsertProvider, type ProviderRecord } from "../storage/providers.ts";
 import { getSetting, putSetting } from "../storage/settings.ts";
 import { isRecord } from "../pipeline/prepare.ts";
@@ -35,10 +40,15 @@ const BUILTIN_PROVIDER_IDS: ReadonlySet<string> = new Set([
 	...CATALOG_PROVIDER_IDS,
 ]);
 
-const OAUTH_CAPABLE: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const PROVIDER_ALIAS_PREFIX = "provider_alias.";
 const STRATEGY_PREFIX = "routing.strategy.";
+
+function modelListingError(error: unknown): string {
+	const status = error instanceof ModelListingHttpError || error instanceof OAuthTokenError ? error.status :
+		error instanceof Error ? /\bHTTP ([45]\d\d)\b/.exec(error.message)?.[1] : undefined;
+	return status === undefined ? "Couldn't fetch models" : `Model discovery failed (HTTP ${status})`;
+}
 
 function sendError(reply: FastifyReply, status: number, message: string) {
 	return reply.code(status).send({ error: { code: status === 404 ? "NOT_FOUND" : "INVALID_REQUEST", message } });
@@ -67,31 +77,26 @@ function aliasesByProvider(db: DatabaseSync): Map<string, string[]> {
 	return map;
 }
 
-function accountCounts(db: DatabaseSync, provider: string, now: number): { total: number; enabled: number; benched: number; broken: number } {
-	const counts = { total: 0, enabled: 0, benched: 0, broken: 0 };
-	for (const account of listAccountsByProvider(db, provider)) {
-		counts.total += 1;
-		if (account.enabled) counts.enabled += 1;
-		const state = loadAccountState(db, account.id);
-		const until = state.accountRetryAfter;
-		if (until !== null && until > now) {
-			counts.benched += 1;
-			if (state.accountReason === "unauthorized" || state.accountReason === "payment_required") {
-				counts.broken += 1;
-			}
-		}
-	}
-	return counts;
+type AccountCounts = { total: number; enabled: number; benched: number; broken: number };
+
+function accountCounts(db: DatabaseSync, now: number): Map<string, AccountCounts> {
+	const rows = db.prepare(`
+		SELECT a.provider_id, COUNT(*) AS total, SUM(a.enabled) AS enabled,
+			COUNT(*) FILTER (WHERE s.account_retry_after > ?) AS benched,
+			COUNT(*) FILTER (WHERE s.account_retry_after > ? AND s.account_reason IN ('unauthorized','payment_required')) AS broken
+		FROM accounts a LEFT JOIN account_state s ON s.account_id = a.id GROUP BY a.provider_id
+	`).all(now, now) as (AccountCounts & { provider_id: string })[];
+	return new Map(rows.map(({ provider_id, ...counts }) => [provider_id, counts]));
 }
 
-function providerView(db: DatabaseSync, record: ProviderRecord, aliases: Map<string, string[]>, now: number) {
+function providerView(db: DatabaseSync, record: ProviderRecord, aliases: Map<string, string[]>, now: number, counts = accountCounts(db, now)) {
 	const config = effectiveProviderConfig(db, record);
 	return {
 		id: record.id,
 		label: record.label,
 		enabled: record.enabled,
 		custom: !BUILTIN_PROVIDER_IDS.has(record.id),
-		oauthCapable: OAUTH_CAPABLE.has(record.id),
+		oauthCapable: signInFlow(record.id) !== null,
 		aliases: aliases.get(record.id) ?? [],
 		baseUrl: config.baseUrl,
 		defaultProtocol: config.defaultProtocol,
@@ -101,20 +106,8 @@ function providerView(db: DatabaseSync, record: ProviderRecord, aliases: Map<str
 			const capabilities = mediaCapabilities(record.id, entry.model);
 			return capabilities.length === 0 ? entry : { ...entry, capabilities };
 		}),
-		accounts: accountCounts(db, record.id, now),
+		accounts: counts.get(record.id) ?? { total: 0, enabled: 0, benched: 0, broken: 0 },
 	};
-}
-
-function parseBaseUrl(value: unknown): string | null | undefined {
-	if (value === null) return null;
-	if (typeof value !== "string" || value.trim() === "") return undefined;
-	try {
-		const url = new URL(value.trim());
-		if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-		return url.toString().replace(/\/+$/, "");
-	} catch {
-		return undefined;
-	}
 }
 
 function parseProtocol(value: unknown): Protocol | null | undefined {
@@ -135,15 +128,11 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			}
 			const at = now();
 			const aliases = aliasesByProvider(deps.db);
-			const connected = new Set(
-				(deps.db.prepare("SELECT DISTINCT provider_id AS id FROM accounts").all() as Array<{ id: string }>).map(
-					(row) => row.id,
-				),
-			);
+			const connected = accountCounts(deps.db, at);
 			return {
 				providers: listProviders(deps.db)
 					.filter((record) => connected.has(record.id))
-					.map((record) => providerView(deps.db, record, aliases, at)),
+					.map((record) => providerView(deps.db, record, aliases, at, connected)),
 			};
 		});
 
@@ -164,9 +153,8 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			if (!PROVIDER_ID_PATTERN.test(id)) return sendError(reply, 400, "id must be a lowercase slug (a-z, 0-9, -)");
 			if (BUILTIN_PROVIDER_IDS.has(id)) return sendError(reply, 400, `"${id}" is a built-in provider`);
 			if (getProvider(deps.db, id) !== null) return sendError(reply, 400, `provider "${id}" already exists`);
-			const baseUrl = parseBaseUrl(body.base_url ?? body.baseUrl);
-			if (baseUrl === undefined) return sendError(reply, 400, "base_url must be an http(s) URL");
-			if (baseUrl === null) return sendError(reply, 400, "base_url is required");
+			const baseUrl = parseProviderBaseUrl(body.base_url ?? body.baseUrl);
+			if (baseUrl === undefined) return sendError(reply, 400, "base_url must be an HTTPS URL or local HTTP URL without credentials, query or fragment");
 			const protocol = parseProtocol(body.default_protocol ?? body.defaultProtocol ?? "openai-chat");
 			if (protocol === undefined) return sendError(reply, 400, "default_protocol must be one of openai-chat, openai-responses, anthropic, gemini");
 			const label = body.label;
@@ -175,8 +163,11 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			}
 			const enabled = body.enabled ?? true;
 			if (typeof enabled !== "boolean") return sendError(reply, 400, "enabled must be a boolean");
-			upsertProvider(deps.db, { id, label: label ?? "", enabled }, now());
-			updateProviderConfig(deps.db, id, { baseUrl, defaultProtocol: protocol }, now());
+			withTransaction(deps.db, () => {
+				const at = now();
+				upsertProvider(deps.db, { id, label: label ?? "", enabled }, at);
+				updateProviderConfig(deps.db, id, { baseUrl, defaultProtocol: protocol }, at);
+			});
 			const created = getProvider(deps.db, id);
 			if (created === null) return sendError(reply, 500, "provider create failed");
 			const at = now();
@@ -186,35 +177,50 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 		app.post<{ Params: { id: string } }>("/api/providers/:id/models/sync", async (request, reply) => {
 			const record = getProvider(deps.db, request.params.id);
 			if (record === null) return sendError(reply, 404, "provider not found");
-			const account = listAccountsByProvider(deps.db, record.id).find((candidate) => candidate.enabled);
-			if (account === undefined) return sendError(reply, 400, "enable an account before syncing models");
+			const account = firstEnabledAccount(deps.db, record.id);
+			if (account === null) return sendError(reply, 400, "enable an account before syncing models");
 			const executor = deps.executors.get(record.id);
 			if (executor === undefined) return sendError(reply, 404, `provider not configured: ${record.id}`);
 			const clientSignal = clientDisconnectSignal(reply);
+			let secret = account.secret;
 			let discovered;
 			try {
 				const signal = AbortSignal.any([clientSignal, AbortSignal.timeout(30_000)]);
 				signal.throwIfAborted();
-				discovered = await executor.listModels({
-					account,
-					credential: credentialFor({ db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch, now }, account, signal),
-					signal,
-				});
+				const load = credentialFor({
+					db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch, now,
+					onVersion: (version) => { secret = version; },
+				}, account, signal);
+				const checkSource = () => {
+					const current = firstEnabledAccount(deps.db, record.id);
+					if (current?.id !== account.id || current.secret !== secret ||
+						getProvider(deps.db, record.id)?.configRevision !== record.configRevision) {
+						throw new Error("Model discovery source changed");
+					}
+				};
+				const credential = async () => {
+					checkSource();
+					const value = await load();
+					signal.throwIfAborted();
+					checkSource();
+					return value;
+				};
+				discovered = await executor.listModels({ account, credential, signal });
 				signal.throwIfAborted();
 			} catch (error) {
 				if (clientSignal.aborted) return;
 				return reply.code(502).send({
 					error: {
 						code: "UPSTREAM_ERROR",
-						message: error instanceof Error ? error.message : "Couldn't fetch models",
+						message: modelListingError(error),
 					},
 				});
 			}
-			const synced = syncProviderModels(deps.db, record.id, discovered, now(), record.configRevision);
+			const synced = syncProviderModels(deps.db, record.id, discovered, now(), record.configRevision, { id: account.id, secret });
 			const current = getProvider(deps.db, record.id);
 			if (current === null) return sendError(reply, 404, "provider not found");
 			if (synced === null || current.configRevision !== record.configRevision) {
-				return reply.code(409).send({ error: { code: "CONFIG_CHANGED", message: "Provider configuration changed during Sync; try again" } });
+				return reply.code(409).send({ error: { code: "CONFIG_CHANGED", message: "Provider configuration or account changed during Sync. Try again." } });
 			}
 			return { provider: providerView(deps.db, current, aliasesByProvider(deps.db), now()) };
 		});
@@ -274,13 +280,11 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 				if (typeof body.enabled !== "boolean") return sendError(reply, 400, "enabled must be a boolean");
 				enabled = body.enabled;
 			}
-			if (body.enabled !== undefined || body.label !== undefined) {
-				upsertProvider(deps.db, { id: record.id, label, enabled }, now());
-			}
 			const configPatch: { baseUrl?: string | null; defaultProtocol?: Protocol | null } = {};
 			if (body.base_url !== undefined || body.baseUrl !== undefined) {
-				const baseUrl = parseBaseUrl(body.base_url !== undefined ? body.base_url : body.baseUrl);
-				if (baseUrl === undefined) return sendError(reply, 400, "base_url must be an http(s) URL or null");
+				const raw = body.base_url !== undefined ? body.base_url : body.baseUrl;
+				const baseUrl = raw === null ? null : parseProviderBaseUrl(raw);
+				if (baseUrl === undefined) return sendError(reply, 400, "base_url must be an HTTPS URL or local HTTP URL without credentials, query or fragment or null");
 				configPatch.baseUrl = baseUrl;
 			}
 			if (body.default_protocol !== undefined || body.defaultProtocol !== undefined) {
@@ -290,22 +294,21 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 				}
 				configPatch.defaultProtocol = protocol;
 			}
-			if (Object.keys(configPatch).length > 0) {
-				updateProviderConfig(deps.db, record.id, configPatch, now());
-			}
-			if (body.strategy !== undefined) {
-				if (body.strategy === null) {
-					deps.db.prepare("DELETE FROM settings WHERE key = ?").run(`${STRATEGY_PREFIX}${record.id}`);
-				} else if (typeof body.strategy === "string" && STRATEGY_NAMES.has(body.strategy)) {
-					putSetting(deps.db, `${STRATEGY_PREFIX}${record.id}`, body.strategy, now());
-				} else {
-					return sendError(reply, 400, `strategy must be one of ${STRATEGIES.map((s) => s.name).join(", ")}, or null`);
-				}
-			}
-			if (body.maxConcurrent !== undefined) {
-				putSetting(deps.db, `${MAX_CONCURRENT_PREFIX}${record.id}`, body.maxConcurrent, now());
+			const { strategy, maxConcurrent } = body;
+			if (strategy !== undefined && strategy !== null && (typeof strategy !== "string" || !STRATEGY_NAMES.has(strategy))) {
+				return sendError(reply, 400, `strategy must be one of ${STRATEGIES.map((s) => s.name).join(", ")}, or null`);
 			}
 			const at = now();
+			withTransaction(deps.db, () => {
+				if (body.enabled !== undefined || body.label !== undefined) {
+					upsertProvider(deps.db, { id: record.id, label, enabled }, at);
+				}
+				if (Object.keys(configPatch).length > 0) updateProviderConfig(deps.db, record.id, configPatch, at);
+				const key = STRATEGY_PREFIX + record.id;
+				if (strategy === null) deps.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+				else if (strategy !== undefined) putSetting(deps.db, key, strategy, at);
+				if (maxConcurrent !== undefined) putSetting(deps.db, MAX_CONCURRENT_PREFIX + record.id, maxConcurrent, at);
+			});
 			const updated = getProvider(deps.db, record.id);
 			if (updated === null) return sendError(reply, 404, "provider not found");
 			return { provider: providerView(deps.db, updated, aliasesByProvider(deps.db), at) };

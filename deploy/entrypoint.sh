@@ -12,6 +12,10 @@ KEY_FILE="$DATA_DIR/switchyard-secret.key"
 
 if [ -z "${SWITCHYARD_SECRET_KEY:-}" ]; then
 	if [ ! -f "$KEY_FILE" ]; then
+		if [ -s "$DATA_DIR/switchyard.db" ]; then
+			echo "[entrypoint] restore the matching switchyard-secret.key or set SWITCHYARD_SECRET_KEY for this database" >&2
+			exit 1
+		fi
 		node --input-type=module - "$KEY_FILE" <<'NODE'
 import { randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, linkSync, openSync, unlinkSync, writeFileSync } from 'node:fs';

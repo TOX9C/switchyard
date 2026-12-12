@@ -265,3 +265,20 @@ test("a provider tick waits out a sample of another provider instead of joining 
 	assert.equal(calls.length, 2);
 	assert.match(calls[1]!, /wham\/usage/);
 });
+
+test("sampling tracks consecutive per-account errors without retaining the provider message", async () => {
+	using db = claudeDb();
+	const { fetch } = jsonFetch({ "api/oauth/usage": { five_hour: { utilization: 20 } } });
+	let failed = true;
+	const sampler = createQuotaSampler({ db, secrets, now: () => 5000, fetch: async (url, init) => {
+		if (failed) throw new Error("secret-marker");
+		return fetch(url, init);
+	} });
+	await sampler.tick();
+	await sampler.tick();
+	const id = "claude-code--main--oauth";
+	assert.deepEqual(sampler.lastFailure?.(id), { count: 2, category: "read", at: 5000 });
+	failed = false;
+	await sampler.tick();
+	assert.equal(sampler.lastFailure?.(id), undefined);
+});

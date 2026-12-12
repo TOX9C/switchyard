@@ -175,6 +175,13 @@ export function QuotasScreen(): JSX.Element {
 				</Banner>
 			)}
 
+			{accounts.map(({ accountId, label, sampleFailure, latestAt }) => sampleFailure && (
+				<Banner key={accountId} tone="bad">
+					<strong>{label || accountId}</strong> · {sampleFailure.count} failed quota {sampleFailure.count === 1 ? "check" : "checks"} ({sampleFailure.category}).
+					{" "}{latestAt === null ? "No successful sample yet." : `Last successful sample ${formatRelative(latestAt, now)}.`}
+					{sampleFailure.category === "credential" && " Check the sign-in on the Providers page."}
+				</Banner>
+			))}
 			{snapshot === null && error === null && <LoadingState />}
 			{snapshot !== null && allPools.length === 0 && allAccounts.length === 0 && (
 				<Card>

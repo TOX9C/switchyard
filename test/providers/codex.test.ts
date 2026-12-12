@@ -243,7 +243,7 @@ test("listModels returns the codex catalog and protocolFor is openai-responses",
 	const executor = createCodexExecutor({ fetch: async () => new Response("{}") });
 	assert.equal(executor.provider, "codex");
 	assert.equal(executor.protocolFor(modelId("gpt-5.5")), "openai-responses");
-	const models = await executor.listModels(ctx());
+	const models = await executor.listModels(ctx({ kind: "api-key", key: "key" }));
 	assert.ok(models.includes(modelId("gpt-5.5")));
 	assert.ok(models.includes(modelId("gpt-6-sol")));
 });
@@ -266,15 +266,14 @@ test("listModels fetches the live ChatGPT codex catalog for OAuth accounts", asy
 	assert.equal(seen[0]!.headers.originator, "codex-tui");
 });
 
-test("listModels falls back to the static catalog when the live catalog fails", async () => {
+test("listModels rejects OAuth discovery when the live catalog fails", async () => {
 	for (const fetchImpl of [
 		async () => new Response("nope", { status: 403 }),
 		async () => new Response("not json", { status: 200 }),
 		async () => Response.json({ models: [] }),
 		async (): Promise<Response> => { throw new Error("network down"); },
 	] satisfies OAuthFetch[]) {
-		const models = await createCodexExecutor({ fetch: fetchImpl }).listModels(ctx());
-		assert.ok(models.includes(modelId("gpt-5.5")));
+		await assert.rejects(createCodexExecutor({ fetch: fetchImpl }).listModels(ctx()));
 	}
 });
 

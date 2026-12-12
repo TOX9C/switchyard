@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { openDb } from "../../src/storage/db.ts";
-import { insertQuotaSamples } from "../../src/quota/store.ts";
+import { createQuotaSnapshotReader, insertQuotaSamples } from "../../src/quota/store.ts";
 import { projectPools } from "../../src/quota/project.ts";
 import type { QuotaWindow } from "../../src/quota/types.ts";
 import { upsertAccount, upsertProviderForTest } from "./helpers.ts";
@@ -101,4 +101,38 @@ test("burn window ignores drops inside the window", () => {
 	assert.ok(pool!.burnPerHour !== null);
 	assert.ok(Math.abs(pool!.burnPerHour - 5) < 0.5);
 	db.close();
+});
+
+test("burn uses the latest account baseline with ties across active models only", () => {
+	using db = openDb(":memory:");
+	seed(db, [], null);
+	const add = (hours: number, model: string, used: number, resetAt: number | null = null) =>
+		insertQuotaSamples(db, "claude-code", "acc-1", NOW - hours * H, [{ ...windowAt(used, resetAt), model }]);
+	add(10, "old", 0.95);
+	add(4, "one", 0.1);
+	add(4, "two", 0.4);
+	add(3, "expired", 1, NOW);
+	for (const model of ["old", "one", "two"]) add(0, model, 0.7);
+	add(-1, "two", 1);
+	assert.equal(projectPools(db, NOW, 3 * H)[0].burnPerHour, 10);
+	assert.equal(projectPools(db, NOW, 6 * H)[0].burnPerHour, 5);
+});
+
+test("raw quota snapshots invalidate on new writes, clock changes and scheduled observations", () => {
+	using db = openDb(":memory:");
+	seed(db, [{ at: NOW, used: 0.1 }, { at: NOW + H, used: 0.8 }], NOW + H / 2);
+	const read = createQuotaSnapshotReader(db);
+	const first = read(NOW);
+	const expired = read(NOW + H / 2);
+	assert.equal(expired.latest, first.latest);
+	assert.equal(projectPools(db, NOW + H / 2, H, expired.latest, expired.pools)[0].accountCount, 0);
+	assert.equal(read(NOW + H).latest[0].usedFraction, 0.8);
+	assert.equal(read(NOW).latest[0].usedFraction, 0.1);
+	insertQuotaSamples(db, "claude-code", "acc-1", NOW + 1, [windowAt(0.5, null)]);
+	assert.equal(read(NOW + 1).latest[0].usedFraction, 0.5);
+	db.exec("UPDATE accounts SET enabled = 0");
+	assert.deepEqual(read(NOW + 1).latest, []);
+	db.exec("DELETE FROM accounts");
+	assert.equal(read(NOW + 1).pools.length, 1);
+	assert.equal(read(NOW + 32 * 24 * H).pools.length, 0);
 });

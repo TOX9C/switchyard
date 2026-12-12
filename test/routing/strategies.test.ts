@@ -189,3 +189,23 @@ test("usage tracker counts picks, finishes and the consecutive streak", () => {
 	usage.noteFinish(accountId("a"));
 	assert.equal(usage.stats(accountId("a")).inFlight, 0);
 });
+
+test("soonest reset ranks fresh usable, unknown, then exhausted across overlapping limits", () => {
+	using db = openDb(":memory:");
+	upsertProvider(db, { id: PROVIDER });
+	putSetting(db, "routing.strategy.agy", "soonest-reset");
+	const candidates = [candidate("a"), candidate("b"), candidate("c")];
+	for (const { account } of candidates) upsertAccount(db, account, NOW);
+	const window = { pool: "antigravity:gemini", model: MODEL, usedFraction: 0, remaining: 1, limit: null, resetAt: NOW + 60_000 };
+	const empty = { ...window, pool: "weekly", usedFraction: 1, remaining: 0, resetAt: NOW + 120_000 };
+	insertQuotaSamples(db, PROVIDER, "a", NOW, [window, empty]);
+	insertQuotaSamples(db, PROVIDER, "b", NOW, [{ ...window, resetAt: NOW + 600_000 }]);
+	insertQuotaSamples(db, PROVIDER, "c", NOW - 2 * 3_600_000, [empty]);
+	const selector = createSelectorCache(db, () => NOW, { usage: createUsageTracker() }).for(PROVIDER);
+	assert.equal(pickedId(selector, candidates), "b");
+	assert.equal(pickedId(selector, [candidates[0], candidates[2]]), "c");
+	insertQuotaSamples(db, PROVIDER, "b", NOW + 1, [{ ...empty, resetAt: NOW + 180_000 }]);
+	assert.equal(pickedId(selector, candidates.slice(0, 2), NOW + 1), "a");
+	// At the reset boundary the blocked window has expired.
+	assert.equal(pickedId(selector, candidates.slice(0, 2), NOW + 120_000), "a");
+});

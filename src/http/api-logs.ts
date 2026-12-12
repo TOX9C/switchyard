@@ -23,6 +23,7 @@ function toQuery(query: Record<string, unknown>): CallQuery {
 	const sort = single(query.sort as string | string[] | undefined);
 	const order = single(query.order as string | string[] | undefined);
 	return {
+		includeFacets: single(query.includeFacets as string | string[] | undefined) !== "false",
 		state: single(query.state as string | string[] | undefined),
 		provider: single(query.provider as string | string[] | undefined),
 		model: single(query.model as string | string[] | undefined),

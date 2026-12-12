@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { modelId, providerId, type ModelId, type ProviderId } from "../domain/ids.ts";
+import { firstEnabledAccount } from "./accounts.ts";
+import type { Account } from "../domain/account.ts";
 import { withTransaction } from "./db.ts";
 import { booleanValue, nullableStringValue, numberValue, stringValue } from "./rows.ts";
 
@@ -122,10 +124,15 @@ export function syncProviderModels(
 	models: readonly ModelId[],
 	now: number = Date.now(),
 	expectedRevision?: string,
+	expectedAccount?: Pick<Account, "id" | "secret">,
 ): ProviderModel[] | null {
 	const providerKey = providerId(id);
 	return withTransaction(db, () => {
 		if (expectedRevision !== undefined && getProvider(db, providerKey)?.configRevision !== expectedRevision) return null;
+		if (expectedAccount) {
+			const source = firstEnabledAccount(db, providerKey);
+			if (source?.id !== expectedAccount.id || source.secret !== expectedAccount.secret) return null;
+		}
 
 		// Keep explicit disables even when discovery temporarily omits a model.
 		db.prepare("DELETE FROM provider_models WHERE provider_id = ? AND enabled = 1").run(providerKey);

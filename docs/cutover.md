@@ -20,12 +20,21 @@ docker images switchyard:prod    # note the size for the report
 
 ## 1. Back up the production volume
 
+Treat the full volume archive as a credential. Store it on encrypted storage
+with restricted access and encrypt exported copies using a key held separately
+from the archive. A current installation also needs the matching
+`switchyard-secret.key` or externally supplied `SWITCHYARD_SECRET_KEY`.
+Keep that key with the recovery plan. Test the restore on an isolated volume
+before relying on it. Startup refuses to generate a replacement key for a
+nonempty `switchyard.db` and stops if no stored account can be decrypted.
+
 `switchyard-data` is mounted at `/data` and holds `direct.sqlite` (old main
 db), `logs.sqlite` (old request logs, imported into `calls`/`call_attempts`
 plus per-call artifacts) and `secret.key` (32 raw bytes, the old encryption
 key).
 
 ```bash
+umask 077
 mkdir -p "$HOME/switchyard-backups"
 BACKUP="$HOME/switchyard-backups/switchyard-data-$(date +%Y%m%d-%H%M%S).tar.gz"
 docker run --rm -v switchyard-data:/data:ro -v "$HOME/switchyard-backups":/backup \
@@ -33,9 +42,9 @@ docker run --rm -v switchyard-data:/data:ro -v "$HOME/switchyard-backups":/backu
 ls -lh "$BACKUP"
 ```
 
-This is a live copy of a SQLite database plus its `-wal`/`-shm` files; it is
-consistent enough for a rehearsal. For the pre-cutover backup, prefer taking it
-right before step 4 or repeating it there.
+A live archive can capture SQLite files at different points in time.
+For a consistent recovery copy, stop writers before taking the archive
+and include the database, its WAL files, the artifacts and the matching key.
 
 ## 2. Seed the rehearsal volume
 

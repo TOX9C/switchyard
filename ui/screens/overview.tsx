@@ -70,7 +70,7 @@ export function OverviewScreen(): JSX.Element {
 				ok("quota");
 			})
 			.catch(fail("quota", "Couldn't load quota."));
-		listCalls({ limit: RECENT_CALLS, sort: "time", order: "desc" })
+		listCalls({ includeFacets: false, limit: RECENT_CALLS, sort: "time", order: "desc" })
 			.then((page) => {
 				setCalls(page.calls);
 				ok("calls");

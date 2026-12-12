@@ -12,7 +12,7 @@ export type OAuthFetch = (
 ) => Promise<Response>;
 
 export const defaultOAuthFetch: OAuthFetch = (url, init) =>
-	fetch(url, { method: init.method, headers: init.headers, body: init.body, signal: init.signal });
+	fetch(url, { method: init.method, headers: init.headers, body: init.body, signal: init.signal, redirect: "error" });
 
 // Thrown by token-endpoint calls. `oauthError` carries the OAuth `error`
 // field (e.g. "invalid_grant") when the endpoint returned one.
@@ -28,20 +28,14 @@ export class OAuthTokenError extends Error {
 	}
 }
 
-async function errorDetail(res: Response): Promise<{ oauthError: string | null; detail: string }> {
+// Keep the error code for internal refresh policy. Descriptions and raw
+// response bodies may contain tokens and must never become diagnostics.
+async function errorCode(res: Response): Promise<string | null> {
 	try {
-		const text = await res.text();
-		let oauthError: string | null = null;
-		try {
-			const parsed = JSON.parse(text) as { error?: unknown; error_description?: unknown };
-			if (typeof parsed.error === "string") oauthError = parsed.error;
-			const desc = typeof parsed.error_description === "string" ? parsed.error_description : "";
-			return { oauthError, detail: desc === "" ? text.slice(0, 300) : desc };
-		} catch {
-			return { oauthError, detail: text.slice(0, 300) };
-		}
+		const body = await res.json() as { error?: unknown };
+		return typeof body?.error === "string" ? body.error : null;
 	} catch {
-		return { oauthError: null, detail: "" };
+		return null;
 	}
 }
 
@@ -57,8 +51,8 @@ export async function postForm(
 		body: new URLSearchParams(fields).toString(),
 	});
 	if (!res.ok) {
-		const { oauthError, detail } = await errorDetail(res);
-		throw new OAuthTokenError(res.status, oauthError, `token request failed (HTTP ${res.status})${detail === "" ? "" : `: ${detail}`}`);
+		const oauthError = await errorCode(res);
+		throw new OAuthTokenError(res.status, oauthError, `token request failed (HTTP ${res.status})`);
 	}
 	return (await res.json()) as Record<string, unknown>;
 }
@@ -68,8 +62,8 @@ async function readJsonOrThrow(
 	what: string,
 ): Promise<Record<string, unknown>> {
 	if (!res.ok) {
-		const { oauthError, detail } = await errorDetail(res);
-		throw new OAuthTokenError(res.status, oauthError, `${what} failed (HTTP ${res.status})${detail === "" ? "" : `: ${detail}`}`);
+		const oauthError = await errorCode(res);
+		throw new OAuthTokenError(res.status, oauthError, `${what} failed (HTTP ${res.status})`);
 	}
 	return (await res.json()) as Record<string, unknown>;
 }

@@ -62,7 +62,10 @@ export type QuotaSamplerDeps = {
 	intervalMs?: number;
 };
 
+export type SampleFailure = { category: QuotaSampleError["category"]; count: number; at: number };
+
 export type QuotaSampler = {
+	lastFailure?(accountId: string): SampleFailure | undefined;
 	// providerId limits a manual sample to that provider's accounts; omitted
 	// samples every quota account.
 	tick(source?: "scheduled", providerId?: string): Promise<QuotaTickResult>;
@@ -110,6 +113,7 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 	// providerId is undefined for a sample of every account.
 	let inFlight: { providerId: string | undefined; promise: Promise<QuotaTickResult> } | null = null;
 	let lastPrune = 0;
+	const failures = new Map<string, SampleFailure>();
 
 	// One account: refresh its credential, read its windows, store them.
 	const sampleAccount = async (account: Account): Promise<{ windows: number } | QuotaSampleError> => {
@@ -135,6 +139,18 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 		try {
 			const accounts = quotaAccounts(deps.db, providerId);
 			const outcomes = await mapLimit(accounts, SAMPLE_CONCURRENCY, sampleAccount);
+			if (providerId === undefined) {
+				const active = new Set<string>(accounts.map(a => a.id));
+				for (const id of failures.keys()) if (!active.has(id)) failures.delete(id);
+			}
+			outcomes.forEach((outcome, i) => {
+				const id = accounts[i].id;
+				if ("error" in outcome) {
+					failures.set(id, { category: outcome.category, at: now(), count: (failures.get(id)?.count ?? 0) + 1 });
+				} else {
+					failures.delete(id);
+				}
+			});
 			const errors = outcomes.filter((o): o is QuotaSampleError => "error" in o);
 			const windows = outcomes.reduce((n, o) => n + ("windows" in o ? o.windows : 0), 0);
 			lastPrune = pruneQuotaSamplesIfDue(deps.db, now(), lastPrune);
@@ -183,6 +199,7 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 
 	return {
 		tick,
+		lastFailure: id => failures.get(id),
 		start() {
 			const id = setInterval(() => void tick("scheduled"), deps.intervalMs ?? QUOTA_SAMPLE_INTERVAL_MS);
 			id.unref?.();

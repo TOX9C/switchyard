@@ -1,6 +1,7 @@
 // SSE forwarding for the /v1 pipeline: pulls upstream SSE events through the
 // stream translator into the client sink, sends comment keep-alives while the
 // stream is quiet, and accumulates capped copies for the call artifact.
+import { redactDiagnostic } from "../credentials/redact.ts";
 import { formatSse, parseSse, type SseEvent } from "../protocols/sse.ts";
 import type { RawUsage, StreamTranslator } from "../protocols/types.ts";
 import { responsesFailure } from "../protocols/openai-responses/failure.ts";
@@ -36,7 +37,7 @@ export type StreamPumpResult = {
 	forwardedUpstreamError: boolean;
 };
 
-function upstreamSseError(event: SseEvent, upstreamResponses: boolean): { message: string; status?: number } | null {
+function upstreamSseError(event: SseEvent, upstreamResponses: boolean): { message: string; status?: number; root: unknown } | null {
 	const { data } = event;
 	if (!data.includes('"error"') && !(upstreamResponses && (event.event === "response.failed" || event.event === "error" || data.includes('"response.failed"')))) return null;
 	try {
@@ -44,12 +45,12 @@ function upstreamSseError(event: SseEvent, upstreamResponses: boolean): { messag
 		if (root === null || typeof root !== "object" || Array.isArray(root)) return null;
 		if (upstreamResponses) {
 			const failure = responsesFailure(root, event.event);
-			if (failure !== null) return failure;
+			if (failure !== null) return { ...failure, root };
 		}
 		const error = root.error;
 		if (typeof error !== "object" || error === null || Array.isArray(error)) return null;
 		const message = (error as Record<string, unknown>).message;
-		return typeof message === "string" && message !== "" ? { message } : null;
+		return typeof message === "string" && message !== "" ? { message, root } : null;
 	} catch {
 		return null;
 	}
@@ -63,6 +64,7 @@ export async function pumpStream(options: {
 	keepAliveMs?: number;
 	now?: () => number;
 	artifactLimit?: number;
+	redact?: (text: string) => string;
 	onClientEvent?: () => void;
 	// Called once, when the first upstream SSE event arrives.
 	onFirstByte?: () => void;
@@ -100,7 +102,10 @@ export async function pumpStream(options: {
 	let firstByteSent = false;
 
 	const writeClient = async (event: SseEvent): Promise<void> => {
-		if (clientGone || options.signal.aborted) return;
+		if (clientGone || options.signal.aborted) {
+			clientGone = true;
+			return;
+		}
 		const write = options.sink.write(event);
 		if (!(typeof write === "boolean" ? write : await write)) {
 			clientGone = true;
@@ -152,7 +157,17 @@ export async function pumpStream(options: {
 			}
 			if (result.done) reachedEof = true;
 			if (readError !== null || options.signal.aborted || result.done) break;
-			const value = result.value;
+			let value = result.value;
+			const upstreamError = upstreamSseError(value, options.upstreamResponses === true);
+			if (upstreamError !== null) {
+				const redact = options.redact ?? redactDiagnostic;
+				const data = JSON.stringify(upstreamError.root, (key, entry) => {
+					if (/^(?:(?:proxy[-_]?)?authorization|(?:x[-_])?(?:goog[-_])?api[-_]?key|(?:access|refresh|id)[-_]?token|client[-_]?secret|(?:set[-_]?)?cookie)$/i.test(key)) return "[REDACTED]";
+					return typeof entry === "string" ? redact(entry) : entry;
+				});
+				value = { ...value, data };
+				upstreamError.message = redact(upstreamError.message);
+			}
 			if (!firstByteSent) {
 				firstByteSent = true;
 				options.onFirstByte?.();
@@ -168,7 +183,6 @@ export async function pumpStream(options: {
 					rawLength = raw.length <= remaining ? rawLength + raw.length : limit;
 				}
 			}
-			const upstreamError = upstreamSseError(value, options.upstreamResponses === true);
 			if (upstreamError !== null) {
 				if (upstreamError.status !== undefined && options.forwardUpstreamError && (wroteClientEvent || options.forwardFirstUpstreamError)) {
 					await writeClient(value);
@@ -182,7 +196,7 @@ export async function pumpStream(options: {
 				await writeClient(out);
 				if (clientGone) break;
 			}
-			if (clientGone || options.signal.aborted) break;
+			if (clientGone || options.signal.aborted || options.translator.complete) break;
 		}
 	} finally {
 		clearInterval(timer);

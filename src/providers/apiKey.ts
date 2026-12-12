@@ -1,5 +1,6 @@
 // Ported from cliproxy/internal/runtime/executor/openai_compat_executor.go @ 47f18e4
 import { modelId, type ModelId } from "../domain/ids.ts";
+import { parseProviderBaseUrl } from "../net/trusted-url.ts";
 import type { UpstreamFetch, UpstreamFetchResponse } from "../net/egress.ts";
 import type { Protocol } from "../protocols/types.ts";
 import type { MediaOperation } from "./media.ts";
@@ -88,8 +89,8 @@ export function createApiKeyExecutor(options: ApiKeyExecutorOptions): Executor {
 		},
 		async execute(call: UpstreamCall, ctx: ExecuteContext): Promise<UpstreamResponse> {
 			const spec = route(call.model, call.operation);
-			const baseUrl = spec.baseUrl.replace(/\/+$/, "");
-			if (baseUrl === "") throw new Error(`${options.provider}: missing provider baseURL`);
+			const baseUrl = parseProviderBaseUrl(spec.baseUrl);
+			if (baseUrl === undefined) throw new Error(`${options.provider}: invalid provider baseURL`);
 			const key = await credentialKey(ctx);
 			const encoded = options.encodeBody?.(call) ?? {
 				body: requestBody(call, spec.protocol),
@@ -113,8 +114,8 @@ export function createApiKeyExecutor(options: ApiKeyExecutorOptions): Executor {
 			return { status: res.status, headers: res.headers, body: res.body };
 		},
 		async listModels(ctx: ExecuteContext): Promise<ModelId[]> {
-			const baseUrl = options.providerBaseUrl.replace(/\/+$/, "");
-			if (baseUrl === "") throw new Error(`${options.provider}: missing provider baseURL`);
+			const baseUrl = parseProviderBaseUrl(options.providerBaseUrl);
+			if (baseUrl === undefined) throw new Error(`${options.provider}: invalid provider baseURL`);
 			const key = await credentialKey(ctx);
 			const res: UpstreamFetchResponse = await options.fetchFn(`${baseUrl}/models`, {
 				method: "GET",
@@ -122,6 +123,7 @@ export function createApiKeyExecutor(options: ApiKeyExecutorOptions): Executor {
 				signal: ctx.signal,
 			});
 			if (res.status < 200 || res.status >= 300) {
+				void res.body?.cancel().catch(() => {});
 				throw new ModelListingHttpError(res.status, `${options.provider}: model listing failed with HTTP ${res.status}`);
 			}
 			const data = (JSON.parse(await res.text()) as { data?: { id?: unknown }[] }).data ?? [];

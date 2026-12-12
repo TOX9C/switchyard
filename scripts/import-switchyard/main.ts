@@ -5,6 +5,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { parseProviderBaseUrl } from "../../src/net/trusted-url.ts";
 import { providerId } from "../../src/domain/ids.ts";
 import { createAccount, type Account } from "../../src/domain/account.ts";
 import type { Credential } from "../../src/providers/types.ts";
@@ -148,7 +149,9 @@ function accountLabelFor(row: OldCredentialRow): string {
 
 function providerConfigFor(p: OldProvider): Record<string, unknown> | null {
 	if (p.kind === "builtin") return null;
-	return { kind: p.kind, baseUrl: p.baseUrl, protocol: p.defaultUpstreamProtocol };
+	const baseUrl = parseProviderBaseUrl(p.baseUrl);
+	if (!baseUrl) throw new Error("Invalid provider endpoint for " + p.id + ". Use HTTPS or local HTTP.");
+	return { kind: p.kind, baseUrl, protocol: p.defaultUpstreamProtocol };
 }
 
 function setSettingIfChanged(db: DatabaseSync, key: string, value: unknown): boolean {

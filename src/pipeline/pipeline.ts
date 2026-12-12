@@ -4,10 +4,11 @@ import type { ClientProtocol } from "../protocols/types.ts";
 import type { SseEvent } from "../protocols/sse.ts";
 import { responsesFailure } from "../protocols/openai-responses/failure.ts";
 import { clientError, isCodexResponsesClient, streamErrorEvent } from "./errors.ts";
-import { runAttempts, type LoopResult } from "./loop.ts";
+import { ModelBackoff } from "./retry-wait.ts";
+import { PipelineTimings } from "./timings.ts";
+import { ResponseProcessingError, runAttempts, type LoopResult } from "./loop.ts";
 import {
 	message,
-	parseJsonOrText,
 	type AttemptExec,
 	type AttemptOutcome,
 } from "./outcomes.ts";
@@ -55,6 +56,7 @@ export type MediaOutcome =
 	| { kind: "cancelled" };
 
 export type Pipeline = {
+	timings?: PipelineTimings;
 	handleJson(input: PipelineInput): Promise<JsonOutcome | { kind: "cancelled" }>;
 	handleMedia(input: PipelineInput): Promise<MediaOutcome>;
 	handleStream(input: PipelineInput, sink: StreamSink): Promise<StreamResult>;
@@ -96,9 +98,12 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 	const now = deps.now ?? (() => Date.now());
 	const { db } = deps;
 	const usage = deps.usage ?? createUsageTracker();
+	const backoff = new ModelBackoff();
+	const timings = new PipelineTimings();
 	const selectors = createSelectorCache(db, now, { usage, secrets: deps.secrets });
 
 	return {
+		timings,
 		async handleJson(input) {
 			const preparedResult = prepareOrError(deps, input);
 			if (!preparedResult.ok) {
@@ -135,11 +140,12 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 						clientResponse: translated.body,
 						upstreamResponse: parsedBody,
 					};
-				} catch (error) {
-					return { kind: "network", message: `response translation failed: ${message(error)}` };
+				} catch {
+					throw new ResponseProcessingError();
 				}
 			};
 			const result = await runAttempts({
+				backoff, timings,
 				deps,
 				prepared,
 				input,
@@ -180,6 +186,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				};
 			};
 			const result = await runAttempts({
+				backoff, timings,
 				deps,
 				prepared,
 				input,
@@ -230,7 +237,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			const upstreamResponses = prepared.upstreamProtocol === "openai-responses";
 			const forwardUpstreamError = upstreamResponses && input.protocol === "openai-responses";
 			let forwardedUpstreamError = false;
-			const exec: AttemptExec = async ({ upstream, signal, onClientEvent, onFirstByte }) => {
+			const exec: AttemptExec = async ({ upstream, signal, onClientEvent, onFirstByte, redact }) => {
 				if (upstream.body === null) {
 					return { kind: "network", message: "upstream returned no body" };
 				}
@@ -242,6 +249,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				const pumped = await pumpStream({
 					upstream: upstream.body,
 					translator: streamTranslator,
+					redact,
 					sink: countingSink,
 					signal,
 					keepAliveMs: kaMs,
@@ -253,7 +261,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					forwardUpstreamError,
 					forwardFirstUpstreamError: input.codexSocket !== undefined,
 				});
-				if (pumped.clientGone || signal.aborted) return { kind: "cancelled" };
+				if (pumped.clientGone || (signal.aborted && !streamTranslator.complete && !pumped.forwardedUpstreamError)) return { kind: "cancelled" };
 				if (pumped.upstreamErrorStatus !== null) {
 					forwardedUpstreamError = pumped.forwardedUpstreamError;
 					return {
@@ -296,7 +304,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				// a complete tool call. EOF or a transport stall alone isn't terminal.
 				if (pumped.readError !== null && !pumped.terminated) {
 					if (!pumped.wroteClientEvent) return { kind: "network", message: message(pumped.readError) };
-					const reason = message(pumped.readError);
+					const reason = redact(message(pumped.readError));
 					return truncated(`upstream stream failed: ${reason}`, reason);
 				}
 				if (!pumped.terminated) {
@@ -311,6 +319,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				};
 			};
 			const result = await runAttempts({
+				backoff, timings,
 				deps,
 				prepared,
 				input,

@@ -13,6 +13,7 @@ function passthroughStream(): StreamTranslator {
 	let terminated = false;
 	let usage: unknown;
 	return {
+		get complete() { return terminated; },
 		push(event: SseEvent): SseEvent[] {
 			if (terminated) return [];
 			const data = sseData(event);

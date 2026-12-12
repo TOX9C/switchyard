@@ -58,3 +58,24 @@ export function waitForRetry(
 		signal.addEventListener("abort", done, { once: true });
 	});
 }
+
+// One pipeline owns these deadlines. Only a confirmed router queue rejection
+// delays other calls. Route revisions prevent a new endpoint inheriting a wait.
+export class ModelBackoff {
+	private readonly deadlines = new Map<string, number>();
+
+	defer(key: string, until: number): void {
+		if ((this.deadlines.get(key) ?? 0) >= until) return;
+		this.deadlines.delete(key);
+		if (this.deadlines.size >= 1024) this.deadlines.delete(this.deadlines.keys().next().value!);
+		this.deadlines.set(key, until);
+	}
+
+	remaining(key: string, now: number): number {
+		const until = this.deadlines.get(key);
+		if (until === undefined) return 0;
+		if (until > now) return Math.ceil(until - now);
+		this.deadlines.delete(key);
+		return 0;
+	}
+}

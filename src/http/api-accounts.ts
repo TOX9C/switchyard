@@ -7,7 +7,7 @@ import type { Account } from "../domain/account.ts";
 import { accountId, modelId } from "../domain/ids.ts";
 import { createAccountState } from "../domain/state.ts";
 import type { AccountState, ModelState } from "../domain/state.ts";
-import { clearAllAccountStates, deleteAccount, getAccount, listAccountsByProvider, loadAccountState, saveAccountState, upsertAccount } from "../storage/accounts.ts";
+import { clearAllAccountStates, deleteAccount, getAccount, listAccountsWithState, loadAccountState, saveAccountState, upsertAccount } from "../storage/accounts.ts";
 import { getProvider, upsertProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 
@@ -183,21 +183,12 @@ export function accountRoutes(deps: AccountRoutesDeps) {
 			if (provider !== undefined && provider.trim() === "") {
 				return sendError(reply, 400, "provider must be a non-empty string");
 			}
-			const ids =
-				provider === undefined
-					? (deps.db
-							.prepare("SELECT id FROM accounts ORDER BY provider_id, priority, id")
-							.all() as Array<{ id: string }>)
-							.map((row) => row.id)
-					: listAccountsByProvider(deps.db, provider).map((account) => account.id);
-			const resolved = ids
-				.map((id) => getAccount(deps.db, id))
-				.filter((account): account is Account => account !== null);
+			const resolved = listAccountsWithState(deps.db, provider);
 			const lastUsed = lastUsedMap(deps.db);
 			const at = now();
 			return {
-				accounts: resolved.map((account) =>
-					accountView({ db: deps.db, secrets: deps.secrets, now: at }, account, loadAccountState(deps.db, account.id), lastUsed.get(account.id) ?? null),
+				accounts: resolved.map(({ account, state }) =>
+					accountView({ db: deps.db, secrets: deps.secrets, now: at }, account, state, lastUsed.get(account.id) ?? null),
 				),
 			};
 		});

@@ -182,16 +182,18 @@ export async function aggregateCodexSse(
 		if (event === null) continue;
 		const classified = responsesFailure(event, eventName);
 		if (classified !== null) {
-			failure ??= { status: classified.status, error: event.error ?? event.response ?? event };
-			continue;
+			failure = { status: classified.status, error: event.error ?? event.response ?? event };
+			break;
 		}
 		const type = event.type;
 		if (type === "response.output_item.done") {
 			collectOutputItemDone(event, items);
 		} else if (typeof type === "string" && CODEX_TERMINAL_TYPES.has(type)) {
 			terminal = patchCompletedResponse(event, items);
+			break;
 		}
 	}
+	if (terminal !== null || failure !== null) void body.cancel().catch(() => {});
 	if (signal.aborted) throw new Error("upstream read aborted");
 	if (failure !== null) return { kind: "error", ...failure };
 	if (terminal === null) return { kind: "empty" };
@@ -230,6 +232,10 @@ export function patchCodexSseStream(stream: ReadableStream<Uint8Array>): Readabl
 			block = [];
 			const emitted: string[] = [];
 			for (const line of lines) {
+				if (/^event: ?response\.done$/.test(line)) {
+					emitted.push("event: response.completed");
+					continue;
+				}
 				const payload = sseDataPayload(line);
 				if (payload === null || payload === "" || payload === "[DONE]") {
 					emitted.push(line);
@@ -252,6 +258,7 @@ export function patchCodexSseStream(stream: ReadableStream<Uint8Array>): Readabl
 					continue;
 				}
 				if (CODEX_TERMINAL_TYPES.has(event.type)) {
+					if (event.type === "response.done") event.type = "response.completed";
 					const patched = patchCompletedResponse(event, items);
 					emitted.push(`data: ${JSON.stringify(patched)}`);
 					continue;
