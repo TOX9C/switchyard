@@ -29,6 +29,10 @@ test("GET /api/logs lists calls with facets", async (t) => {
 	assert.equal(body.total, 2);
 	assert.deepEqual(body.calls.map((c) => c.id).sort(), ["api-1", "api-2"]);
 	assert.deepEqual(body.facets.providers, ["nvidia"]);
+	const light = (await app.inject("/api/logs?includeFacets=false")).json();
+	assert.deepEqual(light.facets, { providers: [], models: [], accounts: [], clients: [] });
+	assert.equal(light.total, body.total);
+	assert.equal(light.calls.length, body.calls.length);
 
 	const filtered = await app.inject({ method: "GET", url: "/api/logs?state=running", headers: { host: "127.0.0.1" } });
 	assert.deepEqual((filtered.json() as { calls: Array<{ id: string }> }).calls.map((c) => c.id), ["api-2"]);

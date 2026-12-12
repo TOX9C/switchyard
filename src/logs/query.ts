@@ -10,6 +10,7 @@ export type CallSort = "time" | "duration" | "tps" | "tokens";
 export type CallOrder = "asc" | "desc";
 
 export type CallQuery = {
+	includeFacets?: boolean;
 	state?: string;
 	provider?: string;
 	model?: string;
@@ -204,7 +205,7 @@ export function listCalls(db: DatabaseSync, query: CallQuery = {}): { calls: Cal
 	return {
 		calls: rows.map((row) => toListItem(row, now)),
 		total: countFilteredCalls(db, where, params),
-		facets: getCallFacets(db),
+		facets: query.includeFacets === false ? { providers: [], models: [], accounts: [], clients: [] } : getCallFacets(db),
 	};
 }
 

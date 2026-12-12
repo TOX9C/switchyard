@@ -17,8 +17,11 @@ both MIT.
   5 minutes (configurable), so the provider's prompt cache keeps working.
   A full slot alone never moves the binding. Permissive policies can use
   another key for that request; strict affinity waits for the original key.
-- **Soonest-reset-first routing.** Otherwise it picks the account whose quota
-  resets soonest, then the one used least recently. Empty accounts go last.
+- **Routing defaults.** Antigravity and Claude Code prefer the earliest
+  fresh reset within the winning priority tier. Unknown reset times follow
+  known ones. An exhausted model or shared limit puts an account last, even
+  behind accounts with unknown quota. Ties favor the least recently used
+  account. Other providers default to round-robin.
 - **Account health.** Broken accounts are switched off automatically, you get
   a notification, and they come back on their own once they work again.
 - **OAuth credentials.** Inference, model discovery, and quota sampling share
@@ -45,6 +48,10 @@ both MIT.
 - **Retries.** Temporary failures can rotate keys for up to ten minutes.
   The budget caps waits and new attempts, not a generation already underway.
   Disabling a provider or model blocks new attempts, including queued retries.
+  A confirmed NVIDIA router queue rejection shares a pause across requests
+  for the same model and endpoint revision in this process. It honors
+  `Retry-After` and adds jitter without occupying an account slot. Other
+  failures retain the normal per-account cooldown policy.
 
 ## Running it
 
@@ -101,6 +108,15 @@ Send full input for Codex or xAI over HTTP; Codex response IDs can continue a
 turn on the same WebSocket. Gemini adapters reject `parallel_tool_calls: false`
 when they would otherwise enable tools.
 
+Remote API-key endpoints require HTTPS. HTTP is allowed for loopback,
+private and shared network addresses and local names under `.localhost`,
+`.local` or `.internal`. Only use HTTP on a network you trust. Enter the
+final base URL without credentials, query or fragment. Authenticated HTTP
+requests reject redirects. Update incompatible saved endpoints before use.
+Provider edits validate and commit together.
+
+Codex OAuth discovery uses the live catalog. A failed manual Sync preserves
+saved models. Codex API keys use the bundled list.
 Concurrent catalog requests share discovery. Only a typed transient failure or
 the 30-second discovery deadline can reuse a catalog for the same executor,
 account and sealed credential, for at most 30 minutes after the last success.
@@ -206,7 +222,21 @@ prepared in the background and may be dropped when the recorder queue is full.
 `0` disables artifact storage. The recorder queues background retention at startup
 and after committed retention setting changes, even without traffic. Evicting a
 payload does not delete call or attempt metadata. Failed calls still have a separate
-metadata age limit.
+metadata age limit. Treat stored payloads as sensitive. Diagnostic filtering
+cannot remove arbitrary secrets in prompts, tool results or generated text.
+
+## Diagnostics
+
+`GET /api/diagnostics` returns process-local counters. `artifacts` separates
+published files, disabled capture, queue drops, worker failures, capture
+and publication errors, budget skips and retention evictions. `pipeline`
+counts NVIDIA queue rejections and shared waits. Each timing stage reports
+its count, total and maximum in milliseconds across providers. Slot waits
+and retry pauses count individual waits. Header timing runs from attempt
+start through executor return, including credential loading and any buffering
+inside the adapter. First client event timing starts at request admission.
+Restarting resets these counters and the consecutive sampling failure counts
+shown on Quotas. The last successful quota sample remains in SQLite.
 
 ## Layout
 

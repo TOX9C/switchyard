@@ -4,8 +4,7 @@
 // truth for strategy names, descriptions and selector construction; the HTTP
 // API and the pipeline selector cache both read it.
 import type { DatabaseSync } from "node:sqlite";
-import type { AccountId, ModelId } from "../domain/ids.ts";
-import { resetAt } from "../quota/resets.ts";
+import { quotaRanks } from "../quota/resets.ts";
 import { ExpiryFirstSelector, type CredentialExpiry } from "./expiry-first.ts";
 import { LeastUsedSelector } from "./least-used.ts";
 import { P2CSelector, type QuotaHeadroom } from "./p2c.ts";
@@ -89,9 +88,9 @@ export function createSelectorFor(name: string, ctx: SelectorContext): Selector 
 		case "strict-random":
 			return new StrictRandomSelector(rng);
 		case "soonest-reset":
-			return new SoonestResetSelector((accountId: AccountId, model: ModelId) =>
-				resetAt(ctx.db, accountId, model, ctx.now()),
-			);
+			return new SoonestResetSelector({
+				forModel: (provider, model, now) => quotaRanks(ctx.db, provider, model, now),
+			});
 		default:
 			return null;
 	}

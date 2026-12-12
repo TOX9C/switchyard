@@ -3,6 +3,7 @@
 // RoundRobinSelector.successorIndex, FillFirstSelector), reduced to the
 // Switchyard Account/AccountState shape. Priority tiers keep Switchyard's
 // "lower number wins" contract; soonest-reset is Switchyard's own strategy.
+import type { QuotaRank } from "../quota/resets.ts";
 import type { Account } from "../domain/account.ts";
 import type { AccountId, ModelId, ProviderId } from "../domain/ids.ts";
 import type { AccountState } from "../domain/state.ts";
@@ -146,24 +147,33 @@ export class FillFirstSelector implements Selector {
 	}
 }
 
+type RankLookup = { forModel(provider: ProviderId, model: ModelId, now: number): ReadonlyMap<string, QuotaRank> };
 export type ResetAt = (accountId: AccountId, model: ModelId) => number | null;
 
 // SoonestResetSelector is Switchyard's own strategy: pick the account whose
 // quota window resets soonest; ties go to the least recently used account,
-// and accounts with unknown reset times sort last.
+// unknown reset times follow known ones and exhausted accounts go last.
 export class SoonestResetSelector implements Selector {
 	private readonly lastUsed = new Map<AccountId, number>();
-	private readonly resetAt: ResetAt;
+	private readonly lookup: ResetAt | RankLookup;
 
-	constructor(resetAt: ResetAt) {
-		this.resetAt = resetAt;
+	constructor(lookup: ResetAt | RankLookup) {
+		this.lookup = lookup;
 	}
 
 	pick(provider: ProviderId, model: ModelId, candidates: readonly Candidate[], now: number): PickResult {
 		return pickAvailable(provider, model, candidates, now, (tier, _key, model) => {
+			const lookup = this.lookup;
+			const ranks = typeof lookup === "function" ? null : lookup.forModel(provider, model, now);
 			const ordered = tier
-				.map((candidate) => ({ candidate, resetAt: this.resetAt(candidate.account.id, model) }))
+				.map((candidate) => {
+					const id = candidate.account.id;
+					const rank = ranks?.get(id);
+					const resetAt = typeof lookup === "function" ? lookup(id, model) : rank?.resetAt ?? null;
+					return { candidate, resetAt, exhausted: rank?.exhausted ?? false };
+				})
 				.sort((a, b) => {
+					if (a.exhausted !== b.exhausted) return a.exhausted ? 1 : -1;
 					const resetA = a.resetAt;
 					const resetB = b.resetAt;
 					if (resetA === null && resetB !== null) return 1;

@@ -1,6 +1,7 @@
 // Ported from omniroute/src/lib/usage/callLogArtifacts.ts and
 // src/lib/logPayloads.ts @ d3f06ea6 (artifact layout, size-limit markers,
 // secret redaction), reshaped to CallArtifact and .json.zst files.
+import { redactDiagnostic } from "../credentials/redact.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -30,6 +31,9 @@ const SENSITIVE_KEYS = new Set([
 	"setcookie",
 	"accesstoken",
 	"refreshtoken",
+	"clientsecret",
+	"idtoken",
+	"proxyauthorization",
 	"apikey",
 	"key",
 ]);
@@ -54,7 +58,7 @@ function describeOpaqueBinary(value: ArrayBufferView): string {
 
 function redactValue(value: unknown, seen: WeakSet<object>): unknown {
 	if (typeof value === "string") {
-		return value.startsWith("Bearer ") ? `Bearer ${REDACTED}` : value;
+		return redactDiagnostic(value);
 	}
 	if (value === null || typeof value !== "object") return value;
 	if (isOpaqueBinary(value)) return describeOpaqueBinary(value);

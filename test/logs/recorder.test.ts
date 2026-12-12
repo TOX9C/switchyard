@@ -317,3 +317,24 @@ test("retention bursts share one timer and one follow-up pass", async (t) => {
 	assert.equal(deleteEvents.length, 3);
 	db.close();
 });
+
+test("worker publishes small, highly compressible and large payloads exactly", async t => {
+	const { db, dataDir } = tempDirs(t);
+	const now = 1_700_000_100_000;
+	const recorder = createCallRecorder({ db, dataDir, now: () => now });
+	const { randomBytes } = await import("node:crypto");
+	for (const [id, body] of [["small", "ok"], ["compressible", "a".repeat(300_000)], ["large", randomBytes(150_000).toString("hex")]]) {
+		recorder.begin(makeCall({ id, startedAt: now }));
+		recorder.finish(id, { state: "done", endedAt: now }, makeArtifact({ clientResponse: body }));
+		await recorder.flush();
+		assert.equal(getCallDetail(db, dataDir, id)?.artifact?.clientResponse, body);
+	}
+	assert.equal(recorder.artifactStats().written, 3);
+	assert.equal(recorder.artifactStats().workerFailures, 0);
+	putSetting(db, "logs.retentionBytes", 0);
+	recorder.begin(makeCall({ id: "off", startedAt: now }));
+	recorder.finish("off", { state: "done", endedAt: now }, makeArtifact());
+	assert.equal(recorder.artifactStats().disabled, 1);
+	await recorder.close();
+	db.close();
+});

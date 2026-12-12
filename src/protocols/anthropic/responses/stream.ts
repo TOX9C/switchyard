@@ -148,6 +148,8 @@ class CodexClaudeStream implements StreamTranslator {
 		return out;
 	}
 
+	get complete() { return this.s.terminated; }
+
 	finish(): StreamEnd {
 		return { events: [], terminated: this.s.terminated, usage: rawUsage(this.s.usage) };
 	}

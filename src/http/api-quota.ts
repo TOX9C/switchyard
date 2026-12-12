@@ -1,12 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
-import { getAccount } from "../storage/accounts.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import type { UpstreamFetch } from "../net/egress.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
-import { poolShareSeries, projectPools, type PoolProjection } from "../quota/project.ts";
-import { createQuotaSampler, quotaAccounts, type QuotaSampler, type QuotaSamplerDeps } from "../quota/sampler.ts";
-import { latestQuotaSamples, type QuotaSample } from "../quota/store.ts";
+import { poolShareSeries, projectPools } from "../quota/project.ts";
+import { createQuotaSampler, quotaAccounts, type QuotaSampler, type QuotaSamplerDeps, type SampleFailure } from "../quota/sampler.ts";
+import { createQuotaSnapshotReader, type QuotaSample } from "../quota/store.ts";
 import { isFreshQuotaWindow } from "../quota/types.ts";
 
 export type QuotaApiDeps = {
@@ -16,10 +15,11 @@ export type QuotaApiDeps = {
 	oauthFetch?: OAuthFetch;
 	now?: () => number;
 	// Injectable sampler for tests; defaults to createQuotaSampler(deps).
-	sampler?: Pick<QuotaSampler, "tick">;
+	sampler?: Pick<QuotaSampler, "tick" | "lastFailure">;
 };
 
 export type QuotaAccountView = {
+	sampleFailure?: SampleFailure;
 	accountId: string;
 	providerId: string;
 	label: string | null;
@@ -43,12 +43,12 @@ function accountViews(samples: QuotaSample[], db: DatabaseSync, now: number): Qu
 		byAccount.set(s.accountId, list);
 	}
 	const views: QuotaAccountView[] = [];
+	const labels = new Map(db.prepare("SELECT id, label FROM accounts").all().map(row => [String(row.id), String(row.label)]));
 	for (const [accountId, rows] of byAccount) {
-		const account = getAccount(db, accountId);
 		views.push({
 			accountId,
 			providerId: rows[0]!.providerId,
-			label: account?.label ?? null,
+			label: labels.get(accountId) ?? null,
 			latestAt: rows.reduce((m, s) => Math.max(m, s.at), 0),
 			windows: rows.filter((s) => isFreshQuotaWindow(s, now))
 				.map((s) => ({
@@ -86,19 +86,20 @@ function burnWindowMs(query: unknown): number {
 	return (BURN_HOURS.find((h) => h === hours) ?? DEFAULT_BURN_HOURS) * 3_600_000;
 }
 
-function snapshot(deps: QuotaApiDeps, burnMs: number): { now: number; accounts: QuotaAccountView[]; pools: PoolProjection[] } {
-	const now = (deps.now ?? (() => Date.now()))();
-	const latest = latestQuotaSamples(deps.db, now);
-	return {
-		now,
-		accounts: accountViews(latest, deps.db, now),
-		pools: projectPools(deps.db, now, burnMs, latest),
-	};
-}
-
 export function quotaApi(deps: QuotaApiDeps): (app: FastifyInstance) => Promise<void> {
 	const now = deps.now ?? (() => Date.now());
 	let sampler = deps.sampler;
+	const read = createQuotaSnapshotReader(deps.db);
+	const snapshot = (burnMs: number) => {
+		const at = now();
+		const { latest, pools } = read(at);
+		const accounts = accountViews(latest, deps.db, at);
+		for (const account of accounts) {
+			const failure = sampler?.lastFailure?.(account.accountId);
+			if (failure) account.sampleFailure = failure;
+		}
+		return { now: at, accounts, pools: projectPools(deps.db, at, burnMs, latest, pools) };
+	};
 	const getSampler = () => {
 		if (sampler === undefined) {
 			const samplerDeps: QuotaSamplerDeps = {
@@ -113,7 +114,7 @@ export function quotaApi(deps: QuotaApiDeps): (app: FastifyInstance) => Promise<
 		return sampler;
 	};
 	return async (app: FastifyInstance) => {
-		app.get("/api/quota", async (request) => snapshot(deps, burnWindowMs(request.query)));
+		app.get("/api/quota", async (request) => snapshot(burnWindowMs(request.query)));
 		app.get("/api/quota/series", async (request) => {
 			const q = request.query as Record<string, unknown>;
 			const providerId = typeof q.providerId === "string" ? q.providerId : "";
@@ -132,7 +133,7 @@ export function quotaApi(deps: QuotaApiDeps): (app: FastifyInstance) => Promise<
 		app.post("/api/quota/refresh", async (request) => {
 			const result = await getSampler().tick(undefined, providerFilter(request.query));
 			return {
-				...snapshot(deps, burnWindowMs(request.query)),
+				...snapshot(burnWindowMs(request.query)),
 				status: result.status,
 				joined: result.joined === true,
 				ok: result.status === "completed" && result.errors.length === 0,

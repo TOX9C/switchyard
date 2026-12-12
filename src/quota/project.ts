@@ -3,7 +3,7 @@
 // the previous pools.ts (linear burn at the recent rate, quota restored at
 // each reset, repeating each period) re-implemented for the sample schema.
 import type { DatabaseSync } from "node:sqlite";
-import { latestQuotaSamples, quotaSamplesForPool, QUOTA_RETENTION_MS, recordedQuotaPools, type QuotaSample } from "./store.ts";
+import { latestQuotaSamples, quotaBurnSamples, quotaSamplesForPool, recordedQuotaPools, type QuotaSample } from "./store.ts";
 import { isFreshQuotaWindow, quotaStaleAt } from "./types.ts";
 
 const MIN = 60_000;
@@ -108,6 +108,7 @@ type SimAccount = {
 // the soonest pending reset; at a reset the account's used fraction returns
 // to 0 and the next reset repeats after its period.
 function simulateEmptyAt(accounts: SimAccount[], now: number): number | null {
+	if (accounts.some(a => a.used < 1 && a.ratePerMs <= 0)) return null;
 	const state = accounts.map((a) => ({ ...a }));
 	let t = now;
 	for (let i = 0; i < MAX_ITERATIONS; i++) {
@@ -151,9 +152,10 @@ export function projectPools(
 	now: number = Date.now(),
 	burnMs: number = BURN_WINDOW_MS,
 	latest: readonly QuotaSample[] = latestQuotaSamples(db, now),
+	histories = recordedQuotaPools(db, now),
 ): PoolProjection[] {
 	const pools = new Map<string, { providerId: string; pool: string; latestAt: number; windows: QuotaSample[] }>();
-	for (const history of recordedQuotaPools(db, now)) {
+	for (const history of histories) {
 		pools.set(JSON.stringify([history.providerId, history.pool]), { ...history, windows: [] });
 	}
 	for (const s of latest) {
@@ -170,8 +172,7 @@ export function projectPools(
 		}
 		// Estimate burn only from histories of windows still contributing capacity.
 		const seriesByAccount = current.size === 0 ? new Map<string, SeriesPoint[]>() : effectiveSeries(
-			quotaSamplesForPool(db, providerId, pool, now - QUOTA_RETENTION_MS)
-				.filter((s) => s.at <= now && current.get(s.accountId)?.has(s.model)),
+			quotaBurnSamples(db, providerId, pool, current, now, burnMs),
 		);
 		const periodMs = periodFromPool(pool);
 		const sim: SimAccount[] = [];

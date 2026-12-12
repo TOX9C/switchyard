@@ -23,15 +23,29 @@ export function windowCovers(sample: QuotaSample, model: string): boolean {
 	return family !== null && family === modelFamily(model);
 }
 
-// Soonest upcoming reset among the account's latest samples that cover
-// `model`; null when nothing reports a future reset. Backs the selector's
-// soonest-reset strategy.
-export function resetAt(db: DatabaseSync, accountId: string, model: string, now: number = Date.now()): number | null {
-	let soonest: number | null = null;
-	for (const sample of latestQuotaSamples(db, now, accountId)) {
-		if (sample.resetAt === null || !isFreshQuotaWindow(sample, now)) continue;
-		if (!windowCovers(sample, model)) continue;
-		if (soonest === null || sample.resetAt < soonest) soonest = sample.resetAt;
+export type QuotaRank = { resetAt: number | null; exhausted: boolean };
+
+function rankWindows(samples: QuotaSample[], model: string, now: number): Map<string, QuotaRank> {
+	const ranks = new Map<string, QuotaRank>();
+	for (const sample of samples) {
+		if (!isFreshQuotaWindow(sample, now) || !windowCovers(sample, model)) continue;
+		const rank = ranks.get(sample.accountId) ?? { resetAt: null, exhausted: false };
+		if (sample.resetAt !== null && (rank.resetAt === null || sample.resetAt < rank.resetAt)) {
+			rank.resetAt = sample.resetAt;
+		}
+		// A single exhausted covering window is enough to prevent use,
+		// even if a more generous overlapping window resets sooner.
+		if ((sample.remaining ?? 1) <= 0 || (sample.usedFraction ?? 0) >= 1) rank.exhausted = true;
+		ranks.set(sample.accountId, rank);
 	}
-	return soonest;
+	return ranks;
+}
+
+export function quotaRanks(db: DatabaseSync, provider: string, model: string, now: number): Map<string, QuotaRank> {
+	return rankWindows(latestQuotaSamples(db, now, undefined, { liveOnly: true, provider }), model, now);
+}
+
+export function resetAt(db: DatabaseSync, accountId: string, model: string, now: number = Date.now()): number | null {
+	const samples = latestQuotaSamples(db, now, accountId, { liveOnly: true });
+	return rankWindows(samples, model, now).get(accountId)?.resetAt ?? null;
 }

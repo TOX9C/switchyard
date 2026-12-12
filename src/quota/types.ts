@@ -23,10 +23,12 @@ export type QuotaReadContext = {
 
 export type QuotaReader = (ctx: QuotaReadContext) => Promise<QuotaWindow[]>;
 
+export const QUOTA_FRESH_MS = 2 * 3_600_000;
+
 // After two hours without an update, or after the reported reset, the
 // previous window describes history rather than current capacity.
 export function quotaStaleAt(at: number, resetAt: number | null): number {
-	return Math.min(at + 2 * 3_600_000, resetAt ?? Infinity);
+	return Math.min(at + QUOTA_FRESH_MS, resetAt ?? Infinity);
 }
 
 export function isFreshQuotaWindow(window: { at: number; resetAt: number | null }, now: number): boolean {

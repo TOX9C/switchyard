@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ProviderId } from "../domain/ids.ts";
+import { parseProviderBaseUrl } from "../net/trusted-url.ts";
 import { directFetch, type UpstreamFetch } from "../net/egress.ts";
 import { createCompatibleExecutor } from "./compatible.ts";
 import { getProviderConfig } from "./config.ts";
@@ -34,7 +35,8 @@ export function createExecutors(
 			const cached = cache.get(provider);
 			const revision = config?.revision;
 			if (cached !== undefined && cached.revision === revision) return cached.executor;
-			const baseUrl = config?.baseUrl ?? undefined;
+			const baseUrl = parseProviderBaseUrl(config?.baseUrl);
+			if (config?.baseUrl != null && baseUrl === undefined) return undefined;
 			const defaultProtocol = config?.defaultProtocol ?? undefined;
 			const variant = provider === OPENCODE_GO_ID ? "go" : provider === OPENCODE_ZEN_ID ? "zen" : undefined;
 			const fetchFn = deps.fetch ?? deps.fetchFor?.(provider) ?? directFetch;

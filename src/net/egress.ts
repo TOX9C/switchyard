@@ -50,7 +50,7 @@ function adaptResponse(res: Awaited<ReturnType<typeof undiciFetch>>): UpstreamFe
 }
 
 function fetchVia(dispatcher: Dispatcher): UpstreamFetch {
-	return (url, init) => undiciFetch(url, { ...init, dispatcher }).then(adaptResponse);
+	return (url, init) => undiciFetch(url, { ...init, dispatcher, redirect: "error" }).then(adaptResponse);
 }
 
 // Inference owns the header and progress-based body deadlines for both

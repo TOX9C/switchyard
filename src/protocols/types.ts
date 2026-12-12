@@ -25,6 +25,8 @@ export type StreamEnd = {
 };
 
 export interface StreamTranslator {
+	// True only when the wire protocol guarantees there are no usage trailers.
+	readonly complete?: boolean;
 	push(event: SseEvent): SseEvent[];
 	finish(): StreamEnd;
 	// When the client has seen only reasoning so far, a failed attempt can be

@@ -162,6 +162,7 @@ export type QuotaWindowView = {
 };
 
 export type QuotaAccountView = {
+	sampleFailure?: { category: "credential" | "timeout" | "read" | "store"; count: number; at: number };
 	accountId: string;
 	providerId: string;
 	label: string | null;

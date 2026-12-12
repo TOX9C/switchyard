@@ -3,8 +3,7 @@
 // request/token totals.
 import type { FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
-import type { Account } from "../domain/account.ts";
-import { getAccount, loadAccountState } from "../storage/accounts.ts";
+import { listAccountsWithState } from "../storage/accounts.ts";
 import { latestQuotaSamples } from "../quota/store.ts";
 import { isFreshQuotaWindow } from "../quota/types.ts";
 import { queryUsage } from "../usage/query.ts";
@@ -49,13 +48,6 @@ type ExhaustedPool = {
 	at: number;
 };
 
-function allAccounts(db: DatabaseSync): Account[] {
-	const ids = (db.prepare("SELECT id FROM accounts ORDER BY provider_id, priority, id").all() as Array<{ id: string }>).map(
-		(row) => row.id,
-	);
-	return ids.map((id) => getAccount(db, id)).filter((account): account is Account => account !== null);
-}
-
 function isExhausted(usedFraction: number | null, remaining: number | null): boolean {
 	if (usedFraction !== null) return usedFraction >= 1 - EXHAUSTED_REMAINING;
 	return remaining !== null && remaining <= EXHAUSTED_REMAINING;
@@ -65,8 +57,9 @@ function overview(db: DatabaseSync, now: number) {
 	const broken: BenchEntry[] = [];
 	const benched: BenchEntry[] = [];
 	const modelBenches: Array<BenchEntry & { model: string }> = [];
-	for (const account of allAccounts(db)) {
-		const state = loadAccountState(db, account.id);
+	const labels = new Map<string, string>();
+	for (const { account, state } of listAccountsWithState(db)) {
+		labels.set(account.id, account.label);
 		if (state.accountRetryAfter !== null && state.accountRetryAfter > now) {
 			const entry: BenchEntry = {
 				accountId: account.id,
@@ -119,13 +112,13 @@ function overview(db: DatabaseSync, now: number) {
 	}));
 
 	const exhaustedPools: ExhaustedPool[] = [];
-	for (const sample of latestQuotaSamples(db, now)) {
+	for (const sample of latestQuotaSamples(db, now, undefined, { liveOnly: true })) {
 		if (!isFreshQuotaWindow(sample, now)) continue;
 		if (!isExhausted(sample.usedFraction, sample.remaining)) continue;
 		exhaustedPools.push({
 			providerId: sample.providerId,
 			accountId: sample.accountId,
-			accountLabel: getAccount(db, sample.accountId)?.label ?? null,
+			accountLabel: labels.get(sample.accountId) ?? null,
 			pool: sample.pool,
 			model: sample.model === "" ? null : sample.model,
 			usedFraction: sample.usedFraction,

@@ -45,10 +45,14 @@ function settingNumber(db: DatabaseSync, key: string, fallback: number): number 
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
+export function retentionBytes(db: DatabaseSync, overrides: RetentionOverrides = {}): number {
+	return overrides.bytes ?? settingNumber(db, RETENTION_BYTES_KEY, DEFAULT_RETENTION_BYTES);
+}
+
 export function resolveRetention(db: DatabaseSync, overrides: RetentionOverrides = {}): RetentionSettings {
 	return {
 		days: overrides.days ?? settingNumber(db, RETENTION_DAYS_KEY, DEFAULT_RETENTION_DAYS),
-		bytes: overrides.bytes ?? settingNumber(db, RETENTION_BYTES_KEY, DEFAULT_RETENTION_BYTES),
+		bytes: retentionBytes(db, overrides),
 		failedDays: overrides.failedDays ?? settingNumber(db, RETENTION_FAILED_DAYS_KEY, DEFAULT_RETENTION_FAILED_DAYS),
 	};
 }

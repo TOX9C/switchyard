@@ -35,7 +35,7 @@ export function upstreamErrorMessage(bodyText: string, status: number): string {
 		} catch {
 			// not JSON; fall through to the raw text
 		}
-		return trimmed.length > 500 ? `${trimmed.slice(0, 500)}…` : trimmed;
+		return trimmed;
 	}
 	return status > 0 ? `upstream HTTP ${status}` : "upstream request failed";
 }
@@ -48,7 +48,7 @@ export function retryAfterMs(headers: Headers, now: number): number | null {
 	const trimmed = raw.trim();
 	if (trimmed === "") return null;
 	const seconds = Number(trimmed);
-	if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+	if (Number.isFinite(seconds) && seconds >= 0) return Math.min(Number.MAX_SAFE_INTEGER, Math.round(seconds * 1000));
 	const date = Date.parse(trimmed);
 	if (!Number.isNaN(date)) return Math.max(0, date - now);
 	return null;

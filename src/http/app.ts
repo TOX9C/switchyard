@@ -33,7 +33,7 @@ export type AppDeps = PipelineDeps & {
 	network?: { settings: EgressSettings; supervisor: MihomoSupervisor };
 	// Upstream fetch used by the quota sampler's quota-endpoint reads.
 	upstreamFetch?: UpstreamFetch;
-	quotaSampler?: Pick<QuotaSampler, "tick">;
+	quotaSampler?: Pick<QuotaSampler, "tick" | "lastFailure">;
 	// Injectable pipeline for tests; defaults to createPipeline(deps).
 	pipeline?: Pipeline;
 	// Sign-in flow registry override for tests; defaults to SIGN_IN_FLOWS.
@@ -50,6 +50,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onClose", () => deps.recorder.close());
 	const pipeline = deps.pipeline ?? createPipeline(deps);
 	if (deps.codexWebSockets === true) installCodexWebSockets(app, deps.db, pipeline, deps.allowedHosts ?? [], deps.codexSocket);
+	app.get("/api/diagnostics", async () => ({ artifacts: deps.recorder.artifactStats(), pipeline: pipeline.timings }));
 	await app.register(v1Routes(pipeline));
 	await app.register(mcpRoutes(pipeline, deps.db));
 	await app.register(usageRoutes(deps.db));

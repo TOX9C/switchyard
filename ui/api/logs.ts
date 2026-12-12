@@ -8,6 +8,7 @@ import type {
 } from "./types.ts";
 
 export type LogsQuery = {
+	includeFacets?: boolean;
 	state?: string;
 	provider?: string;
 	model?: string;

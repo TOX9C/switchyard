@@ -10,7 +10,7 @@ import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { openDb } from "../../src/storage/db.ts";
-import { upsertProvider } from "../../src/storage/providers.ts";
+import { syncProviderModels, upsertProvider } from "../../src/storage/providers.ts";
 import { upsertAccount } from "../../src/storage/accounts.ts";
 import { createAccount } from "../../src/domain/account.ts";
 import { getSetting, putSetting } from "../../src/storage/settings.ts";
@@ -380,7 +380,7 @@ test("provider model sync failure preserves the saved catalog", async (t) => {
 	const executor: Executor = {
 		...base,
 		async listModels() {
-			if (fail) throw new Error("model listing failed with HTTP 401");
+			if (fail) throw new Error("model listing failed with HTTP 401. secret-marker");
 			return [modelId("model/a")];
 		},
 	};
@@ -392,6 +392,7 @@ test("provider model sync failure preserves the saved catalog", async (t) => {
 	const res = await app.inject({ method: "POST", url: "/api/providers/nvidia/models/sync" });
 	assert.equal(res.statusCode, 502);
 	assert.match(res.body, /HTTP 401/);
+	assert.doesNotMatch(res.body, /secret-marker/);
 	assert.deepEqual((await providers(app))[0]?.availableModels, [{ model: "model/a", enabled: true }]);
 });
 
@@ -410,4 +411,72 @@ test("DELETE /api/providers/:id removes custom providers only", async (t) => {
 	assert.equal(res.statusCode, 200);
 	assert.deepEqual(res.json(), { deleted: true });
 	assert.equal((await providers(app)).some((p) => p.id === "custom-x"), false);
+});
+
+test("provider edits roll back settings, route, revision, discoveries and cooldowns together", async (t) => {
+	const { app, db, secrets } = await makeApp(t);
+	addAccount(db, secrets, { id: "a", provider: "nvidia" });
+	syncProviderModels(db, "nvidia", [modelId("live")]);
+	db.exec("INSERT INTO account_state VALUES ('a', 9999, 'unauthorized', 1)");
+	const snapshot = () => ["providers", "provider_models", "account_state", "settings"].map(table =>
+		db.prepare("SELECT * FROM " + table).all());
+	const before = snapshot();
+	const patch = (strategy: string) => app.inject({
+		method: "PATCH", url: "/api/providers/nvidia",
+		payload: { enabled: false, label: "Changed", baseUrl: "https://other.example", strategy, maxConcurrent: 3 },
+	});
+	assert.equal((await patch("invalid")).statusCode, 400);
+	assert.deepEqual(snapshot(), before);
+	db.exec("CREATE TRIGGER fail_edit BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'fault'); END");
+	assert.equal((await patch("round-robin")).statusCode, 500);
+	assert.deepEqual(snapshot(), before);
+});
+
+test("provider endpoints enforce the same URL policy for creation and edits", async (t) => {
+	const { app, db } = await makeApp(t);
+	upsertProvider(db, { id: "nvidia" });
+	for (const baseUrl of ["http://remote.example", "http://fc.example", "https://user:pass@host", "https://host?x", "https://host/#"]) {
+		assert.equal((await app.inject({ method: "POST", url: "/api/providers", payload: { id: "new", baseUrl } })).statusCode, 400);
+		assert.equal((await app.inject({ method: "PATCH", url: "/api/providers/nvidia", payload: { baseUrl } })).statusCode, 400);
+	}
+	for (const baseUrl of ["http://[::1]:11434", "http://[fd00::2]", "http://192.168.0.2/v1", null]) {
+		assert.equal((await app.inject({ method: "PATCH", url: "/api/providers/nvidia", payload: { baseUrl } })).statusCode, 200);
+	}
+});
+
+test("a credential change during model sync preserves previous discoveries", async (t) => {
+	const base = stubExecutor("codex", () => { throw new Error("unused"); });
+	const executor: Executor = { ...base, async listModels(ctx) {
+		await ctx.credential();
+		db.prepare("UPDATE accounts SET secret_sealed = ?").run(secrets.seal("changed"));
+		return [modelId("stale")];
+	} };
+	const { app, db, secrets } = await makeApp(t, new Map([[executor.provider, executor]]));
+	addAccount(db, secrets, { id: "a", provider: "codex" });
+	syncProviderModels(db, "codex", [modelId("live")]);
+	assert.equal((await app.inject({ method: "POST", url: "/api/providers/codex/models/sync" })).statusCode, 409);
+	const [view] = await providers(app);
+	assert.equal(view.oauthCapable, true);
+	assert.deepEqual(view.availableModels, [{ model: "live", enabled: true }]);
+});
+
+test("dashboard account health queries stay constant as accounts are added", async t => {
+	const { app, db, secrets } = await makeApp(t);
+	const prepare = db.prepare.bind(db);
+	let statements = 0;
+	db.prepare = sql => { statements++; return prepare(sql); };
+	const measure = async () => {
+		const counts = [];
+		for (const url of ["/api/providers", "/api/accounts", "/api/overview"]) {
+			statements = 0;
+			const result = await app.inject(url);
+			assert.equal(result.statusCode, 200);
+			counts.push(statements);
+		}
+		return counts;
+	};
+	addAccount(db, secrets, { id: "a", provider: "nvidia" });
+	const single = await measure();
+	for (let i = 0; i < 25; i++) addAccount(db, secrets, { id: "b" + i, provider: "nvidia" });
+	assert.deepEqual(await measure(), single);
 });

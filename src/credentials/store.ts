@@ -56,7 +56,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseCredential(raw: string, accountId: string): Credential {
+export function parseCredential(raw: string, accountId: string): Credential {
 	let data: unknown;
 	try {
 		data = JSON.parse(raw);

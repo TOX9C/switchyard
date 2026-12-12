@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.ts";
-import { loadSecretBox } from "./storage/secrets.ts";
+import { loadSecretBox, verifyStoredKey } from "./storage/secrets.ts";
 import { openDb } from "./storage/db.ts";
 import { createExecutors } from "./providers/registry.ts";
 import { createAntigravityExecutor } from "./providers/antigravity.ts";
@@ -29,6 +29,7 @@ export async function main(): Promise<void> {
 	const db = openDb(join(config.dataDir, "switchyard.db"));
 	// Fails fast when SWITCHYARD_SECRET_KEY is missing or malformed.
 	const secrets = loadSecretBox();
+	verifyStoredKey(db, secrets);
 	const supervisor = createMihomoSupervisor({ dataDir: config.dataDir });
 	const settings = createEgressSettings({ db, secrets, supervisor });
 	const egress = createEgressRouter({ routes: settings.routes, nodes: supervisor.nodes });

@@ -126,10 +126,10 @@ async function handleRequest(
 
 	reply.hijack();
 	const sink = createSink(reply.raw, controller);
-	const result = await pipeline.handleStream(input, sink).catch((error: unknown) => {
+	const result = await pipeline.handleStream(input, sink).catch(() => {
 		// The upstream turn may already be complete. Don't retry or append a
 		// second terminal frame after a failed local write.
-		console.error("[http] SSE request failed:", error instanceof Error ? error.message : "unknown error");
+		console.error("[http] SSE request failed");
 		return { kind: "error" as const, status: 500, message: "Internal server error", retryAfterSeconds: null };
 	});
 	finished = true;

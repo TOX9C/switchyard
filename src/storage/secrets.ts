@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { sealedSecret, type SealedSecret } from "../domain/account.ts";
 
@@ -62,4 +63,20 @@ export function loadSecretBox(env: NodeJS.ProcessEnv = process.env): SecretBox {
 			return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
 		},
 	};
+}
+
+// A correctly sized key may belong to an entirely different backup. Verify
+// before serving traffic or starting the background credential refreshers.
+export function verifyStoredKey(db: DatabaseSync, secrets: SecretBox): void {
+	let hasAccounts = false;
+	for (const row of db.prepare("SELECT secret_sealed FROM accounts").iterate()) {
+		hasAccounts = true;
+		try {
+			secrets.open(String(row.secret_sealed));
+			return;
+		} catch {
+			// A single damaged credential should not prevent healthy accounts from starting.
+		}
+	}
+	if (hasAccounts) throw new Error("Could not decrypt any stored account. Check the database and its matching SWITCHYARD_SECRET_KEY.");
 }

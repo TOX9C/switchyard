@@ -6,15 +6,17 @@ import { isDeepStrictEqual } from "node:util";
 import type { Account } from "../domain/account.ts";
 import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
 import type { AccountId } from "../domain/ids.ts";
-import { CredentialTimeoutError, InvalidGrantError, credentialFor } from "../credentials/store.ts";
+import { CredentialTimeoutError, InvalidGrantError, credentialFor, parseCredential } from "../credentials/store.ts";
 import { createArtifactCapture, MAX_ARTIFACT_ATTEMPTS } from "../logs/capture.ts";
+import { OAuthTokenError } from "../oauth/http.ts";
 import { EgressUnavailableError } from "../net/egress.ts";
 import { getAccount, loadAccountState, saveAccountState } from "../storage/accounts.ts";
 import { getProvider, providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
 import type { Selector } from "../routing/selector.ts";
-import type { UpstreamCall } from "../providers/types.ts";
+import { redactDiagnostic } from "../credentials/redact.ts";
+import type { Credential, UpstreamCall } from "../providers/types.ts";
 import { classify } from "../accounts/classify.ts";
 import { blockReason } from "../accounts/blocked.ts";
 import { createAttemptScope } from "./attempt.ts";
@@ -22,7 +24,7 @@ import { withTruncationNote } from "./continuation.ts";
 import { withoutRepeatedAssistantText } from "./repetition.ts";
 import { finishCall } from "./finish.ts";
 import { firstByteTimeoutMs, MAX_ATTEMPTS, maxConcurrent, streamIdleTimeoutMs, type PipelineDeps } from "./deps.ts";
-import { retryAfterMs } from "./errors.ts";
+import { retryAfterMs, upstreamErrorMessage } from "./errors.ts";
 import {
 	enabledAccountCount,
 	findAccount,
@@ -32,7 +34,8 @@ import {
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
-import { isModelQueueFull, RETRY_BUDGET_MS, retryDelayMs, waitForRetry } from "./retry-wait.ts";
+import type { PipelineTimings } from "./timings.ts";
+import { isModelQueueFull, type ModelBackoff, RETRY_BUDGET_MS, retryDelayMs, waitForRetry } from "./retry-wait.ts";
 import { KEEP_ALIVE_MS, readAllText } from "./stream.ts";
 import {
 	benchDelta,
@@ -42,7 +45,6 @@ import {
 	outcomeFailure,
 	outcomeStatus,
 	outcomeSummary,
-	parseJsonOrText,
 	REQUEST_SCOPED,
 	summarize,
 	toCallOutcome,
@@ -50,6 +52,8 @@ import {
 	type AttemptOutcome,
 	type Bench,
 } from "./outcomes.ts";
+
+export class ResponseProcessingError extends Error {}
 
 export type LoopResult =
 	| { kind: "success"; status: number }
@@ -65,6 +69,8 @@ export type LoopResult =
 const ERROR_BODY_LIMIT = 256 * 1024;
 
 export async function runAttempts(options: {
+	backoff: ModelBackoff;
+	timings: PipelineTimings;
 	deps: PipelineDeps;
 	prepared: Prepared;
 	input: PipelineInput;
@@ -76,7 +82,7 @@ export async function runAttempts(options: {
 	firstByteTimeoutMs?: number;
 	keepAliveMs?: number;
 }): Promise<LoopResult> {
-	const { deps, prepared, input, exec, selector, now } = options;
+	const { backoff, timings, deps, prepared, input, exec, selector, now } = options;
 	const { db } = deps;
 	const { call, parsed, executor, upstreamProtocol, translator, sessionId, stream, body } = prepared;
 	const provider = parsed.provider;
@@ -148,7 +154,14 @@ export async function runAttempts(options: {
 		wroteClientEvent = true;
 		if (firstByteAt === null) {
 			firstByteAt = now();
-			deps.recorder.update(call.id, { state: "streaming", firstByteAt });
+			timings.observe("firstClientEvent", firstByteAt - call.startedAt);
+			// A progress update is best effort. The terminal transaction also
+			// persists firstByteAt, and a local write must never replay output.
+			try {
+				deps.recorder.update(call.id, { state: "streaming", firstByteAt });
+			} catch {
+				console.error("[logs] failed to record first client event");
+			}
 		}
 	};
 
@@ -217,6 +230,7 @@ export async function runAttempts(options: {
 	const budget = deps.retryBudgetMs ?? RETRY_BUDGET_MS;
 	const retryNow = deps.now ?? monotonicNow;
 	const deadline = retryNow() + budget;
+	const queueKey = provider === "nvidia" && budget > 0 ? JSON.stringify([provider, prepared.providerRevision, model]) : null;
 	const delayFor = deps.retryDelayMs ?? ((retry: number) => retryDelayMs(retry));
 	let pauses = 0;
 	let attempts = 0;
@@ -238,7 +252,9 @@ export async function runAttempts(options: {
 		if (input.signal.aborted) return "cancelled";
 		if (budget === 0 || ms >= deadline - retryNow()) return "over";
 		pauses += 1;
+		const start = retryNow();
 		await waitForRetry(ms, input.signal, stream ? options.keepAlive : undefined, options.keepAliveMs);
+		timings.observe("backoff", retryNow() - start);
 		return input.signal.aborted ? "cancelled" : retryNow() >= deadline ? "over" : "resumed";
 	};
 
@@ -254,6 +270,22 @@ export async function runAttempts(options: {
 			}
 			if ((getProvider(db, provider)?.configRevision ?? null) !== prepared.providerRevision) {
 				return failNow("no_account", 503, `provider ${provider} configuration changed; retry the request`, null, null, null);
+			}
+		}
+		if (queueKey !== null) {
+			const wait = backoff.remaining(queueKey, retryNow());
+			if (wait > 0) {
+				// Spread followers after the shared minimum. Do not hold a slot
+				// or commit affinity while waiting. Recheck after every wakeup.
+				const jitter = deps.retryDelayMs ? 0 : Math.floor(Math.random() * Math.min(500, wait));
+				timings.sharedWaits++;
+				const waited = await pause(wait + Math.min(jitter, Math.max(0, deadline - retryNow() - wait - 1)));
+				if (waited === "cancelled") return cancelled(lastAccount);
+				if (waited === "over") {
+					return failNow("upstream_http", 503, "Model queue is full", Math.ceil(wait / 1000), lastAccount, null);
+				}
+				useInitialCandidates = false;
+				continue;
 			}
 		}
 		let all = useInitialCandidates ? initialCandidates : loadCandidates(db, provider, model);
@@ -308,6 +340,7 @@ export async function runAttempts(options: {
 					]);
 				} finally {
 					stop.abort();
+					timings.observe("slotWait", retryNow() - waitingAt);
 				}
 				const backoffElapsed = retryRoundAt !== undefined && retryNow() >= retryRoundAt;
 				if (backoffElapsed) pauses += 1;
@@ -359,6 +392,19 @@ export async function runAttempts(options: {
 		});
 		let loadedSecret: Account["secret"] | undefined;
 		let timedOutWaitingForCredential = false;
+		let credential: Credential | undefined;
+		const redact = (text: string) => {
+			// A follow-up WebSocket turn reuses the authenticated connection
+			// without invoking ctx.credential(). Only open its version on error.
+			if (credential === undefined && socket?.accountSecret) {
+				try {
+					credential = parseCredential(deps.secrets.open(socket.accountSecret), account.id);
+				} catch {
+					return "Codex WebSocket request failed";
+				}
+			}
+			return redactDiagnostic(text, credential);
+		};
 		const loadCredential = credentialFor(
 			{ db, secrets: deps.secrets, now, fetch: deps.oauthFetch, onVersion: (secret) => { loadedSecret = secret; } },
 			account,
@@ -369,12 +415,14 @@ export async function runAttempts(options: {
 			...(socket === undefined ? {} : { currentAccount: () => getAccount(db, account.id), loadedSecret: () => loadedSecret }),
 			async credential() {
 				try {
-					return await loadCredential();
+					credential = await loadCredential();
+					return credential;
 				} catch (error) {
 					if (error instanceof CredentialTimeoutError || (scope.timeoutMessage !== null && error === scope.signal.reason)) {
 						timedOutWaitingForCredential = true;
 					}
-					throw error;
+					if (error instanceof InvalidGrantError || error instanceof OAuthTokenError || timedOutWaitingForCredential) throw error;
+					throw new Error("Credential update failed");
 				}
 			},
 			signal: scope.signal,
@@ -386,9 +434,11 @@ export async function runAttempts(options: {
 		// Nodes egress is down for this provider: no key is at fault and no
 		// other key can get out either, so the request fails as it stands.
 		let egressDown = false;
+		let processingStream = false;
 		try {
 			const response = await scope.execute(() => executor.execute(upstreamCall, ctx));
 			responseStatus = response.status;
+			timings.observe("upstreamHeaders", now() - attemptStart);
 			if (response.status < 200 || response.status >= 300) {
 				const text =
 					response.body === null
@@ -400,14 +450,16 @@ export async function runAttempts(options: {
 					status: response.status,
 					retryAfterMs: retryAfterMs(response.headers, now()),
 					bodyText: text,
-					upstreamResponse: parseJsonOrText(text),
+					upstreamResponse: null,
 				};
 			} else {
 				const onBodyProgress = bodyIdleMs === undefined ? undefined : scope.startBodyIdle(bodyIdleMs);
+				processingStream = stream;
 				outcome = await exec({
 					upstream: response,
 					account,
 					signal: scope.signal,
+					redact,
 					onClientEvent,
 					onFirstByte: scope.markFirstByte,
 					onBodyProgress,
@@ -416,8 +468,19 @@ export async function runAttempts(options: {
 		} catch (error) {
 			if (input.signal.aborted) {
 				outcome = { kind: "cancelled" };
+			} else if ((processingStream || error instanceof ResponseProcessingError) && scope.timeoutMessage === null) {
+				// Transport read errors are handled inside pumpStream. Exceptions
+				// escaping translation or delivery cannot safely be retried.
+				deps.recorder.addAttempt(call.id, {
+					accountId: account.id, accountLabel: account.label, startedAt: attemptStart,
+					endedAt: now(), status: responseStatus, failure: "internal",
+					errorSummary: "Response processing failed", benched: null,
+				});
+				return failNow("internal", 500, "Response processing failed", null, account, null);
 			} else if (error instanceof InvalidGrantError) {
-				outcome = { kind: "invalid_grant", summary: socket === undefined ? message(error) : "Codex credential refresh rejected" };
+				outcome = { kind: "invalid_grant", summary: "OAuth refresh rejected (invalid_grant)" };
+			} else if (error instanceof OAuthTokenError) {
+				outcome = { kind: "network", message: "OAuth refresh failed (HTTP " + error.status + ")" };
 			} else if (error instanceof EgressUnavailableError) {
 				egressDown = true;
 				outcome = { kind: "network", message: message(error) };
@@ -426,15 +489,17 @@ export async function runAttempts(options: {
 			}
 		} finally {
 			scope.dispose();
+			options.usage?.noteFinish(account.id);
 		}
 		const attemptEnd = now();
-		options.usage?.noteFinish(account.id);
 
 		if (scope.timeoutMessage !== null && !input.signal.aborted) {
 			outcome = { kind: "network", message: scope.timeoutMessage };
 		}
 
-		if (outcome.kind === "cancelled" || input.signal.aborted) {
+		const delivered = stream && (outcome.kind === "success" ||
+			(outcome.kind === "http" && outcome.clientResponse !== undefined));
+		if (outcome.kind === "cancelled" || (input.signal.aborted && !delivered)) {
 			deps.recorder.addAttempt(call.id, {
 				accountId: account.id,
 				accountLabel: account.label,
@@ -461,7 +526,19 @@ export async function runAttempts(options: {
 			(REQUEST_SCOPED.has(outcome.status) ||
 				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
 		// The queue is the model's, not the key's: do not bench the key.
-		const queueFull = isModelQueueFull(outcome);
+		const queueFull = provider === "nvidia" && isModelQueueFull(outcome);
+
+		if (outcome.kind === "http") {
+			// Do not store arbitrary response bodies on the error path.
+			const diagnostic = redact(upstreamErrorMessage(outcome.bodyText, outcome.status));
+			const bodyText = diagnostic.length > 500 ? diagnostic.slice(0, 500) + "…" : diagnostic;
+			outcome = { ...outcome, bodyText, upstreamResponse: { status: outcome.status, message: bodyText } };
+		} else if (outcome.kind === "network") {
+			outcome.message = redact(outcome.message);
+		} else if (outcome.kind === "stream_truncated") {
+			outcome.summary = redact(outcome.summary);
+		}
+
 		const version = socket?.accountSecret ?? loadedSecret ?? account.secret;
 		// A credential deadline says nothing about model availability.
 		const benched = terminalHttpError || queueFull || egressDown || timedOutWaitingForCredential
@@ -540,7 +617,12 @@ export async function runAttempts(options: {
 		if (socket?.accountId != null) break;
 		if (queueFull) {
 			// The key is not at fault, so it may be picked again after a pause.
-			const waited = await pause(delayFor(pauses));
+			timings.queueRejections++;
+			const hint = outcome.kind === "http" ? outcome.retryAfterMs ?? 0 : 0;
+			const delay = Math.max(hint, delayFor(pauses));
+			if (queueKey !== null && delay > 0) backoff.defer(queueKey, retryNow() + delay);
+			const waited = await pause(delay);
+			if (waited === "over" && budget > 0) break;
 			if (waited === "cancelled") return cancelled(account);
 			if (waited === "resumed") {
 				attempted.delete(account.id);

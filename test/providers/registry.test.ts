@@ -66,3 +66,12 @@ test("extra executors are added and win on id conflicts", () => {
 	const withClash = createExecutors(db, [clash], { fetch: fetchFn });
 	assert.equal(withClash.get(providerId("nvidia")), clash);
 });
+
+test("existing unsafe provider configurations fail closed before credential dispatch", () => {
+	using db = openDb(":memory:");
+	upsertProvider(db, { id: "nvidia" });
+	const registry = createExecutors(db);
+	assert.ok(registry.get(providerId("nvidia")));
+	updateProviderConfig(db, "nvidia", { baseUrl: "http://public.example/v1" });
+	assert.equal(registry.get(providerId("nvidia")), undefined);
+});

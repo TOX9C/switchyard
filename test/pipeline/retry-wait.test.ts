@@ -518,3 +518,44 @@ test("provider disable rejects a queued slot without interrupting the admitted g
 	assert.equal(rejected.kind === "json" && rejected.status, 404);
 	assert.equal(executor.calls.length, 1);
 });
+
+test("NVIDIA shares the model's retry hint across calls without holding slots or delaying other models", async (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+	const executor = stubExecutor("nvidia", () => executor.calls.length === 1
+		? jsonUpstream({ error: { message: MAX_WAIT } }, { status: 503, headers: { "Retry-After": "2" } })
+		: jsonUpstream(chatCompletion()));
+	const h = harness(t, executor, 5000);
+	addAccount(h.db, h.secrets, { id: "a", provider: "nvidia" });
+	const pipeline = createPipeline({ ...h.deps, now: () => Date.now(), retryDelayMs: () => 25 });
+	const request = (model: string, signal?: AbortSignal) =>
+		pipeline.handleJson(input("openai-chat", chatBody("nvidia/" + model), {}, signal));
+	const first = request("busy");
+	await setImmediate();
+	const second = request("busy");
+	const controller = new AbortController();
+	const third = request("busy", controller.signal);
+	controller.abort();
+	assert.equal((await third).kind, "cancelled");
+	assert.equal((await request("other")).kind, "json");
+	t.mock.timers.tick(1999);
+	await setImmediate();
+	assert.deepEqual(executor.calls.map(c => c.call.model), ["busy", "other"]);
+	t.mock.timers.tick(1);
+	for (const result of await Promise.all([first, second])) assert.equal(result.kind === "json" && result.status, 200);
+	assert.equal(executor.calls.length, 4);
+	assert.equal(pipeline.timings?.sharedWaits, 2);
+	assert.equal(pipeline.timings?.queueRejections, 1);
+});
+
+test("a queue hint longer than the admission budget stops rotation and informs followers", async (t) => {
+	const executor = stubExecutor("nvidia", () =>
+		jsonUpstream({ error: { message: MAX_WAIT } }, { status: 503, headers: { "Retry-After": "30" } }));
+	const h = harness(t, executor, 1000);
+	for (const id of ["a", "b"]) addAccount(h.db, h.secrets, { id, provider: "nvidia" });
+	for (let i = 0; i < 2; i++) {
+		const result = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+		assert.equal(result.kind === "json" && result.status, 503);
+		assert.equal(result.kind === "json" && result.retryAfterSeconds, 30);
+	}
+	assert.equal(executor.calls.length, 1);
+});

@@ -7,7 +7,6 @@ import type { RawUsage } from "../protocols/types.ts";
 import type { CallOutcome } from "../accounts/classify.ts";
 import type { UpstreamResponse } from "../providers/types.ts";
 import type { Account } from "../domain/account.ts";
-import { upstreamErrorMessage } from "./errors.ts";
 import type { RetryWith } from "./continuation.ts";
 
 export const REQUEST_SCOPED = new Set([400, 413, 422]);
@@ -19,14 +18,6 @@ export function message(error: unknown): string {
 
 export function summarize(text: string): string {
 	return text.length > SUMMARY_LIMIT ? `${text.slice(0, SUMMARY_LIMIT)}…` : text;
-}
-
-export function parseJsonOrText(text: string): unknown {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return text;
-	}
 }
 
 export type AttemptOutcome =
@@ -64,6 +55,7 @@ export type AttemptExec = (args: {
 	upstream: UpstreamResponse;
 	account: Account;
 	signal: AbortSignal;
+	redact: (text: string) => string;
 	onClientEvent: () => void;
 	// First parsed SSE event; disarms the first-byte deadline for streams.
 	onFirstByte: () => void;
@@ -83,7 +75,7 @@ export function toCallOutcome(outcome: AttemptOutcome, model: ModelId): CallOutc
 				model,
 				status: outcome.status,
 				retryAfterMs: outcome.retryAfterMs,
-				bodySummary: summarize(upstreamErrorMessage(outcome.bodyText, outcome.status)),
+				bodySummary: summarize(outcome.bodyText),
 			};
 		case "invalid_grant":
 			return { kind: "invalid_grant", model, bodySummary: outcome.summary };
@@ -139,7 +131,7 @@ export function outcomeSummary(outcome: AttemptOutcome): string | null {
 		case "cancelled":
 			return null;
 		case "http":
-			return summarize(upstreamErrorMessage(outcome.bodyText, outcome.status));
+			return summarize(outcome.bodyText);
 		case "invalid_grant":
 		case "stream_truncated":
 			return summarize(outcome.summary);
@@ -167,7 +159,7 @@ export function outcomeError(
 		case "http": {
 			return {
 				status: outcome.status,
-				message: upstreamErrorMessage(outcome.bodyText, outcome.status),
+				message: outcome.bodyText,
 				retryAfterSeconds:
 					outcome.retryAfterMs === null ? null : Math.max(0, Math.ceil(outcome.retryAfterMs / 1000)),
 				failure: outcome.status === 400 ? "bad_request" : "upstream_http",

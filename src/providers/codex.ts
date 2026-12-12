@@ -1,6 +1,7 @@
 // Ported from cliproxy/internal/runtime/executor/codex_executor_execute.go,
 // codex_executor_stream.go and codex_executor_request.go @ 47f18e4. HTTP
 // non-streaming calls aggregate SSE; opt-in native turns reuse a socket.
+import { ModelListingHttpError } from "./types.ts";
 import { requireTrustedHttpsUrl } from "../net/trusted-url.ts";
 import { modelId, providerId, type ModelId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
@@ -179,7 +180,10 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 		headers.accept = "application/json";
 		const url = `${baseUrl(credential)}/models?client_version=${CODEX_MODELS_CLIENT_VERSION}`;
 		const res = await fetchImpl(url, { method: "GET", headers, signal: ctx.signal });
-		if (res.status < 200 || res.status >= 300) throw new Error(`codex model listing failed with HTTP ${res.status}`);
+		if (!res.ok) {
+			void res.body?.cancel().catch(() => {});
+			throw new ModelListingHttpError(res.status, `codex model listing failed with HTTP ${res.status}`);
+		}
 		const body: unknown = await res.json();
 		const models = isRecord(body) && Array.isArray(body.models) ? body.models : [];
 		return models
@@ -189,15 +193,12 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 
 	const listModels = async (ctx: ExecuteContext): Promise<ModelId[]> => {
 		const credential = await ctx.credential();
+		ctx.signal.throwIfAborted();
 		if (credential.kind === "oauth") {
-			try {
-				const live = await fetchLiveModels(ctx, credential);
-				if (live.length > 0) return live.map((id) => modelId(id));
-			} catch (error) {
-				ctx.signal.throwIfAborted();
-				// Live catalog unavailable: keep Sync working with the bundled list.
-				console.warn("[codex] live model catalog unavailable, using bundled list:", error instanceof Error ? error.message : error);
-			}
+			const live = await fetchLiveModels(ctx, credential);
+			ctx.signal.throwIfAborted();
+			if (live.length === 0) throw new Error("Codex returned no usable models");
+			return live.map((id) => modelId(id));
 		}
 		return CODEX_MODELS.map((id) => modelId(id));
 	};

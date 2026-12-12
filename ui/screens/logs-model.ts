@@ -70,7 +70,7 @@ export async function loadLogWindow(query: LogsQuery, depth: number, signal: Abo
 			signal.throwIfAborted();
 			const offset = page.calls.length;
 			const limit = Math.min(target - offset, 500);
-			const next = await listCalls({ ...windowQuery, offset, limit }, signal);
+			const next = await listCalls({ ...windowQuery, offset, limit, includeFacets: false }, signal);
 			signal.throwIfAborted();
 			if (next.revision !== page.revision || next.total !== page.total || next.calls.length !== limit ||
 				next.calls.some((call) => ids.has(call.id))) break;

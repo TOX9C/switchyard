@@ -99,6 +99,8 @@ class CodexChatStream implements StreamTranslator {
 		return chunk === null ? [] : [{ event: null, data: JSON.stringify(chunk) }];
 	}
 
+	get complete() { return this.s.terminated; }
+
 	finish(): StreamEnd {
 		const events: SseEvent[] = this.s.terminated ? [{ event: null, data: "[DONE]" }] : [];
 		return { events, terminated: this.s.terminated, usage: rawUsage(this.s.usage) };

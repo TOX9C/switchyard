@@ -70,6 +70,37 @@ export function firstEnabledAccount(db: DatabaseSync, provider: string): Account
 	return row === undefined ? null : accountFromRow(row);
 }
 
+// Dashboard snapshots need every model, including accounts with no state.
+// Group the ordered join once instead of loading two state queries per row.
+export function listAccountsWithState(db: DatabaseSync, provider?: string): { account: Account; state: AccountState }[] {
+	const rows = db.prepare(`
+		SELECT a.*, s.account_retry_after, s.account_reason,
+		       m.model, m.retry_after, m.backoff_level, m.reason, m.last_error_status, m.last_error_summary
+		FROM accounts a
+		LEFT JOIN account_state s ON s.account_id = a.id
+		LEFT JOIN account_model_state m ON m.account_id = a.id
+		${provider === undefined ? "" : "WHERE a.provider_id = ?"}
+		ORDER BY a.provider_id, a.priority, a.id, m.model
+	`).iterate(...(provider === undefined ? [] : [providerId(provider)]));
+	const groups = new Map<string, { account: Account; state: AccountState & { models: Map<ModelId, ModelState> } }>();
+	for (const row of rows) {
+		const id = stringValue(row.id, "id");
+		let group = groups.get(id);
+		if (group === undefined) {
+			const models = new Map<ModelId, ModelState>();
+			const state = {
+				accountRetryAfter: nullableNumberValue(row.account_retry_after, "account_retry_after"),
+				accountReason: accountReason(nullableStringValue(row.account_reason, "account_reason")),
+				models,
+			};
+			group = { account: accountFromRow(row), state };
+			groups.set(id, group);
+		}
+		if (row.model !== null) group.state.models.set(modelId(stringValue(row.model, "model")), modelStateFromRow(row));
+	}
+	return [...groups.values()];
+}
+
 export function listRoutingAccounts(db: DatabaseSync, provider: string, model: ModelId): { account: Account; state: AccountState }[] {
 	const rows = db.prepare(`
 		SELECT a.*, s.account_retry_after, s.account_reason,

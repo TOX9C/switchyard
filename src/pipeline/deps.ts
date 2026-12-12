@@ -135,7 +135,7 @@ function credentialExpiry(secrets: SecretBox | undefined, account: Account): num
 // account's latest fresh quota samples covering `model`.
 function quotaHeadroom(db: DatabaseSync, accountId: AccountId, model: ModelId, now: number): number | null {
 	let min: number | null = null;
-	for (const sample of latestQuotaSamples(db, now, accountId)) {
+	for (const sample of latestQuotaSamples(db, now, accountId, { liveOnly: true })) {
 		if (!isFreshQuotaWindow(sample, now)) continue;
 		if (!windowCovers(sample, model)) continue;
 		const remaining = sample.remaining ?? (sample.usedFraction === null ? null : 1 - sample.usedFraction);

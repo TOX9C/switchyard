@@ -26,7 +26,7 @@ import {
 import { captureArtifactJob, type ArtifactJob } from "./capture.ts";
 import {
 	evictArtifactBytes,
-	resolveRetention,
+	retentionBytes,
 	runRetention,
 	type RetentionOverrides,
 } from "./retention.ts";
@@ -44,7 +44,12 @@ export type CallRecorderOptions = {
 	retention?: RetentionOverrides;
 };
 
+function artifactCounters() {
+	return { written: 0, disabled: 0, queueDrops: 0, workerFailures: 0, captureFailures: 0, publishFailures: 0, evicted: 0, overBudget: 0 };
+}
+
 export type CallRecorder = {
+	artifactStats(): ReturnType<typeof artifactCounters>;
 	begin(call: Call): Call;
 	update(id: string, patch: CallPatch): Call | null;
 	addAttempt(id: string, attempt: Attempt): Call | null;
@@ -92,6 +97,7 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 	const listeners = new Set<(event: CallRecorderEvent) => void>();
 	// ponytail: one serial lane owns the budget ledger and all file mutations.
 	let background = Promise.resolve();
+	const stats = artifactCounters();
 	let pendingArtifacts = 0;
 	let worker: Worker | null = null;
 	let closePromise: Promise<void> | null = null;
@@ -150,27 +156,38 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 	}
 
 	function scheduleArtifactWrite(call: Call, artifact: CallArtifact): void {
-		if (pendingArtifacts >= MAX_PENDING_ARTIFACTS) return;
 		let job: ArtifactJob | null;
 		try {
+			if (retentionBytes(db, options.retention) === 0) { stats.disabled++; return; }
+			if (pendingArtifacts >= MAX_PENDING_ARTIFACTS) { stats.queueDrops++; return; }
 			job = captureArtifactJob(call, artifact);
 		} catch {
+			stats.captureFailures++;
 			return; // A payload that cannot be snapshotted must not break the call.
 		}
-		if (job === null) return;
+		if (job === null) { stats.captureFailures++; return; }
 		const { id, startedAt } = call;
 		pendingArtifacts++;
 		enqueue(async () => {
 			try {
-				if (storedBytes === null || !callExists(db, id)) return;
-				const payload = await compressInWorker(getWorker(), job);
-				if (payload === null) throw new Error("could not encode payload");
-				const { bytes: cap } = resolveRetention(db, options.retention);
+				if (storedBytes === null) { stats.publishFailures++; return; }
+				if (!callExists(db, id)) return;
+				let payload: CompressedArtifact | null;
+				try {
+					payload = await compressInWorker(getWorker(), job);
+					if (payload === null) throw new Error("could not encode payload");
+				} catch (error) {
+					stats.workerFailures++;
+					throw error;
+				}
+				const cap = retentionBytes(db, options.retention);
 				const bytes = payload.compressed.byteLength;
 				const reserve = bytes <= cap ? bytes : 0;
-				const { freedBytes } = await evictArtifactBytes(db, dataDir, storedBytes + reserve - cap, emitUpsert);
+				const { freedBytes, evictedIds } = await evictArtifactBytes(db, dataDir, storedBytes + reserve - cap, emitUpsert);
 				storedBytes -= freedBytes;
-				if (reserve === 0 || storedBytes + reserve > cap) return;
+				stats.evicted += evictedIds.length;
+				if (cap === 0) { stats.disabled++; return; }
+				if (reserve === 0 || storedBytes + reserve > cap) { stats.overBudget++; return; }
 				const relativePath = artifactRelativePath(startedAt, id);
 				const prior = db.prepare("SELECT artifact_path, artifact_bytes FROM calls WHERE id = ?").get(id);
 				const replaced = prior?.artifact_path === relativePath ? Number(prior.artifact_bytes ?? 0) : 0;
@@ -178,10 +195,12 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 					await writeArtifactFile(dataDir, relativePath, payload.compressed);
 					setArtifact(db, id, relativePath, bytes, payload.sha256);
 				} catch (error) {
+					stats.publishFailures++;
 					// A failed publish may have left a temp file or an unindexed file.
 					storedBytes = null;
 					throw error;
 				}
+				stats.written++;
 				storedBytes += bytes - replaced;
 				emitUpsert(id);
 			} finally {
@@ -225,6 +244,7 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 				onDelete: (ids) => emit({ type: "delete", ids }),
 				onEvict: emitUpsert,
 			});
+			stats.evicted += result.deletedArtifacts;
 			storedBytes = result.indexedBytes + result.orphanBytes;
 		}, "retention pass failed");
 	}
@@ -279,6 +299,7 @@ export function createCallRecorder(options: CallRecorderOptions): CallRecorder {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
+		artifactStats: () => ({ ...stats }),
 		revision: () => `${epoch}:${String(revision).padStart(16, "0")}`,
 		reconcileRetention,
 		flush,
