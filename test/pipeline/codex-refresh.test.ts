@@ -12,7 +12,7 @@ function setup(t: TestContext, fetch: OAuthFetch, oauthFetch: OAuthFetch, refres
 	h.deps.oauthFetch = oauthFetch;
 	const account = addAccount(h.db, h.secrets, { id: "fixture", provider: "codex" });
 	const save = (accessToken: string) => upsertAccount(h.db, { ...account, secret: h.secrets.seal(JSON.stringify({
-		kind: "oauth", accessToken, refreshToken, expiresAt: Date.now() + 86_400_000, meta: {},
+		kind: "oauth", accessToken, refreshToken, expiresAt: Date.now() + 864_000_000, meta: {},
 	})) });
 	save("original");
 	const sampler = createQuotaSampler({ db: h.db, secrets: h.secrets, fetch, oauthFetch });
@@ -109,4 +109,19 @@ test("Codex quota limits and errors inside a started response never cause OAuth 
 	await h.infer();
 	assert.equal(requests, 2);
 	assert.equal(refreshes, 0);
+});
+
+test("a login revoked by OpenAI benches the whole account and records the reason", async (t) => {
+	let refreshes = 0;
+	const h = setup(t, async () => new Response(null, { status: 401 }), async () => {
+		refreshes++;
+		return Response.json({ error: { message: "private detail", type: "invalid_request_error", code: "refresh_token_invalidated" } }, { status: 401 });
+	});
+	await h.infer();
+	await h.infer();
+	assert.equal(refreshes, 1);
+	assert.equal(loadAccountState(h.db, "fixture").accountReason, "unauthorized");
+	const row = h.db.prepare("SELECT failure, error_summary FROM call_attempts LIMIT 1").get() as { failure: string; error_summary: string };
+	assert.match(row.error_summary, /refresh_token_invalidated/);
+	assert.doesNotMatch(row.error_summary, /private detail/);
 });

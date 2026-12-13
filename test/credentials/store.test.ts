@@ -325,3 +325,82 @@ for (const change of ["are removed after load", "rotate during polling"] as cons
 			: ["/v1internal:loadCodeAssist", "/v1internal:onboardUser"]);
 	});
 }
+
+const HOUR = 60 * 60 * 1000;
+
+function codexAccount(expiresAt: number) {
+	const { db, secrets } = setup("codex");
+	const account = storeAccount(db, secrets, "codex", {
+		kind: "oauth", accessToken: "old", refreshToken: "ref", expiresAt, meta: {},
+	});
+	return { db, secrets, account };
+}
+
+for (const [hours, expected] of [[97, 0], [95, 1]] as const) {
+	test(`a Codex login with ${hours}h left is ${expected ? "renewed" : "left alone"}`, async () => {
+		const { db, secrets, account } = codexAccount(NOW + hours * HOUR);
+		let calls = 0;
+		const fetch: OAuthFetch = async () => {
+			calls++;
+			return jsonResponse(200, { access_token: "new", refresh_token: "ref-2", expires_in: 864_000 });
+		};
+		const load = credentialFor({ db, secrets, fetch, now: () => NOW }, account);
+		await load();
+		const loaded = await load();
+		assert.equal(calls, expected);
+		assert.equal(loaded.kind === "oauth" && loaded.accessToken, expected ? "new" : "old");
+	});
+}
+
+test("a failed early Codex renewal keeps the working token and waits before retrying", async () => {
+	for (const status of [503, 401]) {
+		const { db, secrets, account } = codexAccount(NOW + 95 * HOUR);
+		let now = NOW, calls = 0;
+		const deps = { db, secrets, now: () => now, fetch: (async () => { calls++; return jsonResponse(status, {}); }) as OAuthFetch };
+		for (let i = 0; i < 2; i++) {
+			const loaded = await credentialFor(deps, account)();
+			assert.equal(loaded.kind === "oauth" && loaded.accessToken, "old");
+		}
+		assert.equal(calls, 1);
+		now += 31 * 60_000;
+		await credentialFor(deps, account)();
+		assert.equal(calls, 2);
+		// Once the token is about to expire there is nothing left to fall back to.
+		now = NOW + 95 * HOUR - 60_000;
+		await assert.rejects(credentialFor(deps, account)());
+	}
+});
+
+test("a rejected Codex token is renewed at once, even while early renewal is waiting", async () => {
+	const { db, secrets, account } = codexAccount(NOW + 95 * HOUR);
+	let calls = 0;
+	const fetch: OAuthFetch = async () => { calls++; return jsonResponse(503, {}); };
+	const load = credentialFor({ db, secrets, fetch, now: () => NOW }, account);
+	await load();
+	await assert.rejects(load("unauthorized"));
+	assert.equal(calls, 2);
+});
+
+test("requests sharing a failed early Codex renewal all keep the working token", async () => {
+	const { db, secrets, account } = codexAccount(NOW + 95 * HOUR);
+	const reply = Promise.withResolvers<Response>();
+	let calls = 0;
+	const deps = { db, secrets, now: () => NOW, fetch: (async () => { calls++; return reply.promise; }) as OAuthFetch };
+	const pending = Promise.all([credentialFor(deps, account)(), credentialFor(deps, account)()]);
+	reply.resolve(jsonResponse(503, {}));
+	assert.deepEqual((await pending).map(c => c.kind === "oauth" && c.accessToken), ["old", "old"]);
+	assert.equal(calls, 1);
+});
+
+test("a short-lived Codex token does not renew on every request", async () => {
+	const { db, secrets, account } = codexAccount(NOW + 95 * HOUR);
+	let calls = 0;
+	const fetch: OAuthFetch = async () => {
+		calls++;
+		return jsonResponse(200, { access_token: "new", refresh_token: "ref-2", expires_in: 3600 });
+	};
+	const load = credentialFor({ db, secrets, fetch, now: () => NOW }, account);
+	await load();
+	await load();
+	assert.equal(calls, 1);
+});

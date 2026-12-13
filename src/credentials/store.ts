@@ -14,19 +14,33 @@ import type { OAuthCredential, SignInFlow } from "../oauth/flow.ts";
 import { defaultOAuthFetch, OAuthTokenError, type OAuthFetch } from "../oauth/http.ts";
 
 const REFRESH_WINDOW_MS = 5 * 60 * 1000;
+// CLIProxyAPI's CodexOuterRefreshLead: OpenAI can drop a 10-day Codex login
+// well before its stated expiry.
+const CODEX_REFRESH_WINDOW_MS = 96 * 60 * 60 * 1000;
+const EARLY_REFRESH_RETRY_MS = 30 * 60 * 1000;
 const CREDENTIAL_WORK_TIMEOUT_MS = 30_000;
 
 type LoadedCredential = { credential: OAuthCredential; secret: Account["secret"] };
 type Flight = { work: Promise<LoadedCredential>; denial: AbortController };
 const inflight = new WeakMap<DatabaseSync, Map<string, Flight>>();
+// Earliest next early refresh for an account's saved credential version.
+const earlyRetry = new WeakMap<DatabaseSync, Map<string, { secret: Account["secret"]; at: number }>>();
+
+// Codes that mean only a new sign-in helps. Listed so that no other upstream
+// text reaches diagnostics.
+const REJECTED_GRANT_CODES: ReadonlySet<string> = new Set([
+	"invalid_grant", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated",
+]);
 
 export class InvalidGrantError extends Error {
 	readonly accountId: string;
+	readonly code: string;
 
-	constructor(accountId: string, message = "OAuth refresh rejected with invalid_grant") {
+	constructor(accountId: string, code: string, message: string) {
 		super(message);
 		this.name = "InvalidGrantError";
 		this.accountId = accountId;
+		this.code = code;
 	}
 }
 
@@ -94,6 +108,19 @@ function needsRefresh(credential: OAuthCredential, now: number): boolean {
 		(credential.expiresAt <= now || (!!credential.refreshToken && credential.expiresAt - now < REFRESH_WINDOW_MS));
 }
 
+// A Codex login renewed well ahead of expiry, while its token still works.
+function wantsEarlyRefresh(db: DatabaseSync, account: Account, credential: OAuthCredential, now: number): boolean {
+	if (account.provider !== "codex" || !credential.refreshToken || credential.expiresAt === null) return false;
+	if (credential.expiresAt - now >= CODEX_REFRESH_WINDOW_MS) return false;
+	const retry = earlyRetry.get(db)?.get(account.id);
+	return retry?.secret !== account.secret || now >= retry.at;
+}
+
+function postponeEarlyRefresh(db: DatabaseSync, account: Account, secret: Account["secret"], now: number): void {
+	const retries = earlyRetry.get(db) ?? new Map();
+	earlyRetry.set(db, retries.set(account.id, { secret, at: now + EARLY_REFRESH_RETRY_MS }));
+}
+
 function needsProject(account: Account, credential: OAuthCredential): boolean {
 	return (account.provider === "antigravity" || account.provider === "agy") && !credential.meta["project_id"]?.trim();
 }
@@ -127,8 +154,12 @@ async function refreshCredential(
 	try {
 		return await flow.refresh({ fetch, now: () => now }, credential);
 	} catch (error) {
-		if (error instanceof OAuthTokenError && error.oauthError === "invalid_grant") {
-			throw new InvalidGrantError(account.id, `account ${account.id}: ${error.message}`);
+		if (error instanceof OAuthTokenError) {
+			const known = error.oauthError !== null && REJECTED_GRANT_CODES.has(error.oauthError);
+			// Like the Codex client, treat any 401 from OpenAI's token endpoint as final.
+			if (known || (account.provider === "codex" && error.status === 401)) {
+				throw new InvalidGrantError(account.id, known ? error.oauthError! : "HTTP 401", `account ${account.id}: ${error.message}`);
+			}
 		}
 		throw error;
 	}
@@ -173,7 +204,11 @@ async function updateCredential(
 		WHERE id = ? AND provider_id = ? AND enabled = 1 AND secret_sealed = ?`)
 		.run(secret, now(), account.id, account.provider, account.secret);
 	if (result.changes === 0) throw new Error("Account changed during credential refresh");
-	if (account.provider === "codex") clearUnauthorizedState(deps.db, account.id);
+	if (account.provider === "codex") {
+		clearUnauthorizedState(deps.db, account.id);
+		// A token issued with under 96 hours to run must not renew on every request.
+		postponeEarlyRefresh(deps.db, account, secret, now());
+	}
 	return { credential, secret };
 }
 
@@ -193,11 +228,13 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account, signa
 		let pending = inflight.get(db);
 		const key = pending === undefined ? undefined : JSON.stringify([stored.id, stored.provider, stored.secret]);
 		let flight = key === undefined ? undefined : pending?.get(key);
+		const credential = parseCredential(secrets.open(stored.secret), stored.id);
+		if (credential.kind !== "oauth") return credential;
+		const refreshAt = now();
+		const required = reason === "unauthorized" || needsRefresh(credential, refreshAt) || needsProject(stored, credential);
 		if (flight === undefined) {
-			const credential = parseCredential(secrets.open(stored.secret), stored.id);
-			if (credential.kind !== "oauth") return credential;
-			const refreshAt = now();
-			const refresh = reason === "unauthorized" || needsRefresh(credential, refreshAt);
+			const refresh = reason === "unauthorized" || needsRefresh(credential, refreshAt) ||
+				wantsEarlyRefresh(db, stored, credential, refreshAt);
 			if (!refresh && !needsProject(stored, credential)) return credential;
 			if (pending === undefined) {
 				pending = new Map();
@@ -227,7 +264,10 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account, signa
 		} catch (error) {
 			signal?.throwIfAborted();
 			requireCurrent(db, stored);
-			throw error;
+			// The stored token still works, so a failed early renewal can wait.
+			if (required) throw error;
+			postponeEarlyRefresh(db, stored, stored.secret, now());
+			return credential;
 		}
 		signal?.throwIfAborted();
 		requireCurrent(db, stored, loaded.secret);
