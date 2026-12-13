@@ -172,17 +172,17 @@ export function sseDataPayload(line: string): string | null {
 export async function aggregateCodexSse(
 	body: ReadableStream<Uint8Array>,
 	signal: AbortSignal,
-): Promise<{ kind: "response"; response: unknown } | { kind: "error"; status: number; error: unknown } | { kind: "empty" }> {
+): Promise<{ kind: "response"; response: unknown } | { kind: "error"; status: number; error: unknown; retryAfterMs: number | null } | { kind: "empty" }> {
 	const items = newOutputItems();
 	let terminal: Rec | null = null;
-	let failure: { status: number; error: unknown } | null = null;
+	let failure: { status: number; error: unknown; retryAfterMs: number | null } | null = null;
 
 	for await (const { event: eventName, data } of parseSse(body, signal)) {
 		const event = parseJson(data);
 		if (event === null) continue;
 		const classified = responsesFailure(event, eventName);
 		if (classified !== null) {
-			failure = { status: classified.status, error: event.error ?? event.response ?? event };
+			failure = { status: classified.status, error: event.error ?? event.response ?? event, retryAfterMs: classified.retryAfterMs };
 			break;
 		}
 		const type = event.type;

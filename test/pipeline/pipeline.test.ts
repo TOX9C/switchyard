@@ -11,6 +11,8 @@ import { putSetting } from "../../src/storage/settings.ts";
 import { modelId } from "../../src/domain/ids.ts";
 import { EgressUnavailableError } from "../../src/net/egress.ts";
 import type { UpstreamResponse } from "../../src/providers/types.ts";
+import { createPipeline } from "../../src/pipeline/index.ts";
+import { createCodexExecutor } from "../../src/providers/codex.ts";
 import { createQuotaSampler } from "../../src/quota/sampler.ts";
 import {
 	addAccount,
@@ -565,6 +567,123 @@ test("native Responses forwards one nested failure, records failure and does not
 	assert.equal(lastCall(h.db)?.state, "failed");
 	assert.match(lastCall(h.db)?.errorSummary ?? "", /Synthetic failure/);
 	assert.equal(executor.calls.length, 1);
+});
+
+// The exact order OpenAI sent in prod on 2026-12-13: the response opens, then
+// the server rejects it before producing any output.
+const overloadedPreamble = [
+	{ type: "response.created", response: { id: "resp_busy", status: "in_progress", error: null } },
+	{ type: "response.in_progress", response: { id: "resp_busy", status: "in_progress", error: null } },
+	{ type: "response.metadata", headers: {} },
+];
+const overloadedError = {
+	type: "error",
+	error: {
+		type: "service_unavailable_error",
+		code: "server_is_overloaded",
+		headers: { "retry-after": "331", "retry-after-ms": "331000" },
+		message: "Our servers are currently overloaded. Please try again later.",
+	},
+	sequence_number: 3,
+};
+const sseOf = (events: readonly unknown[]) => events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+
+test("an overload after response.created swaps accounts and hides the failed opening", async (t) => {
+	const created = { type: "response.created", response: { id: "resp_ok", status: "in_progress", error: null } };
+	const completed = { type: "response.completed", response: { id: "resp_ok", status: "completed", output: [] } };
+	const executor = stubExecutor("codex", ({ account }) => sseUpstream(
+		sseOf(account.id === "acct-a" ? [...overloadedPreamble, overloadedError] : [created, completed]),
+	), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex", priority: -1 });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+	const sink = collectSink();
+	const before = Date.now();
+	const result = await h.pipeline.handleStream(input("openai-responses", { model: "codex/test-model", input: "hi", stream: true }), sink);
+	assert.equal(result.kind, "done");
+	assert.deepEqual(executor.calls.map(({ account }) => account.id), ["acct-a", "acct-b"]);
+	assert.deepEqual(sink.events.map((event) => JSON.parse(event.data)), [created, completed]);
+	assert.equal(lastCall(h.db)?.state, "done");
+	const until = loadAccountState(h.db, "acct-a").models.get(modelId("test-model"))?.retryAfter ?? 0;
+	assert.ok(until >= before + 331_000 && until <= Date.now() + 331_000, "the bench follows the server's retry-after");
+});
+
+test("an Anthropic client also survives an overload after the response opened", async (t) => {
+	const executor = stubExecutor("codex", ({ account }) => sseUpstream(sseOf(account.id === "acct-a"
+		? [...overloadedPreamble, overloadedError]
+		: [
+			{ type: "response.created", response: { id: "resp_ok", model: "test-model", status: "in_progress" } },
+			{ type: "response.completed", response: { id: "resp_ok", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 1 } } },
+		])), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex", priority: -1 });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+	const sink = collectSink();
+	await h.pipeline.handleStream(input("anthropic", { model: "codex/test-model", max_tokens: 16, messages: [{ role: "user", content: "hi" }], stream: true }), sink);
+	assert.equal(executor.calls.length, 2);
+	assert.equal(sink.events.filter((event) => event.data.includes('"message_start"')).length, 1);
+	assert.equal(lastCall(h.db)?.state, "done");
+});
+
+test("an overload on every account reaches the client as a 503 with retry-after", async (t) => {
+	const executor = stubExecutor("codex", () => sseUpstream(sseOf([...overloadedPreamble, overloadedError])), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+	const sink = collectSink();
+	const result = await h.pipeline.handleStream(input("openai-responses", { model: "codex/test-model", input: "hi", stream: true }), sink);
+	assert.deepEqual(result, { kind: "error", status: 503, message: overloadedError.error.message, retryAfterSeconds: 331 });
+	assert.deepEqual(sink.events, []);
+	assert.equal(executor.calls.length, 2);
+});
+
+test("when every account is overloaded the request waits and then answers", async (t) => {
+	const busy = { ...overloadedError, error: { ...overloadedError.error, headers: { "retry-after-ms": "40" } } };
+	const completed = { type: "response.completed", response: { id: "resp_ok", status: "completed", output: [] } };
+	let n = 0;
+	const executor = stubExecutor("codex", () => sseUpstream(sseOf(++n <= 2 ? [...overloadedPreamble, busy] : [completed])), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+	const sink = collectSink();
+	const pipeline = createPipeline({ ...h.deps, retryBudgetMs: 5_000 });
+	await pipeline.handleStream(input("openai-responses", { model: "codex/test-model", input: "hi", stream: true }), sink);
+	assert.equal(executor.calls.length, 3);
+	assert.deepEqual(sink.events.map((event) => JSON.parse(event.data)), [completed]);
+});
+
+test("a non-stream Codex overload keeps its status and retry-after", async (t) => {
+	const executor = createCodexExecutor({ fetch: async () => new Response(sseOf([...overloadedPreamble, overloadedError])) });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex" });
+	const result = await h.pipeline.handleJson(input("openai-responses", { model: "codex/test-model", input: "hi" }));
+	assert.equal(result.kind === "json" && result.status, 503);
+	assert.equal(result.kind === "json" && result.retryAfterSeconds, 331);
+});
+
+test("an overload after output has reached the client is never replayed", async (t) => {
+	const delta = { type: "response.output_text.delta", delta: "partial" };
+	const events = [...overloadedPreamble, delta, overloadedError];
+	const executor = stubExecutor("codex", () => sseUpstream(sseOf(events)), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+	const sink = collectSink();
+	await h.pipeline.handleStream(input("openai-responses", { model: "codex/test-model", input: "hi", stream: true }), sink);
+	assert.equal(executor.calls.length, 1);
+	assert.deepEqual(sink.events.map((event) => JSON.parse(event.data)), events);
+});
+
+test("a permanent failure after response.created still reaches the client at once", async (t) => {
+	const failed = { type: "response.failed", response: { id: "resp_busy", status: "failed", error: { code: "context_length_exceeded", message: "Too long" } } };
+	const executor = stubExecutor("codex", () => sseUpstream(sseOf([...overloadedPreamble, failed])), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex" });
+	addAccount(h.db, h.secrets, { id: "acct-b", provider: "codex" });
+	const sink = collectSink();
+	await h.pipeline.handleStream(input("openai-responses", { model: "codex/test-model", input: "hi", stream: true }), sink);
+	assert.equal(executor.calls.length, 1);
+	assert.deepEqual(sink.events.map((event) => JSON.parse(event.data)), [...overloadedPreamble, failed]);
 });
 
 test("a retryable first Responses failure swaps accounts without forwarding the failure", async (t) => {

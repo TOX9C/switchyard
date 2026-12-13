@@ -160,9 +160,11 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 			return { status: res.status, headers: res.headers, body: jsonStream(JSON.stringify(aggregated.response)) };
 		}
 		if (aggregated.kind === "error") {
+			const headers = new Headers(res.headers);
+			if (aggregated.retryAfterMs !== null) headers.set("retry-after", String(Math.ceil(aggregated.retryAfterMs / 1000)));
 			return {
 				status: aggregated.status,
-				headers: res.headers,
+				headers,
 				body: jsonStream(JSON.stringify(aggregated.error)),
 			};
 		}

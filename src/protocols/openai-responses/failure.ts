@@ -27,6 +27,9 @@ function statusFor(identifier: string): number | undefined {
 		case "insufficient_quota":
 		case "usage_limit_reached":
 			return 429;
+		case "server_is_overloaded":
+		case "service_unavailable_error":
+			return 503;
 	}
 }
 
@@ -34,7 +37,22 @@ function httpStatus(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599 ? value : undefined;
 }
 
-export function responsesFailure(body: unknown, event?: string | null): { status: number; message: string } | null {
+// Inside a stream the HTTP headers are already sent, so OpenAI puts the retry
+// hint in the error itself: {"headers":{"retry-after":"331","retry-after-ms":"331000"}}.
+function retryHintMs(error: Record<string, unknown>): number | null {
+	const headers = rec(error.headers);
+	for (const [name, unit] of [["retry-after-ms", 1], ["retry-after", 1000]] as const) {
+		const raw = headers[name];
+		if (typeof raw !== "number" && (typeof raw !== "string" || raw.trim() === "")) continue;
+		const ms = Math.round(Number(raw) * unit);
+		if (Number.isSafeInteger(ms) && ms >= 0) return ms;
+	}
+	return null;
+}
+
+export type ResponsesFailure = { status: number; message: string; retryAfterMs: number | null };
+
+export function responsesFailure(body: unknown, event?: string | null): ResponsesFailure | null {
 	const root = rec(body);
 	const type = event === "response.failed" || event === "error" ? event : root.type;
 	if (type !== "response.failed" && type !== "error" && root.status !== "failed") return null;
@@ -51,5 +69,5 @@ export function responsesFailure(body: unknown, event?: string | null): { status
 			?? httpStatus(response.status_code) ?? httpStatus(response.status)
 			?? statusFor(code) ?? statusFor(rootCode) ?? statusFor(errorType) ?? 502;
 	const message = typeof error.message === "string" && error.message !== "" ? error.message : "upstream Responses request failed";
-	return { status, message };
+	return { status, message, retryAfterMs: retryHintMs(error) };
 }

@@ -123,7 +123,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				if (prepared.upstreamProtocol === "openai-responses") {
 					const failure = responsesFailure(parsedBody);
 					if (failure !== null) {
-						return { kind: "http", status: failure.status, retryAfterMs: null, bodyText: failure.message, upstreamResponse: parsedBody };
+						return { kind: "http", status: failure.status, retryAfterMs: failure.retryAfterMs, bodyText: failure.message, upstreamResponse: parsedBody };
 					}
 				}
 				try {
@@ -260,6 +260,8 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					upstreamResponses,
 					forwardUpstreamError,
 					forwardFirstUpstreamError: input.codexSocket !== undefined,
+					// A socket turn is pinned to its account, so it cannot swap.
+					holdPreamble: upstreamResponses && input.codexSocket === undefined,
 				});
 				if (pumped.clientGone || (signal.aborted && !streamTranslator.complete && !pumped.forwardedUpstreamError)) return { kind: "cancelled" };
 				if (pumped.upstreamErrorStatus !== null) {
@@ -267,7 +269,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 					return {
 						kind: "http",
 						status: pumped.upstreamErrorStatus,
-						retryAfterMs: null,
+						retryAfterMs: pumped.upstreamRetryAfterMs,
 						bodyText: input.codexSocket === undefined ? message(pumped.readError) : "Codex upstream rejected the WebSocket turn",
 						upstreamResponse: pumped.rawText,
 						clientResponse: pumped.wroteClientEvent ? pumped.clientEvents : undefined,
