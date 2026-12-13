@@ -34,10 +34,36 @@ export type StreamPumpResult = {
 	// returned so the caller can classify and record it.
 	readError: unknown;
 	upstreamErrorStatus: number | null;
+	upstreamRetryAfterMs: number | null;
 	forwardedUpstreamError: boolean;
 };
 
-function upstreamSseError(event: SseEvent, upstreamResponses: boolean): { message: string; status?: number; root: unknown } | null {
+// Events that open a Responses stream before the model has produced anything.
+const RESPONSES_PREAMBLE: ReadonlySet<unknown> = new Set([
+	"response.created",
+	"response.queued",
+	"response.in_progress",
+	"response.metadata",
+	"codex.response.metadata",
+	"codex.rate_limits",
+]);
+
+function isResponsesPreamble(event: SseEvent): boolean {
+	try {
+		const root = JSON.parse(event.data) as { type?: unknown } | null;
+		return RESPONSES_PREAMBLE.has(root?.type ?? event.event);
+	} catch {
+		return false;
+	}
+}
+
+// Rate limits and overloads pass on another account or after a pause. Other
+// failures, such as a context overflow, would only fail again.
+function isRetryableUpstreamStatus(status: number | undefined): boolean {
+	return status === 429 || status === 503;
+}
+
+function upstreamSseError(event: SseEvent, upstreamResponses: boolean): { message: string; status?: number; retryAfterMs?: number | null; root: unknown } | null {
 	const { data } = event;
 	if (!data.includes('"error"') && !(upstreamResponses && (event.event === "response.failed" || event.event === "error" || data.includes('"response.failed"')))) return null;
 	try {
@@ -75,6 +101,9 @@ export async function pumpStream(options: {
 	forwardUpstreamError?: boolean;
 	// Socket clients need the native frame even if it is the first event.
 	forwardFirstUpstreamError?: boolean;
+	// Keep the opening Responses events back until output follows, so that a
+	// failure before any output can still move to another account unseen.
+	holdPreamble?: boolean;
 }): Promise<StreamPumpResult> {
 	const keepAliveMs = options.keepAliveMs ?? KEEP_ALIVE_MS;
 	const now = options.now ?? (() => Date.now());
@@ -98,8 +127,17 @@ export async function pumpStream(options: {
 	let reachedEof = false;
 	let readError: unknown = null;
 	let upstreamErrorStatus: number | null = null;
+	let upstreamRetryAfterMs: number | null = null;
 	let forwardedUpstreamError = false;
 	let firstByteSent = false;
+
+	let holding = options.holdPreamble === true;
+	const held: SseEvent[] = [];
+
+	const releaseHeld = async (): Promise<void> => {
+		holding = false;
+		for (const event of held.splice(0)) await writeClient(event);
+	};
 
 	const writeClient = async (event: SseEvent): Promise<void> => {
 		if (clientGone || options.signal.aborted) {
@@ -183,6 +221,9 @@ export async function pumpStream(options: {
 					rawLength = raw.length <= remaining ? rawLength + raw.length : limit;
 				}
 			}
+			if (holding && !(upstreamError === null
+				? isResponsesPreamble(value)
+				: isRetryableUpstreamStatus(upstreamError.status))) await releaseHeld();
 			if (upstreamError !== null) {
 				if (upstreamError.status !== undefined && options.forwardUpstreamError && (wroteClientEvent || options.forwardFirstUpstreamError)) {
 					await writeClient(value);
@@ -190,9 +231,14 @@ export async function pumpStream(options: {
 				}
 				readError = new Error(upstreamError.message);
 				upstreamErrorStatus = upstreamError.status ?? null;
+				upstreamRetryAfterMs = upstreamError.retryAfterMs ?? null;
 				break;
 			}
 			for (const out of options.translator.push(value)) {
+				if (holding) {
+					held.push(out);
+					continue;
+				}
 				await writeClient(out);
 				if (clientGone) break;
 			}
@@ -208,6 +254,7 @@ export async function pumpStream(options: {
 
 	const end = options.translator.finish();
 	if (upstreamErrorStatus === null) {
+		if (end.events.length > 0) await releaseHeld();
 		for (const out of end.events) {
 			await writeClient(out);
 			if (clientGone) break;
@@ -223,6 +270,7 @@ export async function pumpStream(options: {
 		clientGone,
 		readError,
 		upstreamErrorStatus,
+		upstreamRetryAfterMs,
 		forwardedUpstreamError,
 	};
 }
