@@ -478,7 +478,7 @@ export async function runAttempts(options: {
 				});
 				return failNow("internal", 500, "Response processing failed", null, account, null);
 			} else if (error instanceof InvalidGrantError) {
-				outcome = { kind: "invalid_grant", summary: "OAuth refresh rejected (invalid_grant)" };
+				outcome = { kind: "invalid_grant", summary: `Sign in again: OAuth refresh rejected (${error.code})` };
 			} else if (error instanceof OAuthTokenError) {
 				outcome = { kind: "network", message: "OAuth refresh failed (HTTP " + error.status + ")" };
 			} else if (error instanceof EgressUnavailableError) {

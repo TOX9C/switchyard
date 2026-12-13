@@ -34,8 +34,12 @@ both MIT.
   If Codex rejects an OAuth access token with HTTP 401 before expiry, Switchyard
   tries the saved refresh token and retries the HTTP request once. This covers
   inference, model discovery and quota reads. It never replays a started
-  stream or WebSocket turn. If the refresh token is missing or revoked, sign
-  in again under Providers → Codex → Add account using the same email.
+  stream or WebSocket turn. Codex logins also renew 96 hours before expiry, as
+  in CLIProxyAPI. If that early renewal fails, the current token stays in use
+  and Switchyard tries again after 30 minutes. If OpenAI has revoked the login
+  itself, no renewal can restore it: the whole account is benched, Logs shows
+  OpenAI's reason code, and you need to sign in again under Providers → Codex →
+  Add account using the same email.
 - **Quota management.** Startup, the 30-minute schedule, and manual refresh
   share one sampler; a manual refresh joins a running batch. History is kept
   for 30 days, including samples from disabled or deleted accounts. Current

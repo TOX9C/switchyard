@@ -32,8 +32,10 @@ export class OAuthTokenError extends Error {
 // response bodies may contain tokens and must never become diagnostics.
 async function errorCode(res: Response): Promise<string | null> {
 	try {
-		const body = await res.json() as { error?: unknown };
-		return typeof body?.error === "string" ? body.error : null;
+		// OAuth servers send `error` as a string; OpenAI nests it as `error.code`.
+		const body = await res.json() as { error?: string | { code?: unknown } | null };
+		const code = typeof body?.error === "object" ? body.error?.code : body?.error;
+		return typeof code === "string" ? code : null;
 	} catch {
 		return null;
 	}
