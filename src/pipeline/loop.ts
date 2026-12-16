@@ -315,7 +315,6 @@ export async function runAttempts(options: {
 		const benchWait = pick.retryAfterMs;
 		blockedRetryAfterMs = benchWait;
 		if (pick.accountId === null) {
-			if (lastAccount && rejectedAudio.has(lastAccount.id)) break;
 			const waitingAt = retryNow();
 			const remaining = deadline - waitingAt;
 			if (remaining <= 0) break;
@@ -618,7 +617,10 @@ export async function runAttempts(options: {
 		if (outcome.kind === "stream_truncated" && outcome.retryWith !== undefined && upstreamProtocol === "openai-chat") {
 			upstreamBody = withTruncationNote(upstreamBody, outcome.retryWith);
 		}
-		lastFailure = { ...clientErr, account };
+		// An account that may still take the audio has the more useful error.
+		if (!audioRejected || lastFailure?.account == null || rejectedAudio.has(lastFailure.account.id)) {
+			lastFailure = { ...clientErr, account };
+		}
 		attempts += 1;
 
 		if (socket?.accountId != null) break;
