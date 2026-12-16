@@ -137,7 +137,8 @@ test("GET /v1/models preserves live Codex input modalities only for the advertis
 	const { app, db, secrets } = await makeApp(t, [executor], () => 1000);
 	const account = addAccount(db, secrets, { id: "acct", provider: "codex" });
 	upsertAccount(db, { ...account, secret: secrets.seal(JSON.stringify({ kind: "oauth", accessToken: "fixture" })) });
-	const list = async () => (await app.inject({ method: "GET", url: "/v1/models" })).json().data;
+	const list = async () => (await app.inject({ method: "GET", url: "/v1/models" }))
+		.json<{ data: { id: string }[] }>().data;
 	const base = { object: "model", created: 1, owned_by: "codex" };
 	assert.deepEqual(await list(), [
 		{ ...base, id: "codex/gpt-6.2-astra", input_modalities: ["text", "image"] },
@@ -146,8 +147,11 @@ test("GET /v1/models preserves live Codex input modalities only for the advertis
 		{ ...base, id: "codex/missing" },
 		{ ...base, id: "codex/other", input_modalities: ["text", "audio"] },
 	]);
+	const sync = await app.inject({ method: "POST", url: "/api/providers/codex/models/sync" });
+	assert.equal(sync.statusCode, 200);
+	assert.deepEqual(listProviderModels(db, "codex").map(m => m.model), ["gpt-6.2-astra", "gpt-6.3-astra", "invalid", "missing", "other"]);
 	upsertAccount(db, account);
-	const bundled = (await list()).find((entry: { id: string }) => entry.id === "codex/gpt-6.3-astra");
+	const bundled = (await list()).find(entry => entry.id === "codex/gpt-6.3-astra");
 	assert.deepEqual(bundled, { ...base, id: "codex/gpt-6.3-astra" });
 });
 

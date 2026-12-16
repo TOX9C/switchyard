@@ -78,16 +78,18 @@ export function createModelListing(deps: PipelineDeps, now: () => number): (sign
 					if (!isCurrent(provider, source)) throw new Error("model discovery source changed");
 					return value;
 				};
-				const ids = await Promise.race([
+				const models = await Promise.race([
 					Promise.resolve().then(() => executor.listModels({ account, credential, signal: controller.signal })),
 					deadline.promise,
 				]);
 				if (inFlight.get(provider) !== job || !isCurrent(provider, source)) return;
 				const at = now();
-				const entries = ids.map((id): ModelListEntry => {
+				const entries = models.map((model): ModelListEntry => {
+					const id = typeof model === "string" ? model : model.id;
 					const capabilities = mediaCapabilities(provider, id);
 					return {
 						id: `${provider}/${id}`, object: "model", created: Math.floor(at / 1000), owned_by: provider,
+						...(typeof model === "string" ? {} : { input_modalities: model.inputModalities }),
 						...(capabilities.length === 0 ? {} : { capabilities }),
 					};
 				});
