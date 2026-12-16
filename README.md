@@ -1,18 +1,55 @@
 # Switchyard
 
-A personal LLM router. Coding tools such as omp send one OpenAI-style request
-with a `provider/model` name. Switchyard picks the account or key that serves it
-and shows what happened on a small dashboard.
+Switchyard is a local LLM router for coding tools. Give your client one base
+URL and a `provider/model` name. Switchyard picks an eligible account for that
+model. The dashboard shows which account handled each request, why it retried,
+and how many tokens it used.
 
-It is a from-scratch rebuild: routing, cooldown, OAuth, protocol translation and
-usage accounting are ported from CLIProxyAPI (Go) and OmniRoute (TypeScript),
-both MIT.
+[TOX9C](https://github.com/TOX9C) maintains Switchyard.
+[Report a bug or contribute a change](CONTRIBUTING.md) · [License](#license)
+
+## Run locally
+
+Use Node.js 24 or newer, npm, and a POSIX shell. Keep the dashboard on
+loopback. Anyone who can reach it can change settings and use your accounts.
+
+```sh
+git clone https://github.com/TOX9C/switchyard.git
+cd switchyard
+npm ci
+npm run build:ui
+```
+
+On the first run, generate a key for the local database. Keep a private backup
+of `secret.key`. Switchyard needs the same key to read saved credentials after
+a restart.
+
+```sh
+(umask 077 && set -C && node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))" > secret.key)
+```
+
+Start the server with the saved key on each run.
+
+```sh
+SWITCHYARD_SECRET_KEY="$(cat secret.key)" npm start
+```
+
+Open the [dashboard](http://127.0.0.1:20128/) or check the server in a
+second terminal. No provider credentials are required for this check.
+
+```sh
+curl -fsS http://127.0.0.1:20128/health
+```
+
+You should see `{"ok":true}`. To route a request, open **Providers**, connect
+an account you are authorized to use, and select **Sync models**. Use an ID
+from [the model list](http://127.0.0.1:20128/v1/models) in your client and
+set its base URL to `http://127.0.0.1:20128/v1`.
 
 ## What it does
 
-- **One model name, many accounts.** NVIDIA NIM keys, Antigravity and Claude
-  Code OAuth accounts, amd, and OpenCode Go and Zen sit behind `provider/model`.
-  Switchyard never falls back to a different provider or model.
+- **One model name, many accounts.** Connect multiple accounts for the same
+  provider. Switchyard keeps the requested provider and model on every retry.
 - **Cache-friendly stickiness.** Switchyard prefers the same account for each
   session and model. Each routed request renews the 30-minute window
   (configurable under Settings → Routing). The provider controls cache retention.
@@ -66,17 +103,7 @@ both MIT.
   `Retry-After` and adds jitter without occupying an account slot. Other
   failures retain the normal per-account cooldown policy.
 
-## Running it
-
-Requires Node 24 or newer (it runs TypeScript directly, no build step).
-
-```sh
-npm install
-npm run build:ui      # bundles the dashboard into ui/dist
-SWITCHYARD_SECRET_KEY=<32 bytes as base64 or hex> npm start   # http://127.0.0.1:20128
-npm test
-npm run typecheck
-```
+## Configuration
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -104,10 +131,8 @@ remove the `1455:1455` mapping and `SWITCHYARD_CODEX_CALLBACK_HOST` to run witho
 publishing it. From another device,
 including over Tailscale, use **Paste the callback URL instead**.
 
-Point a client at `http://127.0.0.1:20128/v1` and use model names such as
-`nvidia/moonshotai/kimi-k3.1-pro` or `agy/gemini-3.8-flash-high`.
-`GET /v1/models` lists enabled models. A request for an explicitly disabled
-model returns `404`, even if the client still has it in its local catalog.
+A request for an explicitly disabled model returns `404`, even if the client
+still has it in its local catalog.
 New API-key providers and endpoint/protocol edits take effect without a
 restart. A route change clears cooldowns and discovered models from the old
 destination but preserves explicit disables. Use **Sync models** to refresh
@@ -263,3 +288,11 @@ shown on Quotas. The last successful quota sample remains in SQLite.
 | `docs/cutover.md` | Production cutover and rollback runbook |
 | `DESIGN.md` | The UI design system |
 | `PRODUCT.md` | Who it is for and what success looks like |
+
+## License
+
+Switchyard's original code is available under the [MIT License](LICENSE).
+The project includes ports from CLIProxyAPI and OmniRoute, among other
+projects. See the [third-party notices](THIRD_PARTY_NOTICES.txt) and
+[provider logo license](ui/logos/LICENSE.txt) for the terms that apply to
+those materials.
