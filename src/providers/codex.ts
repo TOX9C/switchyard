@@ -3,12 +3,13 @@
 // non-streaming calls aggregate SSE; opt-in native turns reuse a socket.
 import { ModelListingHttpError } from "./types.ts";
 import { requireTrustedHttpsUrl } from "../net/trusted-url.ts";
-import { modelId, providerId, type ModelId } from "../domain/ids.ts";
+import { modelId, providerId } from "../domain/ids.ts";
 import type { OAuthFetch } from "../oauth/http.ts";
 import { withCodexAuthRetry } from "../oauth/codex-request.ts";
 import { defaultOAuthFetch } from "../oauth/http.ts";
 import type {
 	Credential,
+	DiscoveredModel,
 	ExecuteContext,
 	Executor,
 	UpstreamCall,
@@ -35,9 +36,8 @@ const CODEX_ORIGINATOR = "codex-tui";
 // as soon as they ship; execution keeps the pinned wire identity above.
 const CODEX_MODELS_CLIENT_VERSION = "99.0.0";
 
-// Fallback catalog, ported from cliproxy/internal/registry/models/
-// codex_client_models.json @ 47f18e4. Used for api-key accounts and when the
-// live catalog is unreachable.
+// API-key catalog, ported from cliproxy/internal/registry/models/
+// codex_client_models.json @ 47f18e4.
 const CODEX_MODELS: readonly string[] = [
 	"gpt-6.3-astra",
 	"gpt-6-chat-thinking",
@@ -175,7 +175,7 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 		};
 	};
 
-	const fetchLiveModels = async (ctx: ExecuteContext, credential: Credential): Promise<string[]> => {
+	const fetchLiveModels = async (ctx: ExecuteContext, credential: Credential): Promise<DiscoveredModel[]> => {
 		const res = await withCodexAuthRetry(credential, ctx.credential, ctx.signal, (current) => {
 			const headers = codexHeaders(current, tokenOf(current), {}, null);
 			delete headers["content-type"];
@@ -190,19 +190,28 @@ export function createCodexExecutor(deps: CodexExecutorDeps = {}): Executor {
 		}
 		const body: unknown = await res.json();
 		const models = isRecord(body) && Array.isArray(body.models) ? body.models : [];
-		return models
-			.map((entry: unknown) => (isRecord(entry) ? entry.slug : undefined))
-			.filter((slug): slug is string => typeof slug === "string" && slug.trim() !== "");
+		const result: DiscoveredModel[] = [];
+		for (const entry of models) {
+			if (!isRecord(entry) || typeof entry.slug !== "string" || !entry.slug.trim()) continue;
+			const id = modelId(entry.slug);
+			const inputs = entry.input_modalities;
+			if (Array.isArray(inputs) && inputs.length && inputs.every(value => typeof value === "string" && value.trim())) {
+				result.push({ id, inputModalities: inputs });
+			} else {
+				result.push(id);
+			}
+		}
+		return result;
 	};
 
-	const listModels = async (ctx: ExecuteContext): Promise<ModelId[]> => {
+	const listModels = async (ctx: ExecuteContext): Promise<DiscoveredModel[]> => {
 		const credential = await ctx.credential();
 		ctx.signal.throwIfAborted();
 		if (credential.kind === "oauth") {
 			const live = await fetchLiveModels(ctx, credential);
 			ctx.signal.throwIfAborted();
 			if (live.length === 0) throw new Error("Codex returned no usable models");
-			return live.map((id) => modelId(id));
+			return live;
 		}
 		return CODEX_MODELS.map((id) => modelId(id));
 	};

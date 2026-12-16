@@ -77,7 +77,7 @@ export async function credentialKey(ctx: ExecuteContext): Promise<string> {
 	return credential.kind === "api-key" ? credential.key : credential.accessToken;
 }
 
-export function createApiKeyExecutor(options: ApiKeyExecutorOptions): Executor {
+export function createApiKeyExecutor(options: ApiKeyExecutorOptions) {
 	const routeFor = options.routeFor;
 	const route = (model: ModelId, operation?: MediaOperation): RouteSpec =>
 		routeFor?.(model, operation) ?? { baseUrl: options.providerBaseUrl, protocol: options.defaultProtocol };
@@ -132,5 +132,5 @@ export function createApiKeyExecutor(options: ApiKeyExecutorOptions): Executor {
 				.filter((id): id is string => typeof id === "string")
 				.map((id) => modelId(id));
 		},
-	};
+	} satisfies Executor;
 }

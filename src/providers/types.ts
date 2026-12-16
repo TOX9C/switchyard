@@ -63,10 +63,12 @@ export class ModelListingHttpError extends Error {
 	}
 }
 
+export type DiscoveredModel = ModelId | { id: ModelId; inputModalities: readonly string[] };
+
 export interface Executor {
 	readonly provider: ProviderId;
 	protocolFor(model: ModelId): Protocol;
 	execute(call: UpstreamCall, ctx: ExecuteContext): Promise<UpstreamResponse>;
 	// Diagnostics need a live response without bundled fallback models.
-	listModels(ctx: ExecuteContext, options?: { liveOnly?: boolean }): Promise<ModelId[]>;
+	listModels(ctx: ExecuteContext, options?: { liveOnly?: boolean }): Promise<DiscoveredModel[]>;
 }

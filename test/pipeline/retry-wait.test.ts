@@ -136,6 +136,55 @@ test("a request error is still returned at once", async (t) => {
 	assert.equal(executor.calls.length, 1);
 });
 
+const audioError = {
+	type: "invalid_request_error", code: "invalid_value", param: "input",
+	message: "Audio input is not supported by this model.",
+};
+const wav = { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA==" };
+
+test("Codex retries a rejected WAV on another account with the original tool output", async (t) => {
+	const executor = stubExecutor("codex", () => executor.calls.length === 1
+		? jsonUpstream({ error: audioError }, { status: 400 })
+		: jsonUpstream({ id: "r", status: "completed", output: [] }), { protocol: "openai-responses" });
+	const h = harness(t, executor);
+	for (const id of ["a", "b"]) addAccount(h.db, h.secrets, { id, provider: "codex" });
+	const items = [{ type: "custom_tool_call_output", call_id: "call_clip", output: [wav] }];
+	const result = await h.pipeline.handleJson(input("openai-responses", { model: "codex/gpt-6.3-astra", input: items }));
+	assert.equal(result.kind === "json" && result.status, 200);
+	assert.equal(executor.calls.length, 2);
+	assert.notEqual(executor.calls[0].account.id, executor.calls[1].account.id);
+	assert.deepEqual(executor.calls[1].call.body, { model: "gpt-6.3-astra", input: items, stream: false });
+	assert.equal(loadAccountState(h.db, executor.calls[0].account.id).models.size, 0);
+});
+
+test("Codex tries each account once for unsupported audio and stops on other input errors", async (t) => {
+	for (const [message, attempts] of [[audioError.message, 2], ["Invalid WAV data.", 1]] as const) {
+		const executor = stubExecutor("codex", () => jsonUpstream({ error: { ...audioError, message } }, { status: 400 }),
+			{ protocol: "openai-responses" });
+		const h = harness(t, executor, 500);
+		for (const id of ["a", "b"]) addAccount(h.db, h.secrets, { id, provider: "codex" });
+		const result = await h.pipeline.handleJson(input("openai-responses", {
+			model: "codex/gpt-6.3-astra", input: [{ role: "user", content: [wav] }],
+		}));
+		assert.equal(result.kind === "json" && result.status, 400);
+		assert.equal(executor.calls.length, attempts);
+		assert.equal(new Set(executor.calls.map(c => c.account.id)).size, attempts);
+	}
+});
+
+test("a Codex audio rejection respects strict session binding", async (t) => {
+	const executor = stubExecutor("codex", () => jsonUpstream({ error: audioError }, { status: 400 }),
+		{ protocol: "openai-responses" });
+	const h = harness(t, executor);
+	putSetting(h.db, "routing.rebindOn", "never");
+	for (const id of ["a", "b"]) addAccount(h.db, h.secrets, { id, provider: "codex" });
+	const result = await h.pipeline.handleJson(input("openai-responses", {
+		model: "codex/gpt-6.3-astra", input: [{ role: "user", content: [wav] }],
+	}, { "x-session-id": "strict" }));
+	assert.equal(result.kind === "json" && result.status, 400);
+	assert.equal(executor.calls.length, 1);
+});
+
 test("with no budget left, a full queue fails after one round of keys", async (t) => {
 	const executor = stubExecutor("nvidia", () => queueFull());
 	const h = harness(t, executor, 0);

@@ -172,6 +172,37 @@ Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `expired` timestamp or the access token's `exp` claim for refresh scheduling,
 never `last_refresh`.
 
+### Refresh a custom Codex catalog for audio input
+
+With a Codex OAuth account, `GET /v1/models` includes each model's advertised
+`input_modalities` when available. Codex clients such as T3 Code use this
+metadata to decide whether to send audio. Native Responses requests carry
+WAV data URLs in `input_audio` parts, including tool results.
+
+Accounts can advertise audio and still reject a WAV. If Codex returns its
+specific HTTP 400 error for unsupported audio, Switchyard tries another
+eligible account for the same model when routing permits. It keeps the WAV
+intact and skips accounts that rejected audio for the rest of that request.
+Pinned WebSocket turns stay on their original account.
+
+If you set `model_catalog_json` in Codex, **Sync models** leaves that file
+untouched. With Switchyard running, use Node.js 24 or newer to update your
+existing file from the repository root. Pass the path from your configuration.
+
+```sh
+node scripts/refresh-codex-modalities.ts ~/.codex/switchyard-models.json
+```
+
+The command reads `http://127.0.0.1:20128/v1/models` by default. Pass a
+different models URL as the second argument if needed. It replaces only
+`input_modalities` for matching `codex/` entries with recognized modalities.
+Other settings and unmatched entries stay intact. It cannot add missing
+models or infer audio support from the bundled API-key list.
+
+Restart the Codex app-server or relaunch T3 Code and start a new thread.
+Check that `model/list` includes `audio` in the model's `inputModalities`.
+In Codex Code Mode, emit a tool's WAV data URL with `audio(url)`.
+
 ### Codex Responses WebSockets (opt-in)
 
 Set `SWITCHYARD_CODEX_WEBSOCKETS=1` on the server. For Docker, run

@@ -48,6 +48,7 @@ export type ModelListEntry = {
 	created: number;
 	owned_by: string;
 	capabilities?: readonly string[];
+	input_modalities?: readonly string[];
 };
 
 export type MediaOutcome =

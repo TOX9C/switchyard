@@ -12,6 +12,7 @@ import { buildApp } from "../../src/http/app.ts";
 import { credentialFor } from "../../src/credentials/store.ts";
 import type { OAuthFetch } from "../../src/oauth/http.ts";
 import { createExecutors } from "../../src/providers/registry.ts";
+import { createCodexExecutor } from "../../src/providers/codex.ts";
 import { createApiKeyExecutor } from "../../src/providers/apiKey.ts";
 import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
@@ -123,6 +124,54 @@ test("GET /v1/models lists provider/model ids", async (t) => {
 		owned_by: "nvidia",
 		capabilities: ["image-to-text"],
 	});
+});
+
+test("GET /v1/models preserves live Codex input modalities only for the advertising account", async (t) => {
+	const executor = createCodexExecutor({ fetch: async () => Response.json({ models: [
+		{ slug: "gpt-6.3-astra", input_modalities: ["text", "image", "audio"], instructions: "private" },
+		{ slug: "gpt-6.2-astra", input_modalities: ["text", "image"] },
+		{ slug: "other", input_modalities: ["text", "audio"] },
+		{ slug: "missing" },
+		{ slug: "invalid", input_modalities: "audio" },
+	] }) });
+	const { app, db, secrets } = await makeApp(t, [executor], () => 1000);
+	const account = addAccount(db, secrets, { id: "acct", provider: "codex" });
+	upsertAccount(db, { ...account, secret: secrets.seal(JSON.stringify({ kind: "oauth", accessToken: "fixture" })) });
+	const list = async () => (await app.inject({ method: "GET", url: "/v1/models" }))
+		.json<{ data: { id: string }[] }>().data;
+	const base = { object: "model", created: 1, owned_by: "codex" };
+	assert.deepEqual(await list(), [
+		{ ...base, id: "codex/gpt-6.2-astra", input_modalities: ["text", "image"] },
+		{ ...base, id: "codex/gpt-6.3-astra", input_modalities: ["text", "image", "audio"] },
+		{ ...base, id: "codex/invalid" },
+		{ ...base, id: "codex/missing" },
+		{ ...base, id: "codex/other", input_modalities: ["text", "audio"] },
+	]);
+	const sync = await app.inject({ method: "POST", url: "/api/providers/codex/models/sync" });
+	assert.equal(sync.statusCode, 200);
+	assert.deepEqual(listProviderModels(db, "codex").map(m => m.model), ["gpt-6.2-astra", "gpt-6.3-astra", "invalid", "missing", "other"]);
+	upsertAccount(db, account);
+	const bundled = (await list()).find(entry => entry.id === "codex/gpt-6.3-astra");
+	assert.deepEqual(bundled, { ...base, id: "codex/gpt-6.3-astra" });
+});
+
+test("POST /v1/responses forwards Codex WAV attachments and tool output intact", async (t) => {
+	let upstreamInput: unknown;
+	const executor = createCodexExecutor({ fetch: async (_url, init) => {
+		upstreamInput = JSON.parse(init.body!).input;
+		return new Response('data: {"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}\n\n');
+	} });
+	const { app, db, secrets } = await makeApp(t, [executor]);
+	addAccount(db, secrets, { id: "acct", provider: "codex" });
+	const audio = { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA==" };
+	const input = [
+		{ type: "message", role: "user", content: [{ type: "input_text", text: "Listen" }, audio] },
+		{ type: "custom_tool_call", call_id: "call_clip", name: "exec", input: "audio(await tools.clip())" },
+		{ type: "custom_tool_call_output", call_id: "call_clip", output: [audio] },
+	];
+	const res = await app.inject({ method: "POST", url: "/v1/responses", payload: { model: "codex/gpt-6.3-astra", input } });
+	assert.equal(res.statusCode, 200);
+	assert.deepEqual(upstreamInput, input);
 });
 
 test("model switches update a warm /v1 catalog and stale aliased requests get a permanent error", async (t) => {

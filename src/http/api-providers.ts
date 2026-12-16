@@ -205,7 +205,8 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 					checkSource();
 					return value;
 				};
-				discovered = await executor.listModels({ account, credential, signal });
+				const models = await executor.listModels({ account, credential, signal });
+				discovered = models.map(model => typeof model === "string" ? model : model.id);
 				signal.throwIfAborted();
 			} catch (error) {
 				if (clientSignal.aborted) return;

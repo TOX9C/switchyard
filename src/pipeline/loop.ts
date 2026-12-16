@@ -35,7 +35,7 @@ import {
 	type Prepared,
 } from "./prepare.ts";
 import type { PipelineTimings } from "./timings.ts";
-import { isModelQueueFull, type ModelBackoff, RETRY_BUDGET_MS, retryDelayMs, waitForRetry } from "./retry-wait.ts";
+import { isCodexAudioRejection, isModelQueueFull, type ModelBackoff, RETRY_BUDGET_MS, retryDelayMs, waitForRetry } from "./retry-wait.ts";
 import { KEEP_ALIVE_MS, readAllText } from "./stream.ts";
 import {
 	benchDelta,
@@ -147,6 +147,7 @@ export async function runAttempts(options: {
 		: undefined;
 
 	const attempted = new Set<AccountId>();
+	const rejectedAudio = new Set<AccountId>();
 	const artifactAttempts: CallArtifact["attempts"][number][] = [];
 	let firstByteAt: number | null = null;
 	let wroteClientEvent = false;
@@ -296,6 +297,7 @@ export async function runAttempts(options: {
 			if (pinned === undefined || pinned.account.secret !== socket.accountSecret || blockReason(pinned.account, pinned.state, model, at) !== null) break;
 			all = [pinned];
 		}
+		if (rejectedAudio.size) all = all.filter(({ account }) => !rejectedAudio.has(account.id));
 		const boundSession = socket?.accountId != null ? null : sessionId;
 		const pick = resolve({
 			sessionId: boundSession,
@@ -313,6 +315,7 @@ export async function runAttempts(options: {
 		const benchWait = pick.retryAfterMs;
 		blockedRetryAfterMs = benchWait;
 		if (pick.accountId === null) {
+			if (lastAccount && rejectedAudio.has(lastAccount.id)) break;
 			const waitingAt = retryNow();
 			const remaining = deadline - waitingAt;
 			if (remaining <= 0) break;
@@ -521,7 +524,11 @@ export async function runAttempts(options: {
 			return { kind: "cancelled" };
 		}
 
-		const terminalHttpError =
+		// Codex accounts can advertise the same audio model but disagree at inference.
+		const audioRejected = provider === "codex" && !socket && responseStatus === 400 && outcome.kind === "http" &&
+			isCodexAudioRejection(outcome.bodyText, upstreamBody);
+		if (audioRejected) rejectedAudio.add(account.id);
+		const requestError =
 			outcome.kind === "http" &&
 			(REQUEST_SCOPED.has(outcome.status) ||
 				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
@@ -541,7 +548,7 @@ export async function runAttempts(options: {
 
 		const version = socket?.accountSecret ?? loadedSecret ?? account.secret;
 		// A credential deadline says nothing about model availability.
-		const benched = terminalHttpError || queueFull || egressDown || timedOutWaitingForCredential
+		const benched = requestError || queueFull || egressDown || timedOutWaitingForCredential
 			? null : applyOutcome(outcome, account, version);
 		if (artifactAttempts.length < MAX_ARTIFACT_ATTEMPTS) {
 			artifactAttempts.push({
@@ -582,7 +589,7 @@ export async function runAttempts(options: {
 
 		const clientErr = outcomeError(outcome);
 		// Do not retry a request-scoped failure or a terminal response already shown to the client.
-		if (terminalHttpError || (outcome.kind === "http" && outcome.clientResponse !== undefined)) {
+		if ((requestError && !audioRejected) || (outcome.kind === "http" && outcome.clientResponse !== undefined)) {
 			return failNow(
 				clientErr.failure,
 				clientErr.status,
