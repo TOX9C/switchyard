@@ -179,6 +179,12 @@ With a Codex OAuth account, `GET /v1/models` includes each model's advertised
 metadata to decide whether to send audio. Native Responses requests carry
 WAV data URLs in `input_audio` parts, including tool results.
 
+Accounts can advertise audio and still reject a WAV. If Codex returns its
+specific HTTP 400 error for unsupported audio, Switchyard tries another
+eligible account for the same model when routing permits. It keeps the WAV
+intact and skips accounts that rejected audio for the rest of that request.
+Pinned WebSocket turns stay on their original account.
+
 If you set `model_catalog_json` in Codex, **Sync models** leaves that file
 untouched. With Switchyard running, use Node.js 24 or newer to update your
 existing file from the repository root. Pass the path from your configuration.

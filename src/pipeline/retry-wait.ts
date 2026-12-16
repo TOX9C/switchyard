@@ -2,6 +2,7 @@
 // pauses between tries. Clients (OMP subagents) would rather wait minutes than
 // get an error, so a request rotates keys and waits out benches until
 // RETRY_BUDGET_MS has passed; only then does the last error reach the client.
+import { arr, parseJson, rec } from "../protocols/openai-responses/util.ts";
 import { KEEP_ALIVE_MS } from "./stream.ts";
 import type { AttemptOutcome } from "./outcomes.ts";
 
@@ -20,6 +21,16 @@ const QUEUE_FULL = /router policy class \S+ queue (?:max_wait_ms|requests) limit
 
 export function isModelQueueFull(outcome: AttemptOutcome): boolean {
 	return outcome.kind === "http" && outcome.status === 503 && QUEUE_FULL.test(outcome.bodyText);
+}
+
+export function isCodexAudioRejection(bodyText: string, request: unknown): boolean {
+	const error = rec(parseJson(bodyText)?.error);
+	if (error.type !== "invalid_request_error" || error.code !== "invalid_value" || error.param !== "input" ||
+		error.message !== "Audio input is not supported by this model.") return false;
+	return arr(rec(request).input).some(item => {
+		const { content, output } = rec(item);
+		return arr(content ?? output).some(part => rec(part).type === "input_audio");
+	});
 }
 
 // Exponential backoff (2 s, 4 s, 8 s, capped at 15 s) with jitter between half
