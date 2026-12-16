@@ -11,5 +11,4 @@ secret.key
 .impeccable/mocks/
 .impeccable/direction-round.json
 
-# Local database, request logs, and payloads
 /data/
