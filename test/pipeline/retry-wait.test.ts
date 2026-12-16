@@ -172,6 +172,40 @@ test("Codex tries each account once for unsupported audio and stops on other inp
 	}
 });
 
+const usageLimit = { error: { type: "usage_limit_reached", message: "The usage limit has been reached" } };
+
+test("Codex waits for a benched account that accepts audio after the others reject it", async (t) => {
+	// Prod 2026-12-16: the only audio account hit its usage limit mid-thread.
+	const executor = stubExecutor("codex", ({ account }) => account.id !== "audio"
+		? jsonUpstream({ error: audioError }, { status: 400 })
+		: executor.calls.length === 1
+			? jsonUpstream(usageLimit, { status: 429, headers: { "retry-after": "1" } })
+			: jsonUpstream({ id: "r", status: "completed", output: [] }), { protocol: "openai-responses" });
+	const h = harness(t, executor);
+	addAccount(h.db, h.secrets, { id: "audio", provider: "codex", priority: 0 });
+	addAccount(h.db, h.secrets, { id: "text", provider: "codex", priority: 1 });
+	const result = await h.pipeline.handleJson(input("openai-responses", {
+		model: "codex/gpt-6.3-astra", input: [{ role: "user", content: [wav] }],
+	}));
+	assert.equal(result.kind === "json" && result.status, 200);
+	assert.deepEqual(executor.calls.map(c => c.account.id), ["audio", "text", "audio"]);
+});
+
+test("Codex reports the usage limit, not unsupported audio, when the audio account outlasts the budget", async (t) => {
+	const executor = stubExecutor("codex", ({ account }) => account.id === "audio"
+		? jsonUpstream(usageLimit, { status: 429, headers: { "retry-after": "60" } })
+		: jsonUpstream({ error: audioError }, { status: 400 }), { protocol: "openai-responses" });
+	const h = harness(t, executor, 500);
+	addAccount(h.db, h.secrets, { id: "audio", provider: "codex", priority: 0 });
+	addAccount(h.db, h.secrets, { id: "text", provider: "codex", priority: 1 });
+	const result = await h.pipeline.handleJson(input("openai-responses", {
+		model: "codex/gpt-6.3-astra", input: [{ role: "user", content: [wav] }],
+	}));
+	assert.equal(result.kind === "json" && result.status, 429);
+	assert.match(JSON.stringify(result.kind === "json" && result.body), /usage limit/);
+	assert.deepEqual(executor.calls.map(c => c.account.id), ["audio", "text"]);
+});
+
 test("a Codex audio rejection respects strict session binding", async (t) => {
 	const executor = stubExecutor("codex", () => jsonUpstream({ error: audioError }, { status: 400 }),
 		{ protocol: "openai-responses" });
