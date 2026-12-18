@@ -46,7 +46,7 @@ test("reviews ordered clips in 15-minute batches and carries text only", async (
 	const result = await reviewAudio(checkpoint, "identify decisions", files, {
 		fetch: async (url, init) => {
 			const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-			requests.push({ url, body });
+			requests.push({ url: String(url), body });
 			call++;
 			return response(call === 1
 				? "Analysis\nfirst\nDecisions\nkeep one\nRemaining work\nreview three"
@@ -96,7 +96,7 @@ test("resumes from the last atomically saved batch", async (t) => {
 			const body = JSON.parse(String(init?.body)) as { input: Array<{ content: Array<Record<string, unknown>> }> };
 			const content = body.input[0].content;
 			assert.equal(content.filter((part) => part.type === "input_audio").length, 1);
-			assert.match(content[0].text, /first/);
+			assert.match(String(content[0]!.text), /first/);
 			return response("Analysis\nlast\nDecisions\ndone\nRemaining work\nnone");
 		},
 	});

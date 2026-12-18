@@ -253,7 +253,7 @@ export async function reviewAudio(
 		}
 		if (batch.length === 0) throw new Error("Unable to form an audio review batch");
 		const result = await requestBatch(task, checkpoint.context, batch, options);
-		const nextIndex = checkpoint.nextIndex + batch.length;
+		const nextIndex: number = checkpoint.nextIndex + batch.length;
 		checkpoint = {
 			...checkpoint,
 			nextIndex,

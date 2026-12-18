@@ -211,14 +211,19 @@ function checkpointMarker(callIdValue: string, clipIndex: number): RecordValue {
 	return { type: "input_text", text: `[audio checkpoint: call_id=${callIdValue}, clip_index=${clipIndex}]` };
 }
 
-function copyWithOutputChanges(history: History, changes: Map<number, unknown[]>): unknown {
+function copyWithOutputChanges(history: History, changes: Map<number, unknown[]>, removed: ReadonlySet<number> = new Set()): unknown {
 	const items = history.items.slice();
 	for (const [itemIndex, output] of changes) {
 		const item = record(items[itemIndex]);
 		if (item === null) continue;
 		items[itemIndex] = { ...item, output };
 	}
+	for (const itemIndex of [...removed].sort((a, b) => b - a)) items.splice(itemIndex, 1);
 	return history.set(items);
+}
+
+export function wavSeconds(base64: string): number | null {
+	return wavDuration({ type: "input_audio", data: base64, format: "wav" });
 }
 
 export function checkpointAudio(body: unknown): unknown {
@@ -250,10 +255,14 @@ export function recoverAudio(body: unknown): unknown | null {
 	if (audio.length === 0) return null;
 	const newestGroup = audio.at(-1)!.group;
 	const changes = new Map<number, unknown[]>();
+	const removed = new Set<number>();
 	for (const result of audio) {
 		if (!result.processed || result.group >= newestGroup) continue;
 		const output = result.output.filter((_, index) => !result.clips.some((clip) => clip.outputIndex === index));
-		if (output.length !== result.output.length) changes.set(result.itemIndex, output);
+		if (output.length === result.output.length) continue;
+		if (output.length === 0) removed.add(result.itemIndex);
+		else changes.set(result.itemIndex, output);
 	}
-	return changes.size === 0 ? null : copyWithOutputChanges(history, changes);
+	if (changes.size === 0 && removed.size === 0) return null;
+	return copyWithOutputChanges(history, changes, removed);
 }
