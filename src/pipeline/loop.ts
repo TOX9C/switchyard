@@ -148,8 +148,9 @@ export async function runAttempts(options: {
 
 	const media = prepared.operation !== undefined;
 	const capture = createArtifactCapture();
-	const artifactBody = media ? capture(body, true) : body;
-	const initialUpstreamArtifact = media ? capture(upstreamBody, true) : upstreamBody;
+	const redactAudioArtifact = media || astraAudioGuardTarget;
+	const artifactBody = redactAudioArtifact ? capture(body, true) : body;
+	const initialUpstreamArtifact = redactAudioArtifact ? capture(upstreamBody, true) : upstreamBody;
 	deps.recorder.begin(call);
 	if (input.signal.aborted) {
 		finishCall(deps, prepared, "cancelled", {}, null, { raw: null, account: null, firstByteAt: null });

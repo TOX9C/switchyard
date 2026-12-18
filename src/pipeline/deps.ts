@@ -66,8 +66,6 @@ export type PipelineDeps = {
 	retryDelayMs?: (retry: number) => number;
 	// Test override; unset bounds media responses to 64 MiB.
 	mediaBodyLimit?: number;
-	// Opt-in guard for the Codex gpt-6.3-astra audio history workaround.
-	// Production keeps this disabled until the policy worker is deployed.
 	astraAudioGuard?: boolean;
 };
 

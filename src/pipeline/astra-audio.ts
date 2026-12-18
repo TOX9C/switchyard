@@ -51,12 +51,15 @@ function callId(item: RecordValue): string {
 	return stringValue(item.call_id).trim();
 }
 
-function base64Value(value: string, maxBytes: number): Uint8Array | null {
+type DecodedBase64 = { bytes: Uint8Array; totalBytes: number };
+
+function base64Value(value: string, maxBytes: number): DecodedBase64 | null {
 	const bytes = new Uint8Array(maxBytes);
 	let byteCount = 0;
 	let accumulator = 0;
 	let bitCount = 0;
 	let sawPadding = false;
+	let padding = 0;
 	let nonWhitespace = 0;
 	const maxInspectedCharacters = maxBytes * 2 + 16;
 	const decode = (char: string): number => {
@@ -73,6 +76,7 @@ function base64Value(value: string, maxBytes: number): Uint8Array | null {
 		nonWhitespace++;
 		if (char === "=") {
 			sawPadding = true;
+			padding++;
 			continue;
 		}
 		if (sawPadding) return null;
@@ -86,7 +90,11 @@ function base64Value(value: string, maxBytes: number): Uint8Array | null {
 		accumulator &= (1 << bitCount) - 1;
 	}
 	if (nonWhitespace === 0 || byteCount === 0) return null;
-	return bytes.subarray(0, byteCount);
+	const totalBytes = padding > 0
+		? Math.floor(nonWhitespace / 4) * 3 - padding
+		: Math.floor(nonWhitespace * 6 / 8);
+	if (totalBytes <= 0 || totalBytes < byteCount) return null;
+	return { bytes: bytes.subarray(0, byteCount), totalBytes };
 }
 
 function dataUrl(value: string): { mime: string; base64: string } | null {
@@ -99,7 +107,7 @@ function dataUrl(value: string): { mime: string; base64: string } | null {
 	return { mime: (parts[0] ?? "").toLowerCase(), base64: value.slice(comma + 1) };
 }
 
-function wavBytes(part: RecordValue): Uint8Array | null {
+function wavBytes(part: RecordValue): DecodedBase64 | null {
 	const nested = record(part.input_audio);
 	const format = (stringValue(nested?.format) || stringValue(part.format)).trim().toLowerCase();
 	const audioUrl = stringValue(part.audio_url) || stringValue(nested?.audio_url);
@@ -125,8 +133,9 @@ function littleEndian32(bytes: Uint8Array, offset: number): number {
 }
 
 function wavDuration(part: RecordValue): number | null {
-	const bytes = wavBytes(part);
-	if (bytes === null || bytes.length < 12) return null;
+	const decoded = wavBytes(part);
+	if (decoded === null || decoded.bytes.length < 12) return null;
+	const { bytes, totalBytes } = decoded;
 	const text = (offset: number, length: number): string => String.fromCharCode(...bytes.subarray(offset, offset + length));
 	if (text(0, 4) !== "RIFF" || text(8, 4) !== "WAVE") return null;
 	let sampleRate = 0;
@@ -155,7 +164,8 @@ function wavDuration(part: RecordValue): number | null {
 			haveData = true;
 		}
 		const next = dataOffset + size + (size % 2);
-		if (next <= offset || next > bytes.length) break;
+		if (next <= offset || next > totalBytes) return null;
+		if (next > bytes.length) break;
 		offset = next;
 	}
 	if (!haveData || channels < 1 || channels > 64 || sampleRate < 1 || sampleRate > 384000 || bitsPerSample < 8 || bitsPerSample > 32 || bitsPerSample % 8 !== 0) return null;
@@ -163,7 +173,6 @@ function wavDuration(part: RecordValue): number | null {
 	if (blockAlign !== expectedBlockAlign || byteRate !== sampleRate * blockAlign || byteRate <= 0 || dataSize % blockAlign !== 0) return null;
 	return dataSize / byteRate;
 }
-
 function toolAudio(item: unknown, itemIndex: number, group: number): Omit<ToolAudio, "batch" | "processed"> | null {
 	const value = record(item);
 	if (value === null || (value.type !== "function_call_output" && value.type !== "custom_tool_call_output")) return null;
@@ -206,19 +215,17 @@ function collectAudio(items: unknown[]): ToolAudio[] {
 	}
 	return audio;
 }
-
 function checkpointMarker(callIdValue: string, clipIndex: number): RecordValue {
 	return { type: "input_text", text: `[audio checkpoint: call_id=${callIdValue}, clip_index=${clipIndex}]` };
 }
 
-function copyWithOutputChanges(history: History, changes: Map<number, unknown[]>, removed: ReadonlySet<number> = new Set()): unknown {
+function copyWithOutputChanges(history: History, changes: Map<number, unknown[]>): unknown {
 	const items = history.items.slice();
 	for (const [itemIndex, output] of changes) {
 		const item = record(items[itemIndex]);
 		if (item === null) continue;
 		items[itemIndex] = { ...item, output };
 	}
-	for (const itemIndex of [...removed].sort((a, b) => b - a)) items.splice(itemIndex, 1);
 	return history.set(items);
 }
 
@@ -255,14 +262,14 @@ export function recoverAudio(body: unknown): unknown | null {
 	if (audio.length === 0) return null;
 	const newestGroup = audio.at(-1)!.group;
 	const changes = new Map<number, unknown[]>();
-	const removed = new Set<number>();
 	for (const result of audio) {
 		if (!result.processed || result.group >= newestGroup) continue;
-		const output = result.output.filter((_, index) => !result.clips.some((clip) => clip.outputIndex === index));
-		if (output.length === result.output.length) continue;
-		if (output.length === 0) removed.add(result.itemIndex);
-		else changes.set(result.itemIndex, output);
+		const removable = result.clips.filter((clip) => clip.durationSeconds !== null);
+		if (removable.length === 0) continue;
+		const removableIndexes = new Set(removable.map((clip) => clip.outputIndex));
+		const output = result.output.filter((_, index) => !removableIndexes.has(index));
+		if (output.length === 0) output.push(...removable.map((clip) => checkpointMarker(result.callId, clip.clipIndex)));
+		changes.set(result.itemIndex, output);
 	}
-	if (changes.size === 0 && removed.size === 0) return null;
-	return copyWithOutputChanges(history, changes, removed);
+	return changes.size === 0 ? null : copyWithOutputChanges(history, changes);
 }

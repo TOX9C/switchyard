@@ -22,7 +22,7 @@ function copySection(value: unknown, budget: number, omitMediaBytes: boolean) {
 		if (depth > MAX_DEPTH) throw TOO_LARGE;
 		charge(32);
 		if (typeof input === "string") {
-			if (omitMediaBytes && (key === "audio" || input.startsWith("data:"))) {
+			if (omitMediaBytes && (key === "audio" || key === "audio_url" || key === "data" || input.startsWith("data:"))) {
 				return `[omitted ${input.length} base64 chars]`;
 			}
 			charge(input.length * 2);

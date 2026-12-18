@@ -8,7 +8,7 @@ import { REVIEW_AUDIO_MODEL, REVIEW_AUDIO_URL, reviewAudio } from "../../scripts
 function wav(seconds: number): Buffer {
 	const header = Buffer.alloc(44);
 	header.write("RIFF", 0, "ascii");
-	header.writeUInt32LE(36 + seconds, 4);
+	header.writeUInt32LE(36 + seconds + seconds % 2, 4);
 	header.write("WAVE", 8, "ascii");
 	header.write("fmt ", 12, "ascii");
 	header.writeUInt32LE(16, 16);
@@ -20,7 +20,7 @@ function wav(seconds: number): Buffer {
 	header.writeUInt16LE(8, 34);
 	header.write("data", 36, "ascii");
 	header.writeUInt32LE(seconds, 40);
-	return Buffer.concat([header, Buffer.alloc(seconds)]);
+	return Buffer.concat([header, Buffer.alloc(seconds), seconds % 2 === 0 ? Buffer.alloc(0) : Buffer.alloc(1)]);
 }
 
 function response(text: string): Response {
