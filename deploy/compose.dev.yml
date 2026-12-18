@@ -16,6 +16,7 @@ services:
       - "127.0.0.1:20129:20128"
     environment:
       TZ: Asia/Baghdad
+      SWITCHYARD_ASTRA_AUDIO_GUARD: ${SWITCHYARD_ASTRA_AUDIO_GUARD:-0}
     volumes:
       - switchyard-dev-data:/data
     restart: "no"
