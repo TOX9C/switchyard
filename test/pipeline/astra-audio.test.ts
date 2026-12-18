@@ -4,11 +4,11 @@ import { readArtifactFile } from "../../src/logs/artifact.ts";
 import { addAccount, collectSink, input, jsonUpstream, makeHarness, sseUpstream, stubExecutor } from "./helpers.ts";
 import { checkpointAudio, recoverAudio } from "../../src/pipeline/astra-audio.ts";
 
-function wavDataUrl(seconds: number, options: { sampleRate?: number; junk?: boolean; pcm?: boolean } = {}): string {
+function wavDataUrl(seconds: number, options: { sampleRate?: number; channels?: number; bitsPerSample?: number; junk?: boolean; pcm?: boolean } = {}): string {
 	const sampleRate = options.sampleRate ?? 1;
-	const channels = 1;
-	const bitsPerSample = 8;
-	const blockAlign = channels;
+	const channels = options.channels ?? 1;
+	const bitsPerSample = options.bitsPerSample ?? 8;
+	const blockAlign = channels * bitsPerSample / 8;
 	const byteRate = sampleRate * blockAlign;
 	const dataSize = Math.max(0, Math.floor(seconds * byteRate));
 	const chunks: Buffer[] = [];
@@ -105,6 +105,15 @@ test("checkpointAudio measures standard inline input_audio data with a WAV forma
 		],
 	};
 	assert.strictEqual(checkpointAudio(body), body);
+});
+
+test("checkpointAudio recognizes valid WAVs larger than the header inspection prefix", () => {
+	const old = toolResult("call-large", [audio(wavDataUrl(3.125, { sampleRate: 16_000, bitsPerSample: 16 }))]);
+	const newest = toolResult("call-new", [audio(wavDataUrl(898))]);
+	const body = { input: [old, { type: "message", role: "assistant", content: "continue" }, newest] };
+	const result = checkpointAudio(body) as typeof body;
+	assert.notStrictEqual(result, body);
+	assert.deepEqual((result.input[0] as { output: unknown[] }).output, [{ type: "input_text", text: "[audio checkpoint: call_id=call-large, clip_index=0]" }]);
 });
 
 test("checkpointAudio is deterministic and repeated checkpoints do not rewrite markers", () => {

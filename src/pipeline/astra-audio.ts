@@ -59,7 +59,6 @@ function base64Value(value: string, maxBytes: number): DecodedBase64 | null {
 	let accumulator = 0;
 	let bitCount = 0;
 	let sawPadding = false;
-	let padding = 0;
 	let nonWhitespace = 0;
 	const maxInspectedCharacters = maxBytes * 2 + 16;
 	const decode = (char: string): number => {
@@ -76,7 +75,6 @@ function base64Value(value: string, maxBytes: number): DecodedBase64 | null {
 		nonWhitespace++;
 		if (char === "=") {
 			sawPadding = true;
-			padding++;
 			continue;
 		}
 		if (sawPadding) return null;
@@ -90,9 +88,23 @@ function base64Value(value: string, maxBytes: number): DecodedBase64 | null {
 		accumulator &= (1 << bitCount) - 1;
 	}
 	if (nonWhitespace === 0 || byteCount === 0) return null;
-	const totalBytes = padding > 0
-		? Math.floor(nonWhitespace / 4) * 3 - padding
-		: Math.floor(nonWhitespace * 6 / 8);
+	let totalChars = 0;
+	let totalPadding = 0;
+	let totalSawPadding = false;
+	for (const char of value) {
+		if (/\s/.test(char)) continue;
+		totalChars++;
+		if (char === "=") {
+			totalSawPadding = true;
+			totalPadding++;
+			continue;
+		}
+		if (totalSawPadding || decode(char) < 0) return null;
+	}
+	if (totalChars % 4 === 1) return null;
+	const totalBytes = totalPadding > 0
+		? Math.floor(totalChars / 4) * 3 - totalPadding
+		: Math.floor(totalChars * 6 / 8);
 	if (totalBytes <= 0 || totalBytes < byteCount) return null;
 	return { bytes: bytes.subarray(0, byteCount), totalBytes };
 }
