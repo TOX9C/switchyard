@@ -37,6 +37,7 @@ import {
 import type { PipelineTimings } from "./timings.ts";
 import { isCodexAudioRejection, isModelQueueFull, type ModelBackoff, RETRY_BUDGET_MS, retryDelayMs, waitForRetry } from "./retry-wait.ts";
 import { KEEP_ALIVE_MS, readAllText } from "./stream.ts";
+import { checkpointAudio, recoverAudio } from "./astra-audio.ts";
 import {
 	benchDelta,
 	message,
@@ -67,6 +68,34 @@ export type LoopResult =
 	  }
 	| { kind: "cancelled" };
 const ERROR_BODY_LIMIT = 256 * 1024;
+const ASTRA_AUDIO_TOO_LARGE = "The combined audio input is too large.";
+const ASTRA_AUDIO_RECOVERY_FAILED =
+	"Astra audio history is too large to recover safely; retry with a shorter audio history.";
+
+function isAstraAudioGuardTarget(
+	deps: PipelineDeps,
+	prepared: Prepared,
+	input: PipelineInput,
+	body: unknown,
+): body is Record<string, unknown> {
+	if (deps.astraAudioGuard !== true || input.codexSocket !== undefined || input.protocol !== "openai-responses") return false;
+	if (prepared.parsed.provider !== "codex" || prepared.parsed.model !== "gpt-6.3-astra" || prepared.upstreamProtocol !== "openai-responses") return false;
+	if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+	return !("previous_response_id" in body) || body.previous_response_id == null;
+}
+
+function isAstraAudioTooLarge(bodyText: string): boolean {
+	if (bodyText.trim() === ASTRA_AUDIO_TOO_LARGE) return true;
+	try {
+		const body: unknown = JSON.parse(bodyText);
+		if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+		const error = (body as Record<string, unknown>).error;
+		return typeof error === "object" && error !== null && !Array.isArray(error) &&
+			(error as Record<string, unknown>).message === ASTRA_AUDIO_TOO_LARGE;
+	} catch {
+		return false;
+	}
+}
 
 export async function runAttempts(options: {
 	backoff: ModelBackoff;
@@ -114,11 +143,14 @@ export async function runAttempts(options: {
 			wroteClientEvent: false,
 		};
 	}
+	const astraAudioGuardTarget = isAstraAudioGuardTarget(deps, prepared, input, upstreamBody);
+	if (astraAudioGuardTarget) upstreamBody = checkpointAudio(upstreamBody);
 
 	const media = prepared.operation !== undefined;
 	const capture = createArtifactCapture();
-	const artifactBody = media ? capture(body, true) : body;
-	const upstreamArtifact = media ? capture(upstreamBody, true) : upstreamBody;
+	const redactAudioArtifact = media || astraAudioGuardTarget;
+	const artifactBody = redactAudioArtifact ? capture(body, true) : body;
+	const initialUpstreamArtifact = redactAudioArtifact ? capture(upstreamBody, true) : upstreamBody;
 	deps.recorder.begin(call);
 	if (input.signal.aborted) {
 		finishCall(deps, prepared, "cancelled", {}, null, { raw: null, account: null, firstByteAt: null });
@@ -148,6 +180,8 @@ export async function runAttempts(options: {
 
 	const attempted = new Set<AccountId>();
 	const rejectedAudio = new Set<AccountId>();
+	let astraRecoveryAccount: AccountId | null = null;
+	let astraRecoveryAvailable = astraAudioGuardTarget;
 	const artifactAttempts: CallArtifact["attempts"][number][] = [];
 	let firstByteAt: number | null = null;
 	let wroteClientEvent = false;
@@ -296,6 +330,11 @@ export async function runAttempts(options: {
 			const pinned = all.find((candidate) => candidate.account.id === socket.accountId);
 			if (pinned === undefined || pinned.account.secret !== socket.accountSecret || blockReason(pinned.account, pinned.state, model, at) !== null) break;
 			all = [pinned];
+		}
+		if (astraRecoveryAccount !== null) {
+			const recovery = all.find(({ account }) => account.id === astraRecoveryAccount);
+			if (recovery !== undefined) all = [recovery];
+			astraRecoveryAccount = null;
 		}
 		if (rejectedAudio.size) all = all.filter(({ account }) => !rejectedAudio.has(account.id));
 		const boundSession = socket?.accountId != null ? null : sessionId;
@@ -551,7 +590,7 @@ export async function runAttempts(options: {
 			? null : applyOutcome(outcome, account, version);
 		if (artifactAttempts.length < MAX_ARTIFACT_ATTEMPTS) {
 			artifactAttempts.push({
-				upstreamRequest: upstreamArtifact,
+				upstreamRequest: astraAudioGuardTarget ? capture(upstreamBody, true) : initialUpstreamArtifact,
 				upstreamResponse: capture(outcomeArtifact(outcome)),
 			});
 		}
@@ -587,6 +626,23 @@ export async function runAttempts(options: {
 		}
 
 		const clientErr = outcomeError(outcome);
+		if (astraRecoveryAvailable && outcome.kind === "http" && outcome.status === 400 &&
+			isAstraAudioTooLarge(outcome.bodyText) && !wroteClientEvent && !input.signal.aborted) {
+			astraRecoveryAvailable = false;
+			let recovered: unknown | null;
+			try {
+				recovered = recoverAudio(upstreamBody);
+			} catch {
+				recovered = null;
+			}
+			if (recovered === null || isDeepStrictEqual(recovered, upstreamBody)) {
+				return failNow("bad_request", 400, ASTRA_AUDIO_RECOVERY_FAILED, null, account, null);
+			}
+			upstreamBody = recovered;
+			attempted.delete(account.id);
+			astraRecoveryAccount = account.id;
+			continue;
+		}
 		// Do not retry a request-scoped failure or a terminal response already shown to the client.
 		if ((requestError && !audioRejected) || (outcome.kind === "http" && outcome.clientResponse !== undefined)) {
 			return failNow(

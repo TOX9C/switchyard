@@ -172,6 +172,25 @@ Codex OAuth import accepts current ChatGPT `auth.json` files with nested
 `expired` timestamp or the access token's `exp` claim for refresh scheduling,
 never `last_refresh`.
 
+### Keep long Astra audio sessions recoverable
+
+Switchyard can checkpoint processed tool audio on a copy of the outgoing
+Astra request and retry once after OpenAI rejects the combined audio history.
+
+Set `SWITCHYARD_ASTRA_AUDIO_GUARD=1` in the Switchyard environment to enable it.
+The guard applies only to native HTTP Responses requests for
+`codex/gpt-6.3-astra`. It preserves user audio, text, and the newest tool
+outputs. It never changes the saved conversation.
+
+For a batch of local WAV files, use the resumable review command:
+
+```sh
+node scripts/review-audio.ts CHECKPOINT.json 'review task' FILE.wav ...
+```
+
+The command batches at 15 minutes, stores only text and file fingerprints, and
+resumes from the last completed batch after an interruption.
+
 ### Refresh a custom Codex catalog for audio input
 
 With a Codex OAuth account, `GET /v1/models` includes each model's advertised

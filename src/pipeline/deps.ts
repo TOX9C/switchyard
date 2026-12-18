@@ -66,6 +66,7 @@ export type PipelineDeps = {
 	retryDelayMs?: (retry: number) => number;
 	// Test override; unset bounds media responses to 64 MiB.
 	mediaBodyLimit?: number;
+	astraAudioGuard?: boolean;
 };
 
 export function sessionTtlMs(db: DatabaseSync): number {
