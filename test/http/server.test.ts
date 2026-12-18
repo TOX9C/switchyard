@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildServer, checkRequest } from "../../src/http/server.ts";
+import { loadConfig } from "../../src/config.ts";
+import { buildServer, checkRequest, MAX_BODY_BYTES, MAX_CONFIGURABLE_BODY_BYTES } from "../../src/http/server.ts";
+import { SOCKET_PAYLOAD_LIMIT } from "../../src/providers/codex-socket.ts";
 
 test("health returns ok", async () => {
 	const app = buildServer();
@@ -53,10 +55,16 @@ test("cross-site browser writes are refused, same-origin and non-browser writes 
 	assert.equal(post(undefined, "https://apollo.tail1234.ts.net"), "ok");
 });
 
-test("JSON bodies above Fastify's 1 MiB default are accepted", async () => {
+test("JSON bodies above the old 64 MiB cap are accepted by default", async () => {
+	assert.equal(MAX_BODY_BYTES, 256 * 1024 * 1024);
+	assert.equal(SOCKET_PAYLOAD_LIMIT, MAX_BODY_BYTES);
 	const app = buildServer();
-	app.post("/echo-size", async (request) => ({ bytes: JSON.stringify(request.body).length }));
-	const payload = JSON.stringify({ messages: [{ role: "user", content: "x".repeat(5 * 1024 * 1024) }] });
+	app.post("/echo-size", async (request) => {
+		const body = request.body as { audio: string };
+		return { chars: body.audio.length };
+	});
+	const chars = 66 * 1024 * 1024;
+	const payload = `{"audio":"${"a".repeat(chars)}"}`;
 	const response = await app.inject({
 		method: "POST",
 		url: "/echo-size",
@@ -64,5 +72,47 @@ test("JSON bodies above Fastify's 1 MiB default are accepted", async () => {
 		payload,
 	});
 	assert.equal(response.statusCode, 200);
+	assert.deepEqual(response.json(), { chars });
 	await app.close();
+});
+
+test("bodies exceeding bodyLimit return 413 and log a warning", async (t) => {
+	const warnings: string[] = [];
+	const origWarn = console.warn;
+	console.warn = (...args: unknown[]) => {
+		warnings.push(args.map(String).join(" "));
+	};
+	t.after(() => {
+		console.warn = origWarn;
+	});
+	const app = buildServer({ bodyLimit: 1024 });
+	t.after(() => app.close());
+	app.post("/v1/responses", async () => ({ ok: true }));
+	const payload = JSON.stringify({ data: "x".repeat(2048) });
+	const response = await app.inject({
+		method: "POST",
+		url: "/v1/responses",
+		headers: {
+			host: "127.0.0.1:20128",
+			"content-type": "application/json",
+			"content-length": String(Buffer.byteLength(payload)),
+		},
+		payload,
+	});
+	assert.equal(response.statusCode, 413);
+	assert.equal(response.json().code, "FST_ERR_CTP_BODY_TOO_LARGE");
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0] ?? "", /413 body too large on POST \/v1\/responses/);
+	assert.match(warnings[0] ?? "", /limit=1024/);
+});
+
+test("loadConfig parses SWITCHYARD_MAX_BODY_BYTES with bounds", () => {
+	assert.equal(loadConfig({}).maxBodyBytes, MAX_BODY_BYTES);
+	assert.equal(loadConfig({ SWITCHYARD_MAX_BODY_BYTES: "134217728" }).maxBodyBytes, 134217728);
+	assert.throws(() => loadConfig({ SWITCHYARD_MAX_BODY_BYTES: "0" }), /SWITCHYARD_MAX_BODY_BYTES/);
+	assert.throws(
+		() => loadConfig({ SWITCHYARD_MAX_BODY_BYTES: String(MAX_CONFIGURABLE_BODY_BYTES + 1) }),
+		/SWITCHYARD_MAX_BODY_BYTES/,
+	);
+	assert.throws(() => loadConfig({ SWITCHYARD_MAX_BODY_BYTES: "not-a-number" }), /SWITCHYARD_MAX_BODY_BYTES/);
 });

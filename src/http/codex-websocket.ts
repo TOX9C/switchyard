@@ -12,10 +12,15 @@ const IDLE_MS = 5 * 60_000;
 const MAX_CONNECTIONS = 64;
 
 export function installCodexWebSockets(
-	app: FastifyInstance, db: DatabaseSync, pipeline: Pipeline, allowedHosts: readonly string[], factory?: CodexSocketFactory,
+	app: FastifyInstance,
+	db: DatabaseSync,
+	pipeline: Pipeline,
+	allowedHosts: readonly string[],
+	factory?: CodexSocketFactory,
+	payloadLimit = SOCKET_PAYLOAD_LIMIT,
 ): void {
-	const server = new WebSocketServer({ noServer: true, maxPayload: SOCKET_PAYLOAD_LIMIT, perMessageDeflate: false });
-	server.on("headers", (headers) => { headers.push(`x-codex-websocket-max-message-bytes: ${SOCKET_PAYLOAD_LIMIT}`); });
+	const server = new WebSocketServer({ noServer: true, maxPayload: payloadLimit, perMessageDeflate: false });
+	server.on("headers", (headers) => { headers.push(`x-codex-websocket-max-message-bytes: ${payloadLimit}`); });
 	const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
 		const reject = (status: string) => {
 			socket.on("error", () => socket.destroy());
@@ -36,7 +41,7 @@ export function installCodexWebSockets(
 	function attach(client: WebSocket, request: IncomingMessage) {
 		const transport = createCodexSocket(factory, () => {
 			if (running === undefined && client.readyState === WebSocket.OPEN) client.close(1012, "upstream requires full replay");
-		});
+		}, payloadLimit);
 		const session = new AbortController();
 		let model: string | undefined;
 		let requestedModel: string | undefined;
@@ -53,7 +58,7 @@ export function installCodexWebSockets(
 		client.on("error", () => { stop(); client.terminate(); });
 		const send = (value: string) => {
 			if (client.readyState !== WebSocket.OPEN) return false;
-			if (client.bufferedAmount + Buffer.byteLength(value) > SOCKET_PAYLOAD_LIMIT) { client.terminate(); return false; }
+			if (client.bufferedAmount + Buffer.byteLength(value) > payloadLimit) { client.terminate(); return false; }
 			client.send(value, (error) => { if (error) client.terminate(); });
 			return true;
 		};

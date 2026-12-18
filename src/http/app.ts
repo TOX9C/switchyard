@@ -41,15 +41,21 @@ export type AppDeps = PipelineDeps & {
 	codexCallback?: Server;
 	codexWebSockets?: boolean;
 	codexSocket?: CodexSocketFactory;
+	maxBodyBytes?: number;
 	// Dashboard bundle directory; defaults to <repo>/ui/dist.
 	uiDir?: string;
 };
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
-	const app = buildServer({ allowedHosts: deps.allowedHosts ?? [] });
+	const app = buildServer({
+		allowedHosts: deps.allowedHosts ?? [],
+		...(deps.maxBodyBytes === undefined ? {} : { bodyLimit: deps.maxBodyBytes }),
+	});
 	app.addHook("onClose", () => deps.recorder.close());
 	const pipeline = deps.pipeline ?? createPipeline(deps);
-	if (deps.codexWebSockets === true) installCodexWebSockets(app, deps.db, pipeline, deps.allowedHosts ?? [], deps.codexSocket);
+	if (deps.codexWebSockets === true) {
+		installCodexWebSockets(app, deps.db, pipeline, deps.allowedHosts ?? [], deps.codexSocket, deps.maxBodyBytes);
+	}
 	app.get("/api/diagnostics", async () => ({ artifacts: deps.recorder.artifactStats(), pipeline: pipeline.timings }));
 	await app.register(v1Routes(pipeline));
 	await app.register(mcpRoutes(pipeline, deps.db));

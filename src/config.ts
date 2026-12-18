@@ -1,10 +1,12 @@
 import { resolve } from "node:path";
+import { MAX_BODY_BYTES, MAX_CONFIGURABLE_BODY_BYTES } from "./http/server.ts";
 
 export type AppConfig = {
 	port: number;
 	host: string;
 	dataDir: string;
 	allowedHosts: readonly string[];
+	maxBodyBytes: number;
 };
 
 const DEFAULT_PORT = 20128;
@@ -19,6 +21,16 @@ function parsePort(raw: string | undefined): number {
 	return port;
 }
 
+function parseMaxBodyBytes(raw: string | undefined): number {
+	const trimmed = raw?.trim();
+	if (trimmed === undefined || trimmed === "") return MAX_BODY_BYTES;
+	const bytes = Number(trimmed);
+	if (!Number.isInteger(bytes) || bytes < 1 || bytes > MAX_CONFIGURABLE_BODY_BYTES) {
+		throw new Error(`SWITCHYARD_MAX_BODY_BYTES must be an integer between 1 and ${MAX_CONFIGURABLE_BODY_BYTES}`);
+	}
+	return bytes;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 	// Extra Host names besides loopback, comma-separated (Tailscale Serve name,
 	// LAN name). SWITCHYARD_TAILSCALE_HOST is the single-name form.
@@ -31,5 +43,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 		host: env.SWITCHYARD_HOST?.trim() || DEFAULT_HOST,
 		dataDir: resolve(env.SWITCHYARD_DATA_DIR?.trim() || DEFAULT_DATA_DIR),
 		allowedHosts,
+		maxBodyBytes: parseMaxBodyBytes(env.SWITCHYARD_MAX_BODY_BYTES),
 	};
 }
