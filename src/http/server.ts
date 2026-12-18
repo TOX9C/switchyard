@@ -82,17 +82,31 @@ function installAccessGuard(app: FastifyInstance, allowedHosts: readonly string[
 }
 
 // Fastify's 1 MiB default rejected agent requests carrying screenshots
-// (a 1,089,034-byte Kimi request got 413 on 2026-11-29), while the models
-// behind Switchyard take up to ~1M tokens of context.
-const MAX_BODY_BYTES = 64 * 1024 * 1024;
+// (a 1,089,034-byte Kimi request got 413 on 2026-11-29), and 64 MiB was
+// crossed by an audio-heavy Codex/Astra thread carrying base64 WAV tool
+// outputs (~64.4 MiB on 2026-12-17) even below half the token window.
+// 256 MiB gives media-heavy threads generous headroom while staying safely
+// below V8's ~512 MiB max string length for JSON.parse + JSON.stringify.
+export const MAX_BODY_BYTES = 256 * 1024 * 1024;
+export const MAX_CONFIGURABLE_BODY_BYTES = 480 * 1024 * 1024;
 
 export type ServerOptions = {
 	allowedHosts?: readonly string[];
+	bodyLimit?: number;
 };
 
 export function buildServer(options: ServerOptions = {}): FastifyInstance {
-	const app = Fastify({ logger: false, trustProxy: false, bodyLimit: MAX_BODY_BYTES });
+	const bodyLimit = options.bodyLimit ?? MAX_BODY_BYTES;
+	const app = Fastify({ logger: false, trustProxy: false, bodyLimit });
 	installAccessGuard(app, options.allowedHosts ?? []);
+	app.addHook("onError", async (request, _reply, error) => {
+		if ((error as { code?: unknown }).code === "FST_ERR_CTP_BODY_TOO_LARGE") {
+			const length = firstHeader(request.headers["content-length"]) ?? "unknown";
+			console.warn(
+				`[http] 413 body too large on ${request.method} ${request.url} (content-length=${length}, limit=${bodyLimit})`,
+			);
+		}
+	});
 	app.get("/health", async () => ({ ok: true }));
 	return app;
 }

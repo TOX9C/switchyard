@@ -58,6 +58,7 @@ export async function main(): Promise<void> {
 		quotaSampler: sampler,
 		codexCallback,
 		codexWebSockets,
+		maxBodyBytes: config.maxBodyBytes,
 	});
 	await app.listen({ host: config.host, port: config.port });
 	await settings.apply();

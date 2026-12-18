@@ -3,13 +3,18 @@ import { encodeSse } from "../protocols/sse.ts";
 import { CODEX_TERMINAL_TYPES, collectOutputItemDone, isRecord, newOutputItems, patchCompletedResponse, type OutputItems } from "./codex-wire.ts";
 import type { CodexSocketSession, UpstreamResponse } from "./types.ts";
 
-export const SOCKET_PAYLOAD_LIMIT = 64 * 1024 * 1024;
+export const SOCKET_PAYLOAD_LIMIT = 256 * 1024 * 1024;
 export type CodexSocketFactory = (url: string, headers: Record<string, string>) => WebSocket;
 const OUTPUT_STITCH_LIMIT = 1024 * 1024;
 
-export function createCodexSocket(factory: CodexSocketFactory = (url, headers) => new WebSocket(url, {
-	headers, handshakeTimeout: 15_000, maxPayload: SOCKET_PAYLOAD_LIMIT, perMessageDeflate: false,
-}), onDisconnect?: () => void): CodexSocketSession & { close(): void; interrupt(responseId: string): boolean } {
+export function createCodexSocket(
+	factory?: CodexSocketFactory,
+	onDisconnect?: () => void,
+	payloadLimit = SOCKET_PAYLOAD_LIMIT,
+): CodexSocketSession & { close(): void; interrupt(responseId: string): boolean } {
+	const openSocket: CodexSocketFactory = factory ?? ((url, headers) => new WebSocket(url, {
+		headers, handshakeTimeout: 15_000, maxPayload: payloadLimit, perMessageDeflate: false,
+	}));
 	let socket: WebSocket | undefined;
 	let accountId: CodexSocketSession["accountId"] = null;
 	let accountSecret: CodexSocketSession["accountSecret"] = null;
@@ -28,7 +33,7 @@ export function createCodexSocket(factory: CodexSocketFactory = (url, headers) =
 		get accountId() { return accountId; },
 		close,
 		interrupt(responseId) {
-			if (interruptPending || responseId !== activeId || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount >= SOCKET_PAYLOAD_LIMIT) return false;
+			if (interruptPending || responseId !== activeId || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount >= payloadLimit) return false;
 			interruptPending = true;
 			socket.send(JSON.stringify({ type: "response.interrupt", response_id: responseId, mode: "discard_partial_items" }), (error) => { if (error) close(); });
 			return true;
@@ -39,11 +44,11 @@ export function createCodexSocket(factory: CodexSocketFactory = (url, headers) =
 			try { payload = JSON.stringify(body); } catch {
 				return { status: 400, headers: new Headers(), body: null };
 			}
-			if (Buffer.byteLength(payload) > SOCKET_PAYLOAD_LIMIT) return { status: 413, headers: new Headers(), body: null };
+			if (Buffer.byteLength(payload) > payloadLimit) return { status: 413, headers: new Headers(), body: null };
 			if (socket === undefined) {
 				const { url, headers, accountSecret: sealed } = await connect();
 				if (closed || signal.aborted) throw new Error("Codex WebSocket session closed");
-				const next = factory(url, headers);
+				const next = openSocket(url, headers);
 				const opened = Promise.withResolvers<UpstreamResponse | null>();
 				const abortOpen = () => next.terminate();
 				const failOpen = () => opened.reject(new Error("Codex upstream WebSocket handshake failed"));
@@ -137,7 +142,7 @@ export function createCodexSocket(factory: CodexSocketFactory = (url, headers) =
 					send();
 				},
 				cancel() { close(); },
-			}, { highWaterMark: SOCKET_PAYLOAD_LIMIT, size: (chunk) => chunk.byteLength });
+			}, { highWaterMark: payloadLimit, size: (chunk) => chunk.byteLength });
 			return { status: 200, headers: new Headers(), body: stream };
 		},
 	};

@@ -54,7 +54,9 @@ test("opt-in Codex WebSocket keeps incremental turns on one upstream socket", { 
 	const url = (await app.listen({ host: "127.0.0.1", port: 0 })).replace(/^http/, "ws") + "/v1/responses";
 	const client = new WebSocket(url);
 	t.after(() => client.terminate());
-	await once(client, "open");
+	const [upgradeRes] = await once(client, "upgrade");
+	assert.equal(upgradeRes.headers["x-codex-websocket-max-message-bytes"], String(256 * 1024 * 1024));
+	if (client.readyState !== WebSocket.OPEN) await once(client, "open");
 	const first = once(client, "message");
 	client.send(JSON.stringify({ type: "response.create", model: "codex/gpt-6.2-sol", generate: false, input: [] }));
 	assert.equal(JSON.parse((await first)[0].toString()).response.id, "resp_1");
