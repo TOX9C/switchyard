@@ -174,6 +174,76 @@ test("POST /v1/responses forwards Codex WAV attachments and tool output intact",
 	assert.deepEqual(upstreamInput, input);
 });
 
+test("POST /v1/chat/completions and /v1/responses normalize Codex audio and preserve video_read", async (t) => {
+	const seen: Record<string, unknown>[] = [];
+	const executor = createCodexExecutor({ fetch: async (_url, init) => {
+		seen.push(JSON.parse(init.body!) as Record<string, unknown>);
+		return new Response('data: {"type":"response.completed","response":{"id":"r","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}}\n\n');
+	} });
+	const { app, db, secrets } = await makeApp(t, [executor]);
+	addAccount(db, secrets, { id: "acct", provider: "codex" });
+
+	const chatRes = await app.inject({
+		method: "POST",
+		url: "/v1/chat/completions",
+		payload: {
+			model: "codex/gpt-6.3-astra",
+			messages: [
+				{
+					role: "user",
+					content: [
+						{ type: "text", text: "Listen" },
+						{ type: "input_audio", input_audio: { data: "SUQzAw==", format: "mp3" } },
+					],
+				},
+				{
+					role: "assistant",
+					content: null,
+					tool_calls: [{ id: "call_1", type: "function", function: { name: "clip", arguments: "{}" } }],
+				},
+				{
+					role: "tool",
+					tool_call_id: "call_1",
+					content: JSON.stringify([{ type: "input_audio", input_audio: { data: "AAAAIGZ0eXA=", format: "m4a" } }]),
+				},
+			],
+			tools: [{ type: "function", function: { name: "clip", parameters: { type: "object" } } }],
+		},
+	});
+	assert.equal(chatRes.statusCode, 200);
+	const chatInput = seen[0]!.input as Record<string, unknown>[];
+	assert.deepEqual(chatInput[0]!.content, [
+		{ type: "input_text", text: "Listen" },
+		{ type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQzAw==" },
+	]);
+	assert.deepEqual(chatInput[2]!.output, [{ type: "input_audio", audio_url: "data:audio/mp4;base64,AAAAIGZ0eXA=" }]);
+
+	const videoTool = { type: "video_read", execution: "server" };
+	const videoRef = { type: "input_video_reference", execution: "server", file_id: "file-vid" };
+	const respRes = await app.inject({
+		method: "POST",
+		url: "/v1/responses",
+		payload: {
+			model: "codex/gpt-6.3-astra",
+			tools: [videoTool],
+			input: [{
+				type: "message",
+				role: "user",
+				content: [
+					videoRef,
+					{ type: "input_audio", audio_url: "data:audio/mp3;base64,SUQzAw==" },
+				],
+			}],
+		},
+	});
+	assert.equal(respRes.statusCode, 200);
+	assert.deepEqual(seen[1]!.tools, [videoTool]);
+	assert.deepEqual((seen[1]!.input as Record<string, unknown>[])[0]!.content, [
+		videoRef,
+		{ type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQzAw==" },
+	]);
+});
+
 test("model switches update a warm /v1 catalog and stale aliased requests get a permanent error", async (t) => {
 	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()), { models: ["one", "two"] });
 	const { app, db, secrets } = await makeApp(t, [executor]);

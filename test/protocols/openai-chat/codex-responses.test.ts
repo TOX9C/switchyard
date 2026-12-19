@@ -194,3 +194,54 @@ test("chat stream without response.completed is not terminated", () => {
 	assert.equal(end.terminated, false);
 	assert.deepEqual(end.events, []);
 });
+
+test("chat input_audio translates to Responses audio_url with canonical MIME in user and tool turns", () => {
+	const out = request({
+		messages: [
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: "Listen" },
+					{ type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } },
+					{ type: "input_audio", input_audio: { data: "SUQzAw==", format: "mp3" } },
+					{ type: "input_audio", input_audio: { data: "AAAAIGZ0eXA=", format: "m4a" } },
+					{ type: "image_url", image_url: { url: "data:image/png;base64,iVBORw==", detail: "high" } },
+				],
+			},
+			{
+				role: "assistant",
+				content: null,
+				tool_calls: [{ id: "call_media", type: "function", function: { name: "read_clip", arguments: "{}" } }],
+			},
+			{
+				role: "tool",
+				tool_call_id: "call_media",
+				content: JSON.stringify([
+					{ type: "image_url", image_url: { url: "data:image/png;base64,iVBORw==" } },
+					{ type: "input_audio", input_audio: { data: "T2dnUw==", format: "ogg" } },
+				]),
+			},
+		],
+		tools: [{ type: "function", function: { name: "read_clip", parameters: { type: "object" } } }],
+	});
+	const input = out.input as Rec[];
+	assert.deepEqual(input[0], {
+		type: "message",
+		role: "user",
+		content: [
+			{ type: "input_text", text: "Listen" },
+			{ type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" },
+			{ type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQzAw==" },
+			{ type: "input_audio", audio_url: "data:audio/mp4;base64,AAAAIGZ0eXA=" },
+			{ type: "input_image", image_url: "data:image/png;base64,iVBORw==", detail: "high" },
+		],
+	});
+	assert.deepEqual(input[2], {
+		type: "function_call_output",
+		call_id: "call_media",
+		output: [
+			{ type: "input_image", image_url: "data:image/png;base64,iVBORw==" },
+			{ type: "input_audio", audio_url: "data:audio/ogg;base64,T2dnUw==" },
+		],
+	});
+});

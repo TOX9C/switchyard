@@ -324,3 +324,56 @@ test("shapeCodexRequestBody wraps string input as a user message list", () => {
 		{ type: "message", role: "user", content: [{ type: "input_text", text: "hello" }] },
 	]);
 });
+
+test("shapeCodexRequestBody normalizes Codex input_audio payloads and MIME aliases", () => {
+	const canonical = { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" };
+	const shaped = shapeCodexRequestBody(
+		{
+			model: "gpt-6.3-astra",
+			input: [
+				{
+					type: "message",
+					role: "user",
+					content: [
+						canonical,
+						{ type: "input_audio", audio_url: "data:audio/mp3;base64,SUQzAw==" },
+						{ type: "input_audio", audio_url: "data:audio/m4a;base64,AAAAIGZ0eXA=" },
+						{ type: "input_audio", input_audio: { data: "T2dnUw==", format: "ogg" } },
+						{ type: "input_audio", data: "GkXfoQ==", format: "webm" },
+					],
+				},
+				{
+					type: "custom_tool_call_output",
+					call_id: "call_1",
+					output: [{ type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } }],
+				},
+			],
+		},
+		null,
+	);
+	const input = shaped.input as Record<string, unknown>[];
+	assert.deepEqual(input[0]!.content, [
+		canonical,
+		{ type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQzAw==" },
+		{ type: "input_audio", audio_url: "data:audio/mp4;base64,AAAAIGZ0eXA=" },
+		{ type: "input_audio", audio_url: "data:audio/ogg;base64,T2dnUw==" },
+		{ type: "input_audio", audio_url: "data:audio/webm;base64,GkXfoQ==" },
+	]);
+	assert.strictEqual((input[0]!.content as unknown[])[0], canonical);
+	assert.deepEqual(input[1]!.output, [{ type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" }]);
+});
+
+test("shapeCodexRequestBody preserves video_read tools and input_video_reference parts", () => {
+	const videoTool = { type: "video_read", execution: "server" };
+	const videoRef = { type: "input_video_reference", execution: "server", file_id: "file-abc123" };
+	const shaped = shapeCodexRequestBody(
+		{
+			model: "gpt-6.3-astra",
+			tools: [videoTool],
+			input: [{ type: "message", role: "user", content: [videoRef, { type: "input_text", text: "Describe" }] }],
+		},
+		null,
+	);
+	assert.deepEqual(shaped.tools, [videoTool]);
+	assert.deepEqual((shaped.input as Record<string, unknown>[])[0]!.content, [videoRef, { type: "input_text", text: "Describe" }]);
+});

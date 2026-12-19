@@ -3,6 +3,7 @@
 import { arr, rec, str, type Rec } from "../../openai-responses/util.ts";
 import { shortenCodexCallId } from "../../codex-call-id.ts";
 import { UserTurnDrops } from "../common.ts";
+import { normalizeResponsesInputAudioPart } from "../util.ts";
 import { buildShortNameMap, customToolDefinition, shortenToolName } from "./tool-names.ts";
 
 type CallType = "function" | "custom";
@@ -80,16 +81,19 @@ function toolOutputPart(item: unknown): Rec {
 		}
 		case "file":
 			return inputFilePart(it) ?? fallbackPart(item);
+		case "input_audio":
+			return normalizeResponsesInputAudioPart(it) ?? fallbackPart(item);
 		default:
 			return fallbackPart(item);
 	}
 }
 
-function hasImagePart(content: unknown): boolean {
+function hasRichToolPart(content: unknown): boolean {
 	return arr(content).some((item) => {
 		const it = rec(item);
 		if (it.type === "image_url") return str(rec(it.image_url).url) !== "" || str(rec(it.image_url).file_id) !== "";
 		if (it.type === "input_image") return str(it.image_url) !== "" || str(it.file_id) !== "";
+		if (it.type === "input_audio") return normalizeResponsesInputAudioPart(it) !== null;
 		return false;
 	});
 }
@@ -102,7 +106,7 @@ function toolOutput(content: unknown): unknown {
 		} catch {
 			structured = undefined;
 		}
-		return hasImagePart(structured) ? toolOutput(structured) : content;
+		return hasRichToolPart(structured) ? toolOutput(structured) : content;
 	}
 	if (Array.isArray(content)) return content.map(toolOutputPart);
 	return rawOf(content);
@@ -127,6 +131,8 @@ function messageParts(ctx: Context, role: string, content: unknown): { parts: Re
 			const part: Rec = { type: "input_image" };
 			const url = rec(it.image_url).url;
 			if (url !== undefined) part.image_url = str(url);
+			const detail = str(rec(it.image_url).detail);
+			if (detail !== "") part.detail = detail;
 			parts.push(part);
 			sendable++;
 		} else if (type === "file") {
@@ -137,12 +143,10 @@ function messageParts(ctx: Context, role: string, content: unknown): { parts: Re
 				sendable++;
 			}
 		} else if (type === "input_audio") {
-			const audio = rec(it.input_audio);
-			if (str(audio.data) === "") ctx.drops.drop(type);
+			const part = normalizeResponsesInputAudioPart(it);
+			if (part === null) ctx.drops.drop(type);
 			else {
-				const inputAudio: Rec = { data: str(audio.data) };
-				if (str(audio.format) !== "") inputAudio.format = str(audio.format);
-				parts.push({ type: "input_audio", input_audio: inputAudio });
+				parts.push(part);
 				sendable++;
 			}
 		}

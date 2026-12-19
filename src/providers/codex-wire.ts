@@ -2,6 +2,7 @@
 // and codex_executor_terminal.go @ 47f18e4 (request shaping and terminal-event
 // output patching only; websockets, image tools, SIWC and cloaking dropped).
 import { sanitizeCodexInputItemIds } from "./codex-input-ids.ts";
+import { normalizeResponsesInputAudioPart } from "../protocols/openai-chat/util.ts";
 import { responsesFailure } from "../protocols/openai-responses/failure.ts";
 import { parseJson } from "../protocols/openai-responses/util.ts";
 import { parseSse } from "../protocols/sse.ts";
@@ -62,6 +63,44 @@ function normalizeInstructions(doc: Rec): void {
 	if (instructions === undefined || instructions === null) doc.instructions = "";
 }
 
+function normalizeAudioArray(parts: unknown[]): unknown[] {
+	let changed = false;
+	const next = parts.map((entry) => {
+		if (!isRecord(entry) || entry.type !== "input_audio") return entry;
+		const normalized = normalizeResponsesInputAudioPart(entry);
+		if (normalized === null || normalized === entry) return entry;
+		changed = true;
+		return normalized;
+	});
+	return changed ? next : parts;
+}
+
+function normalizeCodexAudioParts(doc: Rec): void {
+	const input = doc.input;
+	if (!Array.isArray(input)) return;
+	let changed = false;
+	const nextInput = input.map((item) => {
+		if (!isRecord(item)) return item;
+		let nextItem = item;
+		if (Array.isArray(item.content)) {
+			const content = normalizeAudioArray(item.content);
+			if (content !== item.content) {
+				nextItem = { ...nextItem, content };
+				changed = true;
+			}
+		}
+		if (Array.isArray(item.output)) {
+			const output = normalizeAudioArray(item.output);
+			if (output !== item.output) {
+				nextItem = { ...nextItem, output };
+				changed = true;
+			}
+		}
+		return nextItem;
+	});
+	if (changed) doc.input = nextInput;
+}
+
 // The HTTP Codex path always requests SSE; non-stream callers aggregate it.
 export function shapeCodexRequestBody(body: unknown, sessionId: string | null, websocket = false): Rec {
 	const doc: Rec = isRecord(body) ? { ...body } : {};
@@ -89,6 +128,7 @@ export function shapeCodexRequestBody(body: unknown, sessionId: string | null, w
 	normalizeInstructions(doc);
 	ensureWebSearchTool(doc);
 	normalizeParallelToolCalls(doc);
+	normalizeCodexAudioParts(doc);
 	let shaped = sanitizeCodexInputItemIds(doc);
 	if (!isRecord(shaped)) shaped = doc;
 	const out = shaped as Rec;
