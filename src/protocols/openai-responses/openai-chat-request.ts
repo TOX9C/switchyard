@@ -1,5 +1,6 @@
 // Ported from CLIProxyAPI internal/translator/openai/openai/responses @ 47f18e4
 import { arr, bool, callId, inputItems, num, qualifyToolName, rec, reasoningText, statelessRequest, str, textOfParts, toolDescription, toolName, toolParameters, type Rec } from "./util.ts";
+import { openAIInputAudioFormatFromMime, parseAudioDataUrl } from "../openai-chat/util.ts";
 import type { TranslateContext } from "../types.ts";
 
 function messageContentToChat(content: unknown): unknown {
@@ -35,9 +36,11 @@ function messageContentToChat(content: unknown): unknown {
 				}
 				case "input_audio": {
 					const audio = rec(p.input_audio);
-					const data = str(audio.data) || str(p.data);
+					const audioUrl = str(p.audio_url) || str(audio.audio_url);
+					const parsed = audioUrl !== "" ? parseAudioDataUrl(audioUrl) : null;
+					const data = parsed?.data || str(audio.data) || str(p.data);
 					if (data === "") return null;
-					const format = str(audio.format) || str(p.format);
+					const format = str(audio.format) || str(p.format) || (parsed?.mime ? openAIInputAudioFormatFromMime(parsed.mime) : "");
 					const inputAudio: Rec = { data };
 					if (format !== "") inputAudio.format = format;
 					return { type: "input_audio", input_audio: inputAudio };

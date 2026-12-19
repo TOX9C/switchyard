@@ -9,7 +9,7 @@ export async function refreshCodexModalities(path: string, listing: unknown): Pr
 	for (const entry of listing.data) {
 		if (!isRecord(entry) || typeof entry.id !== "string" || !entry.id.startsWith("codex/")) continue;
 		const values = entry.input_modalities;
-		if (Array.isArray(values) && values.length && values.every(v => v === "text" || v === "image" || v === "audio")) {
+		if (Array.isArray(values) && values.length && values.every(v => v === "text" || v === "image" || v === "audio" || v === "video")) {
 			inputs.set(entry.id, values);
 		}
 	}

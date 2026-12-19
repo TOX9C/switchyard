@@ -360,6 +360,24 @@ test("a reduced second failure is not recovered again", async (t) => {
 	assert.equal(executor.calls.length, 2);
 });
 
+test("recoverAudio removes older processed compressed audio (MP3/OGG/M4A/WebM) while skipping invalid headers", () => {
+	const mp3 = audio(`data:audio/mpeg;base64,${Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00]).toString("base64")}`);
+	const ogg = audio(`data:audio/ogg;base64,${Buffer.from("OggS\x00\x02\x00\x00", "latin1").toString("base64")}`);
+	const m4a = audio(`data:audio/mp4;base64,${Buffer.from("\x00\x00\x00\x18ftypM4A ", "latin1").toString("base64")}`);
+	const webm = audio(`data:audio/webm;base64,${Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00]).toString("base64")}`);
+	const badMp3 = audio(`data:audio/mpeg;base64,${Buffer.from("not-an-mp3").toString("base64")}`);
+	const body = {
+		input: [
+			toolResult("call-compressed", [mp3, ogg, m4a, webm, badMp3]),
+			{ type: "message", role: "assistant", content: "continue" },
+			toolResult("call-latest", [mp3]),
+		],
+	};
+	const result = recoverAudio(body) as typeof body;
+	assert.deepEqual((result.input[0] as { output: unknown[] }).output, [badMp3]);
+	assert.deepEqual((result.input[2] as { output: unknown[] }).output, [mp3]);
+});
+
 test("cancellation prevents a recovery retry", async (t) => {
 	const controller = new AbortController();
 	const executor = stubExecutor("codex", ({ signal }) => {

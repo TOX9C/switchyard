@@ -161,21 +161,131 @@ export function normalizeOpenAIFileData(filename: string, fallbackMIMEType: stri
 	return ["", "", false];
 }
 
-// openAIInputAudioMimeType mirrors the gemini request helper.
+// openAIInputAudioMimeType mirrors the gemini request helper and normalizes
+// aliases (such as audio/mp3 or m4a) to the canonical MIME types Codex accepts.
 export function openAIInputAudioMimeType(audioFormat: string): string {
-	switch (audioFormat) {
+	const normalized = audioFormat.trim().toLowerCase();
+	switch (normalized) {
 		case "":
-		case "wav": return "audio/wav";
-		case "mp3": return "audio/mpeg";
-		case "ogg": return "audio/ogg";
-		case "flac": return "audio/flac";
-		case "aac": return "audio/aac";
-		case "webm": return "audio/webm";
-		case "pcm16": return "audio/pcm";
+		case "wav":
+		case "wave":
+		case "audio/wav":
+		case "audio/x-wav":
+		case "audio/wave":
+			return "audio/wav";
+		case "mp3":
+		case "mpeg":
+		case "audio/mp3":
+		case "audio/mpeg":
+			return "audio/mpeg";
+		case "ogg":
+		case "audio/ogg":
+			return "audio/ogg";
+		case "m4a":
+		case "mp4":
+		case "audio/m4a":
+		case "audio/x-m4a":
+		case "audio/mp4":
+			return "audio/mp4";
+		case "flac":
+		case "audio/flac":
+			return "audio/flac";
+		case "aac":
+		case "audio/aac":
+			return "audio/aac";
+		case "webm":
+		case "audio/webm":
+			return "audio/webm";
+		case "pcm16":
+		case "audio/pcm":
+			return "audio/pcm";
 		case "g711_ulaw":
-		case "g711_alaw": return "audio/basic";
-		default: return "audio/" + audioFormat;
+		case "g711_alaw":
+		case "audio/basic":
+			return "audio/basic";
+		default:
+			return normalized.startsWith("audio/") ? normalized : "audio/" + normalized;
 	}
+}
+
+export function openAIInputAudioFormatFromMime(mimeType: string): string {
+	const normalized = mimeType.trim().toLowerCase();
+	switch (normalized) {
+		case "audio/wav":
+		case "audio/x-wav":
+		case "audio/wave":
+			return "wav";
+		case "audio/mpeg":
+		case "audio/mp3":
+			return "mp3";
+		case "audio/ogg":
+			return "ogg";
+		case "audio/mp4":
+		case "audio/m4a":
+		case "audio/x-m4a":
+			return "m4a";
+		case "audio/webm":
+			return "webm";
+		case "audio/flac":
+			return "flac";
+		case "audio/aac":
+			return "aac";
+		case "audio/pcm":
+			return "pcm16";
+		default:
+			return normalized.startsWith("audio/") ? normalized.slice(6) : normalized;
+	}
+}
+
+export function parseAudioDataUrl(value: string): { mime: string; data: string } | null {
+	if (!value.toLowerCase().startsWith("data:")) return null;
+	const comma = value.indexOf(",");
+	if (comma < 0 || comma === value.length - 1) return null;
+	const metadata = value.slice(5, comma);
+	const parts = metadata.split(";").map((p) => p.trim());
+	if (parts.at(-1)?.toLowerCase() !== "base64") return null;
+	return { mime: (parts[0] ?? "").toLowerCase(), data: value.slice(comma + 1) };
+}
+
+function canonicalAudioDataUrl(url: string, fallbackFormat: string): string {
+	const parsed = parseAudioDataUrl(url);
+	if (parsed === null) return url;
+	const canonicalMime = openAIInputAudioMimeType(parsed.mime || fallbackFormat);
+	const expectedPrefix = `data:${canonicalMime};base64,`;
+	if (url.startsWith(expectedPrefix)) return url;
+	return `${expectedPrefix}${parsed.data}`;
+}
+
+// Codex Responses requires `{ type: "input_audio", audio_url: "data:<mime>;base64,..." }`
+// with canonical MIME types (e.g. audio/mpeg, not audio/mp3; audio/mp4, not audio/m4a).
+export function normalizeResponsesInputAudioPart(part: Record<string, unknown>): Record<string, unknown> | null {
+	const nested = isObject(part["input_audio"]) ? part["input_audio"] : null;
+	const format = typeof nested?.["format"] === "string"
+		? nested["format"]
+		: (typeof part["format"] === "string" ? part["format"] : "");
+	const rawUrl = typeof part["audio_url"] === "string" && part["audio_url"] !== ""
+		? part["audio_url"]
+		: (typeof nested?.["audio_url"] === "string" ? nested["audio_url"] : "");
+	if (rawUrl !== "") {
+		const normalizedUrl = canonicalAudioDataUrl(rawUrl, format);
+		if (
+			normalizedUrl === part["audio_url"] &&
+			nested === null &&
+			!("data" in part) &&
+			!("format" in part)
+		) {
+			return part;
+		}
+		return { type: "input_audio", audio_url: normalizedUrl };
+	}
+	const rawData = typeof nested?.["data"] === "string" && nested["data"] !== ""
+		? nested["data"]
+		: (typeof part["data"] === "string" ? part["data"] : "");
+	if (rawData === "") return null;
+	const audioUrl = rawData.toLowerCase().startsWith("data:")
+		? canonicalAudioDataUrl(rawData, format)
+		: `data:${openAIInputAudioMimeType(format)};base64,${rawData}`;
+	return { type: "input_audio", audio_url: audioUrl };
 }
 
 export { parseJson };

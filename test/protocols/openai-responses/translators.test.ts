@@ -336,3 +336,36 @@ test("Gemini Responses restores namespaced function calls for replay", () => {
 	const calls = arr(replay.contents).flatMap((content) => arr(rec(content).parts));
 	assert.deepEqual(calls.map((part) => rec(rec(part).functionCall ?? rec(part).functionResponse).name), ["calendar__create_event", "calendar__create_event"]);
 });
+
+test("openai-chat and gemini Responses translators handle Responses audio_url parts", () => {
+	const audioReq = {
+		model: ctx.model,
+		input: [{
+			type: "message",
+			role: "user",
+			content: [
+				{ type: "input_text", text: "Transcribe" },
+				{ type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQzAw==" },
+				{ type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" },
+			],
+		}],
+	};
+	const chat = rec(byTarget.get("openai-chat")!.request(audioReq, ctx));
+	assert.deepEqual(arr(chat.messages)[0], {
+		role: "user",
+		content: [
+			{ type: "text", text: "Transcribe" },
+			{ type: "input_audio", input_audio: { data: "SUQzAw==", format: "mp3" } },
+			{ type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } },
+		],
+	});
+	const gemini = rec(byTarget.get("gemini")!.request(audioReq, ctx));
+	assert.deepEqual(arr(gemini.contents)[0], {
+		role: "user",
+		parts: [
+			{ text: "Transcribe" },
+			{ inlineData: { mimeType: "audio/mpeg", data: "SUQzAw==" } },
+			{ inlineData: { mimeType: "audio/wav", data: "UklGRg==" } },
+		],
+	});
+});

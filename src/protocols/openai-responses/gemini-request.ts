@@ -1,6 +1,7 @@
 // Ported from CLIProxyAPI internal/translator/gemini/openai/responses @ 47f18e4
 import { arr, bool, callId, inputItems, num, outputText, qualifyToolName, rec, reasoningText, statelessRequest, str, textOfParts, type Rec } from "./util.ts";
 import { buildGeminiFunctionDeclarations, mapGeminiToolName, type GeminiToolMaps } from "./gemini-tools.ts";
+import { openAIInputAudioMimeType, parseAudioDataUrl } from "../openai-chat/util.ts";
 import type { TranslateContext } from "../types.ts";
 
 function imagePart(part: Rec): Rec | null {
@@ -15,6 +16,26 @@ function imagePart(part: Rec): Rec | null {
 		if (match && match[3] !== "") return { inlineData: { mimeType: match[1] || str(part.mime_type) || "application/octet-stream", data: match[3] } };
 	}
 	return null;
+}
+
+function audioPart(part: Rec): Rec | null {
+	const nested = rec(part.input_audio);
+	const format = str(nested.format) || str(part.format);
+	const audioUrl = str(part.audio_url) || str(nested.audio_url);
+	if (audioUrl !== "") {
+		const parsed = parseAudioDataUrl(audioUrl);
+		if (parsed !== null && parsed.data !== "") {
+			return { inlineData: { mimeType: openAIInputAudioMimeType(parsed.mime || format), data: parsed.data } };
+		}
+		return null;
+	}
+	const data = str(nested.data) || str(part.data);
+	if (data === "") return null;
+	const parsed = parseAudioDataUrl(data);
+	if (parsed !== null && parsed.data !== "") {
+		return { inlineData: { mimeType: openAIInputAudioMimeType(parsed.mime || format), data: parsed.data } };
+	}
+	return { inlineData: { mimeType: openAIInputAudioMimeType(format), data } };
 }
 
 function filePart(part: Rec): Rec | null {
@@ -71,6 +92,9 @@ function contentParts(item: Rec, role: string, maps: GeminiToolMaps, namesByCall
 				if (media) parts.push(media);
 			} else if (partType === "input_file") {
 				const media = filePart(part);
+				if (media) parts.push(media);
+			} else if (partType === "input_audio") {
+				const media = audioPart(part);
 				if (media) parts.push(media);
 			}
 		}

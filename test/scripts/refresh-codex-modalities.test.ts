@@ -25,13 +25,13 @@ test("refresh updates only matching Codex modalities and preserves the custom ca
 	assert.equal(await readFile(path, "utf8"), original);
 
 	const live = { data: [
-		{ id: "codex/astra", input_modalities: ["text", "image", "audio"] },
+		{ id: "codex/astra", input_modalities: ["text", "image", "audio", "video"] },
 		{ id: "codex/older", input_modalities: ["text"] },
 		{ id: "codex/new", input_modalities: ["audio"] },
 		{ id: "other/astra", input_modalities: ["audio"] },
 	] };
 	assert.deepEqual(await refreshCodexModalities(path, live), ["codex/astra", "codex/older"]);
-	catalog.models[0].input_modalities.push("audio");
+	catalog.models[0].input_modalities.push("audio", "video");
 	catalog.models[1].input_modalities = ["text"];
 	assert.deepEqual(JSON.parse(await readFile(path, "utf8")), catalog);
 	assert.deepEqual(await refreshCodexModalities(path, live), []);

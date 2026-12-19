@@ -7,6 +7,7 @@ type AudioClip = {
 	outputIndex: number;
 	clipIndex: number;
 	durationSeconds: number | null;
+	recoverable: boolean;
 };
 
 type ToolAudio = {
@@ -185,6 +186,45 @@ function wavDuration(part: RecordValue): number | null {
 	if (blockAlign !== expectedBlockAlign || byteRate !== sampleRate * blockAlign || byteRate <= 0 || dataSize % blockAlign !== 0) return null;
 	return dataSize / byteRate;
 }
+function compressedAudioValid(part: RecordValue): boolean {
+	const nested = record(part.input_audio);
+	const format = (stringValue(nested?.format) || stringValue(part.format)).trim().toLowerCase();
+	const audioUrl = stringValue(part.audio_url) || stringValue(nested?.audio_url);
+	const data = stringValue(nested?.data) || stringValue(part.data);
+	const source = audioUrl || data;
+	if (source === "") return false;
+	const url = dataUrl(source);
+	const kind = url !== null ? (url.mime || format) : (audioUrl !== "" ? "" : format);
+	const payload = url !== null ? url.base64 : source;
+	const decoded = base64Value(payload, 32);
+	if (decoded === null) return false;
+	const { bytes } = decoded;
+	switch (kind) {
+		case "mp3":
+		case "mpeg":
+		case "audio/mpeg":
+		case "audio/mp3":
+			return bytes.length >= 4 && (
+				(bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+				(bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0 && (bytes[1]! & 0x06) !== 0)
+			);
+		case "ogg":
+		case "audio/ogg":
+			return bytes.length >= 4 && bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53;
+		case "m4a":
+		case "mp4":
+		case "audio/mp4":
+		case "audio/m4a":
+		case "audio/x-m4a":
+			return bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+		case "webm":
+		case "audio/webm":
+			return bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+		default:
+			return false;
+	}
+}
+
 function toolAudio(item: unknown, itemIndex: number, group: number): Omit<ToolAudio, "batch" | "processed"> | null {
 	const value = record(item);
 	if (value === null || (value.type !== "function_call_output" && value.type !== "custom_tool_call_output")) return null;
@@ -195,7 +235,8 @@ function toolAudio(item: unknown, itemIndex: number, group: number): Omit<ToolAu
 	for (const [outputIndex, rawPart] of value.output.entries()) {
 		const part = record(rawPart);
 		if (part?.type !== "input_audio") continue;
-		clips.push({ outputIndex, clipIndex, durationSeconds: wavDuration(part) });
+		const durationSeconds = wavDuration(part);
+		clips.push({ outputIndex, clipIndex, durationSeconds, recoverable: durationSeconds !== null || compressedAudioValid(part) });
 		clipIndex++;
 	}
 	if (clips.length === 0) return null;
@@ -276,7 +317,7 @@ export function recoverAudio(body: unknown): unknown | null {
 	const changes = new Map<number, unknown[]>();
 	for (const result of audio) {
 		if (!result.processed || result.group >= newestGroup) continue;
-		const removable = result.clips.filter((clip) => clip.durationSeconds !== null);
+		const removable = result.clips.filter((clip) => clip.recoverable);
 		if (removable.length === 0) continue;
 		const removableIndexes = new Set(removable.map((clip) => clip.outputIndex));
 		const output = result.output.filter((_, index) => !removableIndexes.has(index));
