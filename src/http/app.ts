@@ -31,6 +31,9 @@ export type AppDeps = PipelineDeps & {
 	dataDir: string;
 	allowedHosts?: readonly string[];
 	network?: { settings: EgressSettings; supervisor: MihomoSupervisor };
+	// Per-provider upstream fetch & proxy lookup from the egress router.
+	fetchFor?: (provider: string) => UpstreamFetch;
+	proxyFor?: (provider: string) => string | null;
 	// Upstream fetch used by the quota sampler's quota-endpoint reads.
 	upstreamFetch?: UpstreamFetch;
 	quotaSampler?: Pick<QuotaSampler, "tick" | "lastFailure"> & Partial<Pick<QuotaSampler, "checkAccount" | "lastCheck">>;
@@ -54,7 +57,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onClose", () => deps.recorder.close());
 	const pipeline = deps.pipeline ?? createPipeline(deps);
 	if (deps.codexWebSockets === true) {
-		installCodexWebSockets(app, deps.db, pipeline, deps.allowedHosts ?? [], deps.codexSocket, deps.maxBodyBytes);
+		const codexProxy = deps.proxyFor === undefined ? undefined : () => deps.proxyFor!("codex");
+		installCodexWebSockets(app, deps.db, pipeline, deps.allowedHosts ?? [], deps.codexSocket, deps.maxBodyBytes, codexProxy);
 	}
 	app.get("/api/diagnostics", async () => ({ artifacts: deps.recorder.artifactStats(), pipeline: pipeline.timings }));
 	await app.register(v1Routes(pipeline));
@@ -68,7 +72,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 	);
 	await app.register(logRoutes({ recorder: deps.recorder, db: deps.db, dataDir: deps.dataDir }));
 	const sampler = deps.quotaSampler ?? createQuotaSampler({
-		db: deps.db, secrets: deps.secrets, fetch: deps.upstreamFetch, oauthFetch: deps.oauthFetch, now: deps.now,
+		db: deps.db,
+		secrets: deps.secrets,
+		fetch: deps.upstreamFetch,
+		fetchFor: deps.fetchFor,
+		oauthFetch: deps.oauthFetch,
+		oauthFetchFor: deps.oauthFetchFor,
+		now: deps.now,
 	});
 	await app.register(quotaApi({ db: deps.db, secrets: deps.secrets, sampler, now: deps.now }));
 	const now = deps.now;
@@ -77,12 +87,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 		secrets: deps.secrets,
 		executors: deps.executors,
 		...(deps.oauthFetch === undefined ? {} : { oauthFetch: deps.oauthFetch }),
+		...(deps.oauthFetchFor === undefined ? {} : { oauthFetchFor: deps.oauthFetchFor }),
+		...(deps.network === undefined ? {} : { egress: deps.network.settings }),
 		...(now === undefined ? {} : { now }),
 	}));
 	await app.register(catalogRoutes({ db: deps.db, secrets: deps.secrets, ...(now === undefined ? {} : { now }) }));
 	await app.register(
 		accountRoutes({
-			sampler, executors: deps.executors, oauthFetch: deps.oauthFetch, upstreamFetch: deps.upstreamFetch,
+			sampler,
+			executors: deps.executors,
+			oauthFetch: deps.oauthFetch,
+			oauthFetchFor: deps.oauthFetchFor,
+			upstreamFetch: deps.upstreamFetch,
+			fetchFor: deps.fetchFor,
 			db: deps.db,
 			secrets: deps.secrets,
 			...(now === undefined ? {} : { now }),
@@ -99,6 +116,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 			db: deps.db,
 			secrets: deps.secrets,
 			...(deps.oauthFetch === undefined ? {} : { oauthFetch: deps.oauthFetch }),
+			...(deps.oauthFetchFor === undefined ? {} : { oauthFetchFor: deps.oauthFetchFor }),
 			...(deps.flows === undefined ? {} : { flows: deps.flows }),
 			...(deps.codexCallback === undefined ? {} : { codexCallback: deps.codexCallback }),
 			...(now === undefined ? {} : { now }),

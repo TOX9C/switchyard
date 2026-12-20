@@ -447,7 +447,13 @@ export async function runAttempts(options: {
 			return redactDiagnostic(text, credential);
 		};
 		const loadCredential = credentialFor(
-			{ db, secrets: deps.secrets, now, fetch: deps.oauthFetch, onVersion: (secret) => { loadedSecret = secret; } },
+			{
+				db,
+				secrets: deps.secrets,
+				now,
+				fetch: deps.oauthFetch ?? deps.oauthFetchFor?.(account.provider),
+				onVersion: (secret) => { loadedSecret = secret; },
+			},
 			account,
 			scope.signal,
 		);
@@ -462,7 +468,12 @@ export async function runAttempts(options: {
 					if (error instanceof CredentialTimeoutError || (scope.timeoutMessage !== null && error === scope.signal.reason)) {
 						timedOutWaitingForCredential = true;
 					}
-					if (error instanceof InvalidGrantError || error instanceof OAuthTokenError || timedOutWaitingForCredential) throw error;
+					if (
+						error instanceof EgressUnavailableError ||
+						error instanceof InvalidGrantError ||
+						error instanceof OAuthTokenError ||
+						timedOutWaitingForCredential
+					) throw error;
 					throw new Error("Credential update failed");
 				}
 			},

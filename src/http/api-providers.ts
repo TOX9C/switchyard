@@ -15,12 +15,14 @@ import { defaultStrategyFor, isConcurrencyLimit, MAX_CONCURRENT_PREFIX, maxConcu
 import type { SecretBox } from "../storage/secrets.ts";
 import { firstEnabledAccount } from "../storage/accounts.ts";
 import { deleteProvider, getProvider, listProviderModels, listProviders, setProviderModelEnabled, setProviderModelsEnabled, syncProviderModels, updateProviderConfig, upsertProvider, type ProviderRecord } from "../storage/providers.ts";
+import { deleteProviderEgress, getProviderEgressRoute, getProviderEgressView, parseProviderEgressPatch, saveProviderEgress, type ProviderEgressPatch, type ProviderEgressView } from "../storage/egress.ts";
 import { getSetting, putSetting } from "../storage/settings.ts";
 import { isRecord } from "../pipeline/prepare.ts";
 import { effectiveProviderConfig, KNOWN_PROTOCOLS } from "../providers/config.ts";
 import { STRATEGIES, STRATEGY_NAMES } from "../routing/strategies.ts";
 import { CATALOG_PROVIDER_IDS } from "../providers/catalog-entries.ts";
 import { mediaCapabilities } from "../providers/media.ts";
+import type { EgressSettings } from "./api-egress.ts";
 import { clientDisconnectSignal } from "./server.ts";
 
 export type ProviderRoutesDeps = {
@@ -28,6 +30,8 @@ export type ProviderRoutesDeps = {
 	secrets: SecretBox;
 	executors: PipelineDeps["executors"];
 	oauthFetch?: PipelineDeps["oauthFetch"];
+	oauthFetchFor?: PipelineDeps["oauthFetchFor"];
+	egress?: Pick<EgressSettings, "providerView" | "setProvider" | "deleteProvider">;
 	now?: () => number;
 };
 
@@ -89,8 +93,17 @@ function accountCounts(db: DatabaseSync, now: number): Map<string, AccountCounts
 	return new Map(rows.map(({ provider_id, ...counts }) => [provider_id, counts]));
 }
 
-function providerView(db: DatabaseSync, record: ProviderRecord, aliases: Map<string, string[]>, now: number, counts = accountCounts(db, now)) {
-	const config = effectiveProviderConfig(db, record);
+function providerView(
+	deps: Pick<ProviderRoutesDeps, "db" | "secrets" | "egress">,
+	record: ProviderRecord,
+	aliases: Map<string, string[]>,
+	now: number,
+	counts = accountCounts(deps.db, now),
+) {
+	const config = effectiveProviderConfig(deps.db, record);
+	const egress: ProviderEgressView = deps.egress !== undefined
+		? deps.egress.providerView(record.id)
+		: getProviderEgressView(deps.db, deps.secrets, record.id);
 	return {
 		id: record.id,
 		label: record.label,
@@ -100,9 +113,10 @@ function providerView(db: DatabaseSync, record: ProviderRecord, aliases: Map<str
 		aliases: aliases.get(record.id) ?? [],
 		baseUrl: config.baseUrl,
 		defaultProtocol: config.defaultProtocol,
-		strategy: routingStrategy(db, record.id) || defaultStrategyFor(record.id),
-		maxConcurrent: maxConcurrent(db, record.id),
-		availableModels: listProviderModels(db, record.id).map((entry) => {
+		strategy: routingStrategy(deps.db, record.id) || defaultStrategyFor(record.id),
+		maxConcurrent: maxConcurrent(deps.db, record.id),
+		egress,
+		availableModels: listProviderModels(deps.db, record.id).map((entry) => {
 			const capabilities = mediaCapabilities(record.id, entry.model);
 			return capabilities.length === 0 ? entry : { ...entry, capabilities };
 		}),
@@ -132,7 +146,7 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			return {
 				providers: listProviders(deps.db)
 					.filter((record) => connected.has(record.id))
-					.map((record) => providerView(deps.db, record, aliases, at, connected)),
+					.map((record) => providerView(deps, record, aliases, at, connected)),
 			};
 		});
 
@@ -171,7 +185,7 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			const created = getProvider(deps.db, id);
 			if (created === null) return sendError(reply, 500, "provider create failed");
 			const at = now();
-			return reply.code(201).send({ provider: providerView(deps.db, created, aliasesByProvider(deps.db), at) });
+			return reply.code(201).send({ provider: providerView(deps, created, aliasesByProvider(deps.db), at) });
 		});
 
 		app.post<{ Params: { id: string } }>("/api/providers/:id/models/sync", async (request, reply) => {
@@ -188,7 +202,7 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 				const signal = AbortSignal.any([clientSignal, AbortSignal.timeout(30_000)]);
 				signal.throwIfAborted();
 				const load = credentialFor({
-					db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch, now,
+					db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch ?? deps.oauthFetchFor?.(record.id), now,
 					onVersion: (version) => { secret = version; },
 				}, account, signal);
 				const checkSource = () => {
@@ -223,7 +237,7 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			if (synced === null || current.configRevision !== record.configRevision) {
 				return reply.code(409).send({ error: { code: "CONFIG_CHANGED", message: "Provider configuration or account changed during Sync. Try again." } });
 			}
-			return { provider: providerView(deps.db, current, aliasesByProvider(deps.db), now()) };
+			return { provider: providerView(deps, current, aliasesByProvider(deps.db), now()) };
 		});
 
 		app.patch<{ Params: { id: string } }>("/api/providers/:id/models", async (request, reply) => {
@@ -254,7 +268,7 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 					return sendError(reply, 404, "model not found; sync models first");
 				}
 			}
-			return { provider: providerView(deps.db, record, aliasesByProvider(deps.db), now()) };
+			return { provider: providerView(deps, record, aliasesByProvider(deps.db), now()) };
 		});
 
 		app.patch<{ Params: { id: string } }>("/api/providers/:id", async (request, reply) => {
@@ -262,9 +276,21 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 			if (record === null) return sendError(reply, 404, "provider not found");
 			const body = isRecord(request.body) ? request.body : null;
 			if (body === null) return sendError(reply, 400, "body must be a JSON object");
-			const allowed = new Set(["enabled", "label", "base_url", "baseUrl", "default_protocol", "defaultProtocol", "strategy", "maxConcurrent"]);
+			const allowed = new Set(["enabled", "label", "base_url", "baseUrl", "default_protocol", "defaultProtocol", "strategy", "maxConcurrent", "egress"]);
 			for (const key of Object.keys(body)) {
 				if (!allowed.has(key)) return sendError(reply, 400, `unknown field "${key}"`);
+			}
+			let egressPatch: ProviderEgressPatch | undefined;
+			if (body.egress !== undefined) {
+				const parsed = parseProviderEgressPatch(body.egress);
+				if (typeof parsed === "string") return sendError(reply, 400, parsed);
+				if (parsed.mode === "proxy" && parsed.proxyUrl === undefined) {
+					const currentEgress = deps.egress !== undefined
+						? deps.egress.providerView(record.id).mode
+						: getProviderEgressRoute(deps.db, deps.secrets, record.id).kind;
+					if (currentEgress !== "proxy") return sendError(reply, 400, "Proxy URL is required.");
+				}
+				egressPatch = parsed;
 			}
 			if (body.maxConcurrent !== undefined && !isConcurrencyLimit(body.maxConcurrent)) {
 				return sendError(reply, 400, "maxConcurrent must be a whole number of requests per key, 0 for unlimited");
@@ -310,9 +336,15 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 				else if (strategy !== undefined) putSetting(deps.db, key, strategy, at);
 				if (maxConcurrent !== undefined) putSetting(deps.db, MAX_CONCURRENT_PREFIX + record.id, maxConcurrent, at);
 			});
+			if (egressPatch !== undefined) {
+				const saved = deps.egress !== undefined
+					? deps.egress.setProvider(record.id, egressPatch, at)
+					: saveProviderEgress(deps.db, deps.secrets, record.id, egressPatch, at);
+				if (typeof saved === "string") return sendError(reply, 400, saved);
+			}
 			const updated = getProvider(deps.db, record.id);
 			if (updated === null) return sendError(reply, 404, "provider not found");
-			return { provider: providerView(deps.db, updated, aliasesByProvider(deps.db), at) };
+			return { provider: providerView(deps, updated, aliasesByProvider(deps.db), at) };
 		});
 
 		app.delete<{ Params: { id: string } }>("/api/providers/:id", async (request, reply) => {
@@ -322,6 +354,8 @@ export function providerRoutes(deps: ProviderRoutesDeps) {
 				return sendError(reply, 400, `"${record.id}" is a built-in provider and cannot be deleted`);
 			}
 			deleteProvider(deps.db, record.id);
+			if (deps.egress !== undefined) deps.egress.deleteProvider(record.id);
+			else deleteProviderEgress(deps.db, record.id);
 			deps.db.prepare("DELETE FROM settings WHERE key = ?").run(`provider_config.${record.id}`);
 			deps.db.prepare("DELETE FROM settings WHERE key = ?").run(`${STRATEGY_PREFIX}${record.id}`);
 			deps.db.prepare("DELETE FROM settings WHERE key = ?").run(`${MAX_CONCURRENT_PREFIX}${record.id}`);

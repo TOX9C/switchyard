@@ -57,6 +57,8 @@ export type QuotaSamplerDeps = {
 	fetch?: UpstreamFetch;
 	// Fetch used by credentialFor for OAuth token refreshes.
 	oauthFetch?: OAuthFetch;
+	// Per-provider OAuth fetch from the egress router (src/net/egress.ts).
+	oauthFetchFor?: (provider: string) => OAuthFetch;
 	now?: () => number;
 	// Sampling period; injectable for tests. Default 30 minutes.
 	intervalMs?: number;
@@ -113,12 +115,12 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 	const now = deps.now ?? (() => Date.now());
 	const injected = deps.fetch;
 	const fetchFor = injected !== undefined ? () => injected : (deps.fetchFor ?? (() => directFetch));
-	const credentialDeps: CredentialStoreDeps = {
+	const credentialDepsFor = (provider: string): CredentialStoreDeps => ({
 		db: deps.db,
 		secrets: deps.secrets,
-		fetch: deps.oauthFetch ?? defaultOAuthFetch,
+		fetch: deps.oauthFetch ?? deps.oauthFetchFor?.(provider) ?? defaultOAuthFetch,
 		now,
-	};
+	});
 	// providerId is undefined for a sample of every account.
 	let inFlight: { providerId: string | undefined; promise: Promise<QuotaTickResult> } | null = null;
 	let lastPrune = 0;
@@ -142,7 +144,7 @@ export function createQuotaSampler(deps: QuotaSamplerDeps): QuotaSampler {
 		let category: QuotaSampleError["category"] = "credential";
 		let signal: AbortSignal | undefined;
 		try {
-			const load = credentialFor({ ...credentialDeps, onVersion: value => { secret = value; } }, account);
+			const load = credentialFor({ ...credentialDepsFor(account.provider), onVersion: value => { secret = value; } }, account);
 			const credential = await load();
 			const reader = readerFor(account.provider);
 			if (reader === null) return { windows: 0 };

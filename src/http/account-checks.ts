@@ -15,8 +15,9 @@ export type AccountCheck = {
 	status: QuotaCheck["status"] | "models" | "unsupported" | "unavailable";
 };
 
-export type CheckDeps = Pick<PipelineDeps, "db" | "secrets" | "executors" | "oauthFetch" | "now"> & {
+export type CheckDeps = Pick<PipelineDeps, "db" | "secrets" | "executors" | "oauthFetch" | "oauthFetchFor" | "now"> & {
 	upstreamFetch?: UpstreamFetch;
+	fetchFor?: (provider: string) => UpstreamFetch;
 	sampler: Partial<Pick<QuotaSampler, "lastCheck" | "checkAccount">>;
 };
 
@@ -52,7 +53,7 @@ export function accountChecks(deps: CheckDeps) {
 		if (!apiKey && hasQuotaReader(account.provider)) return deps.sampler.checkAccount?.(account);
 		const executor = apiKey ? createApiKeyExecutor({
 			provider: account.provider, providerBaseUrl: CODEX_API_BASE_URL,
-			defaultProtocol: "openai-responses", fetchFn: deps.upstreamFetch ?? directFetch,
+			defaultProtocol: "openai-responses", fetchFn: deps.upstreamFetch ?? deps.fetchFor?.(account.provider) ?? directFetch,
 		}) : deps.executors.get(account.provider);
 		const signal = AbortSignal.any([client, AbortSignal.timeout(30_000)]);
 		let secret = account.secret;
@@ -63,7 +64,7 @@ export function accountChecks(deps: CheckDeps) {
 				provider?.enabled && provider.configRevision === revision;
 		};
 		const load = credentialFor({
-			db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch, now,
+			db: deps.db, secrets: deps.secrets, fetch: deps.oauthFetch ?? deps.oauthFetchFor?.(account.provider), now,
 			onVersion: value => { secret = value; },
 		}, account, signal);
 		let used = false;

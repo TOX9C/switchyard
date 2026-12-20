@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import { createProxyConnectAgent } from "../net/egress.ts";
 import { encodeSse } from "../protocols/sse.ts";
 import { CODEX_TERMINAL_TYPES, collectOutputItemDone, isRecord, newOutputItems, patchCompletedResponse, type OutputItems } from "./codex-wire.ts";
 import type { CodexSocketSession, UpstreamResponse } from "./types.ts";
@@ -11,10 +12,19 @@ export function createCodexSocket(
 	factory?: CodexSocketFactory,
 	onDisconnect?: () => void,
 	payloadLimit = SOCKET_PAYLOAD_LIMIT,
+	proxyUrl?: () => string | null,
 ): CodexSocketSession & { close(): void; interrupt(responseId: string): boolean } {
-	const openSocket: CodexSocketFactory = factory ?? ((url, headers) => new WebSocket(url, {
-		headers, handshakeTimeout: 15_000, maxPayload: payloadLimit, perMessageDeflate: false,
-	}));
+	const openSocket: CodexSocketFactory = factory ?? ((url, headers) => {
+		const proxy = proxyUrl?.() ?? null;
+		const tlsTarget = url.startsWith("wss:") || url.startsWith("https:");
+		return new WebSocket(url, {
+			headers,
+			handshakeTimeout: 15_000,
+			maxPayload: payloadLimit,
+			perMessageDeflate: false,
+			...(proxy === null ? {} : { agent: createProxyConnectAgent(proxy, tlsTarget) }),
+		});
+	});
 	let socket: WebSocket | undefined;
 	let accountId: CodexSocketSession["accountId"] = null;
 	let accountSecret: CodexSocketSession["accountSecret"] = null;

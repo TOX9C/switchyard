@@ -14,6 +14,7 @@ import type {
 	OAuthImportResponse,
 	OAuthPollResponse,
 	OAuthStartResponse,
+	ProviderEgressPatch,
 	ProviderResponse,
 	ProviderView,
 	ProvidersResponse,
@@ -42,7 +43,10 @@ export function getStrategies(signal?: AbortSignal): Promise<{
 export function updateProvider(
 	id: string,
 	patchBody: Partial<
-		Pick<ProviderView, "enabled" | "baseUrl" | "defaultProtocol" | "label" | "maxConcurrent"> & { strategy: string | null }
+		Pick<ProviderView, "enabled" | "baseUrl" | "defaultProtocol" | "label" | "maxConcurrent"> & {
+			strategy: string | null;
+			egress: ProviderEgressPatch;
+		}
 	>,
 ): Promise<ProviderResponse> {
 	return patch<ProviderResponse>(`/api/providers/${encodeURIComponent(id)}`, patchBody);

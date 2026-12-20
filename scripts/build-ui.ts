@@ -9,8 +9,9 @@ const outDir = join(uiDir, "dist");
 const assetsDir = join(outDir, "assets");
 // Decoded JS+CSS budget. Raised from 250 KB for the Apple redesign
 // (component kit, sheets, charts, add-provider flow); ~83 KB gzipped.
-// Raised to 310 KB for the Quotas per-account tables.
-const LIMIT = 310_000;
+// Raised to 310 KB for the Quotas per-account tables, and 320 KB for
+// per-provider proxy controls.
+const LIMIT = 320_000;
 
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(assetsDir, { recursive: true });

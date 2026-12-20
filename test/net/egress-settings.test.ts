@@ -5,10 +5,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { buildServer } from "../../src/http/server.ts";
 import { createEgressSettings, egressRoutes } from "../../src/http/api-egress.ts";
+import { buildApp } from "../../src/http/app.ts";
+import { createCallRecorder } from "../../src/logs/recorder.ts";
+import { createBindingCache } from "../../src/routing/bindings.ts";
 import { openDb } from "../../src/storage/db.ts";
+import { upsertProvider } from "../../src/storage/providers.ts";
 import { loadSecretBox } from "../../src/storage/secrets.ts";
 import { createMihomoSupervisor } from "../../src/net/mihomo.ts";
 import { createEgressRouter, EgressUnavailableError } from "../../src/net/egress.ts";
+import { addAccount } from "../pipeline/helpers.ts";
 
 const URL = "https://subscription.example.test/clash?token=private-test-token";
 const JAPAN_URL = "https://japan.example.test/clash?token=private-japan-token";
@@ -58,4 +63,137 @@ test("Network settings seal the URL and affect existing NVIDIA fetches without a
 	await assert.rejects(fetchNvidia("https://integrate.api.nvidia.com/v1/models", { method: "GET", headers: {}, signal: AbortSignal.timeout(1_000) }), EgressUnavailableError);
 	assert.equal((await request("PATCH", { nvidia: false })).statusCode, 200);
 	assert.equal(settings.routes().size, 0);
+});
+
+test("per-provider proxy API seals custom credentials, routes any provider, and syncs NVIDIA with Network settings", async (t) => {
+	const db = openDb(":memory:");
+	const secrets = loadSecretBox({ SWITCHYARD_SECRET_KEY: "cd".repeat(32) });
+	const dataDir = mkdtempSync(join(tmpdir(), "switchyard-provider-egress-"));
+	const supervisor = createMihomoSupervisor({ dataDir, bin: "/nonexistent/mihomo", log: () => {} });
+	const settings = createEgressSettings({ db, secrets, supervisor });
+	const egress = createEgressRouter({ routes: settings.routes, nodes: supervisor.nodes });
+	const app = await buildApp({
+		db,
+		secrets,
+		executors: new Map(),
+		recorder: createCallRecorder({ db, dataDir }),
+		bindings: createBindingCache({ ttlMs: () => 300_000 }),
+		dataDir,
+		network: { settings, supervisor },
+		fetchFor: egress.fetchFor,
+		oauthFetchFor: egress.oauthFetchFor,
+		proxyFor: egress.proxyFor,
+	});
+	t.after(async () => {
+		await app.close();
+		await supervisor.stop();
+		db.close();
+		rmSync(dataDir, { recursive: true, force: true });
+	});
+
+	upsertProvider(db, { id: "nvidia", label: "NVIDIA" });
+	upsertProvider(db, { id: "codex", label: "Codex" });
+	addAccount(db, secrets, { id: "nvidia--1", provider: "nvidia" });
+	addAccount(db, secrets, { id: "codex--1", provider: "codex" });
+
+	// Create a custom provider and add a key so it appears in /api/providers.
+	const created = await app.inject({
+		method: "POST",
+		url: "/api/providers",
+		payload: { id: "my-custom", label: "My Custom", baseUrl: "https://api.example.test/v1" },
+	});
+	assert.equal(created.statusCode, 201, created.body);
+	assert.deepEqual(created.json().provider.egress, { mode: "direct" });
+	addAccount(db, secrets, { id: "my-custom--1", provider: "my-custom" });
+
+	// Set a custom authenticated HTTP proxy on codex.
+	const setCodexProxy = await app.inject({
+		method: "PATCH",
+		url: "/api/providers/codex",
+		payload: { egress: { mode: "proxy", proxyUrl: "http://proxyuser:supersecret@proxy.example.test:8080" } },
+	});
+	assert.equal(setCodexProxy.statusCode, 200, setCodexProxy.body);
+	assert.deepEqual(setCodexProxy.json().provider.egress, {
+		mode: "proxy",
+		proxyUrl: "http://proxy.example.test:8080",
+		hasAuth: true,
+	});
+	assert.doesNotMatch(setCodexProxy.body, /proxyuser|supersecret/);
+	const storedRows = db.prepare("SELECT key, value FROM settings").all();
+	assert.doesNotMatch(JSON.stringify(storedRows), /proxyuser|supersecret/);
+	assert.equal(egress.proxyFor("codex"), "http://proxyuser:supersecret@proxy.example.test:8080");
+
+	// Reloading from SQLite restores the exact same route.
+	const reloaded = createEgressSettings({ db, secrets, supervisor });
+	assert.deepEqual(reloaded.routes().get("codex"), {
+		kind: "proxy",
+		proxyUrl: "http://proxyuser:supersecret@proxy.example.test:8080",
+	});
+
+	// Route a custom provider through Clash subscription nodes.
+	const setCustomNodes = await app.inject({
+		method: "PATCH",
+		url: "/api/providers/my-custom",
+		payload: { egress: { mode: "nodes" } },
+	});
+	assert.equal(setCustomNodes.statusCode, 200, setCustomNodes.body);
+	assert.deepEqual(setCustomNodes.json().provider.egress, { mode: "nodes" });
+	assert.throws(() => egress.proxyFor("my-custom"), EgressUnavailableError);
+
+	// NVIDIA nodes toggled via /api/providers/nvidia stays in sync with /api/egress.
+	const setNvidiaNodes = await app.inject({
+		method: "PATCH",
+		url: "/api/providers/nvidia",
+		payload: { egress: { mode: "nodes" } },
+	});
+	assert.equal(setNvidiaNodes.statusCode, 200);
+	assert.equal((await app.inject({ method: "GET", url: "/api/egress" })).json().nvidia, true);
+
+	// Switching NVIDIA to custom proxy flips /api/egress nvidia nodes toggle to false.
+	const setNvidiaProxy = await app.inject({
+		method: "PATCH",
+		url: "/api/providers/nvidia",
+		payload: { egress: { mode: "proxy", proxyUrl: "https://proxy.nvidia.test:8443" } },
+	});
+	assert.equal(setNvidiaProxy.statusCode, 200);
+	assert.deepEqual(setNvidiaProxy.json().provider.egress, {
+		mode: "proxy",
+		proxyUrl: "https://proxy.nvidia.test:8443",
+		hasAuth: false,
+	});
+	assert.equal((await app.inject({ method: "GET", url: "/api/egress" })).json().nvidia, false);
+
+	// Toggling nvidia: true via /api/egress switches NVIDIA back to nodes.
+	assert.equal((await app.inject({ method: "PATCH", url: "/api/egress", payload: { nvidia: true } })).statusCode, 200);
+	const list = (await app.inject({ method: "GET", url: "/api/providers" })).json().providers as Array<{ id: string; egress: unknown }>;
+	assert.deepEqual(list.find((p) => p.id === "nvidia")?.egress, { mode: "nodes" });
+
+	// Reject malformed egress patches.
+	for (const bad of [
+		{ mode: "socks5" },
+		{ mode: "proxy" }, // my-custom is currently nodes, not proxy
+		{ mode: "proxy", proxyUrl: "socks5://127.0.0.1:1080" },
+		{ mode: "proxy", proxyUrl: "http://proxy.example.test:8080/path" },
+		{ mode: "direct", proxyUrl: "http://127.0.0.1:8080" },
+		{ mode: "direct", extra: true },
+	]) {
+		const res = await app.inject({ method: "PATCH", url: "/api/providers/my-custom", payload: { egress: bad } });
+		assert.equal(res.statusCode, 400, `expected 400 for ${JSON.stringify(bad)}, got ${res.statusCode}: ${res.body}`);
+	}
+
+	// Switching codex back to direct clears its proxy.
+	const resetCodex = await app.inject({
+		method: "PATCH",
+		url: "/api/providers/codex",
+		payload: { egress: { mode: "direct" } },
+	});
+	assert.equal(resetCodex.statusCode, 200);
+	assert.deepEqual(resetCodex.json().provider.egress, { mode: "direct" });
+	assert.equal(egress.proxyFor("codex"), null);
+
+	// Deleting a custom provider cleans up its egress setting and live route.
+	const deleted = await app.inject({ method: "DELETE", url: "/api/providers/my-custom" });
+	assert.equal(deleted.statusCode, 200);
+	assert.equal(settings.routes().has("my-custom"), false);
+	assert.equal(db.prepare("SELECT 1 FROM settings WHERE key = ?").get("egress.provider.my-custom"), undefined);
 });

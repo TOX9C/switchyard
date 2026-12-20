@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
+import WebSocket, { WebSocketServer } from "ws";
 import {
 	createEgressRouter,
+	createProxyConnectAgent,
 	EgressUnavailableError,
 	type EgressRoute,
 	type NodesEndpoint,
@@ -25,11 +27,13 @@ async function fakeUpstream(t: TestContext): Promise<string> {
 }
 
 // Minimal HTTP proxy (CONNECT tunnels and absolute-URI requests) that records
-// every target it was asked to reach.
-async function fakeProxy(t: TestContext): Promise<{ url: string; seen: string[] }> {
+// every target it was asked to reach and any Proxy-Authorization header sent.
+async function fakeProxy(t: TestContext): Promise<{ url: string; seen: string[]; auth: Array<string | undefined> }> {
 	const seen: string[] = [];
+	const auth: Array<string | undefined> = [];
 	const server = createServer((req, res) => {
 		seen.push(req.url ?? "");
+		auth.push(typeof req.headers["proxy-authorization"] === "string" ? req.headers["proxy-authorization"] : undefined);
 		const target = new URL(req.url ?? "");
 		const upstream = httpRequest(target, { method: req.method, headers: req.headers }, (up) => {
 			res.writeHead(up.statusCode ?? 502, up.headers);
@@ -39,6 +43,7 @@ async function fakeProxy(t: TestContext): Promise<{ url: string; seen: string[] 
 	});
 	server.on("connect", (req, socket, head) => {
 		seen.push(req.url ?? "");
+		auth.push(typeof req.headers["proxy-authorization"] === "string" ? req.headers["proxy-authorization"] : undefined);
 		const [host, port] = (req.url ?? "").split(":");
 		const upstream = connect(Number(port), host, () => {
 			socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -49,7 +54,7 @@ async function fakeProxy(t: TestContext): Promise<{ url: string; seen: string[] 
 		upstream.on("error", () => socket.destroy());
 		socket.on("error", () => upstream.destroy());
 	});
-	return { url: `http://127.0.0.1:${await listen(t, server)}`, seen };
+	return { url: `http://127.0.0.1:${await listen(t, server)}`, seen, auth };
 }
 
 const init = () => ({ method: "GET" as const, headers: {}, signal: AbortSignal.timeout(5_000) });
@@ -114,4 +119,71 @@ test("the route is read on every call, so a toggle applies without a new fetch",
 	await (await fetchNvidia(`${upstream}/two`, init())).text();
 
 	assert.equal(proxy.seen.length, 1);
+});
+
+test("a custom HTTP proxy route handles fetchFor, oauthFetchFor, and Basic credentials without mihomo", async (t) => {
+	const upstream = await fakeUpstream(t);
+	const proxy = await fakeProxy(t);
+	const parsed = new URL(proxy.url);
+	const authedProxyUrl = `http://alice:s%3Aecret@${parsed.host}`;
+	const egress = router(
+		{ codex: { kind: "proxy", proxyUrl: authedProxyUrl } },
+		() => ({ kind: "unavailable", reason: "mihomo off" }),
+	);
+
+	assert.equal(egress.proxyFor("codex"), authedProxyUrl);
+	const r1 = await egress.fetchFor("codex")(`${upstream}/v1/responses`, init());
+	assert.equal(await r1.text(), "hit /v1/responses");
+	const r2 = await egress.oauthFetchFor("codex")(`${upstream}/oauth/token`, {
+		method: "POST",
+		headers: {},
+		body: "grant_type=refresh_token",
+		signal: AbortSignal.timeout(5_000),
+	});
+	assert.equal(await r2.text(), "hit /oauth/token");
+	assert.equal(proxy.seen.length, 2);
+	const expectedAuth = `Basic ${Buffer.from("alice:s:ecret").toString("base64")}`;
+	assert.deepEqual(proxy.auth, [expectedAuth, expectedAuth]);
+});
+
+test("oauthFetchFor fails fast with EgressUnavailableError when routed through unavailable nodes", async (t) => {
+	const upstream = await fakeUpstream(t);
+	const egress = router({ codex: { kind: "nodes" } }, () => ({
+		kind: "unavailable",
+		reason: "mihomo not running",
+	}));
+
+	await assert.rejects(
+		egress.oauthFetchFor("codex")(`${upstream}/oauth/token`, {
+			method: "POST",
+			headers: {},
+			signal: AbortSignal.timeout(5_000),
+		}),
+		EgressUnavailableError,
+	);
+});
+
+test("createProxyConnectAgent tunnels ws WebSocket connections through an HTTP CONNECT proxy", async (t) => {
+	const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+	t.after(() => wss.close());
+	wss.on("connection", (ws) => {
+		ws.on("message", (msg) => ws.send(`echo:${msg.toString()}`));
+	});
+	await new Promise<void>((resolve) => wss.once("listening", resolve));
+	const wsPort = (wss.address() as AddressInfo).port;
+
+	const proxy = await fakeProxy(t);
+	const authedProxy = `http://bob:pass@${new URL(proxy.url).host}`;
+	const agent = createProxyConnectAgent(authedProxy, false);
+	const client = new WebSocket(`ws://127.0.0.1:${wsPort}`, { agent });
+	t.after(() => client.terminate());
+
+	const reply = await new Promise<string>((resolve, reject) => {
+		client.once("open", () => client.send("hello"));
+		client.once("message", (data) => resolve(data.toString()));
+		client.once("error", reject);
+	});
+	assert.equal(reply, "echo:hello");
+	assert.deepEqual(proxy.seen, [`127.0.0.1:${wsPort}`]);
+	assert.deepEqual(proxy.auth, [`Basic ${Buffer.from("bob:pass").toString("base64")}`]);
 });

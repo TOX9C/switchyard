@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { getAccounts, getProviders, getStrategies, syncProviderModels, updateProvider, updateProviderModel, updateProviderModels } from "../api/providers.ts";
-import type { AccountView, ProviderView } from "../api/types.ts";
+import type { AccountView, ProviderEgressPatch, ProviderView } from "../api/types.ts";
 import { Button, Card, Chip, EmptyState, Icon, Page, PopUpButton, ProviderLogo, SearchField, Skeleton, StatusDot, Toggle, toast } from "../components.tsx";
 import { NARROW_QUERY } from "../components/hooks.ts";
 import { AddProviderSheet } from "./add-provider.tsx";
 import { AccountList, useAccountTests } from "./providers-accounts.tsx";
 import { KeyLimitSetting } from "./providers-limit.tsx";
+import { ProviderProxySetting } from "./providers-proxy.tsx";
 import { filterModels, hashParam, providerHealth, sortAccounts, strategyLabel, syncModelsMessage, targetFromProvider, withHashParam } from "./providers-model.ts";
 import type { ConnectTarget } from "./providers-model.ts";
 
@@ -322,17 +323,20 @@ function ProviderDetail(props: {
 	const [keysOpen, setKeysOpen] = useState(h.failed > 0);
 	const name = p.label || p.id;
 
-	const save = async (patch: { enabled?: boolean; strategy?: string; maxConcurrent?: number }) => {
+	const save = async (patch: { enabled?: boolean; strategy?: string; maxConcurrent?: number; egress?: ProviderEgressPatch }): Promise<boolean> => {
 		setBusy(true);
 		setError(null);
 		try {
 			await updateProvider(p.id, patch);
 			props.onChanged();
+			if (patch.egress !== undefined) toast("Provider proxy saved");
+			return true;
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "Couldn't update the provider");
 			toast(`Couldn't update ${name}`, "bad");
 			setEnabled(null);
 			setStrategy(null);
+			return false;
 		} finally {
 			setBusy(false);
 		}
@@ -359,6 +363,8 @@ function ProviderDetail(props: {
 							<Chip key={al}>alias {al}</Chip>
 						))}
 						{p.defaultProtocol !== null && <Chip>{p.defaultProtocol}</Chip>}
+						{p.egress.mode === "nodes" && <Chip>nodes proxy</Chip>}
+						{p.egress.mode === "proxy" && <Chip>proxy {p.egress.proxyUrl}</Chip>}
 						{p.baseUrl !== null && (
 							<span class="mono pv-url" title={p.baseUrl}>
 								{p.baseUrl}
@@ -408,6 +414,7 @@ function ProviderDetail(props: {
 					</PopUpButton>
 				</div>
 				<KeyLimitSetting limit={p.maxConcurrent} disabled={busy} onSave={(limit) => void save({ maxConcurrent: limit })} />
+				<ProviderProxySetting egress={p.egress} disabled={busy} onSave={(egress) => save({ egress })} />
 				{error !== null && (
 					<p class="field-error pv-settings-error" role="alert">
 						{error}

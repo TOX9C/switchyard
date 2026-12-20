@@ -35,17 +35,17 @@ export async function main(): Promise<void> {
 	const settings = createEgressSettings({ db, secrets, supervisor });
 	const egress = createEgressRouter({ routes: settings.routes, nodes: supervisor.nodes });
 	const executors = createExecutors(db, [
-		createAntigravityExecutor(),
-		createClaudeCodeExecutor(),
-		createCodexExecutor(),
-		createCopilotExecutor(),
-		createKimiExecutor(),
-		createDevinExecutor(),
-		createXaiExecutor(),
+		createAntigravityExecutor({ fetch: egress.oauthFetchFor("antigravity") }),
+		createClaudeCodeExecutor({ fetch: egress.oauthFetchFor("claude-code") }),
+		createCodexExecutor({ fetch: egress.oauthFetchFor("codex") }),
+		createCopilotExecutor({ fetch: egress.oauthFetchFor("copilot") }),
+		createKimiExecutor({ fetch: egress.oauthFetchFor("kimi") }),
+		createDevinExecutor({ fetch: egress.oauthFetchFor("devin") }),
+		createXaiExecutor({ fetch: egress.oauthFetchFor("xai") }),
 	], { fetchFor: egress.fetchFor, proxyFor: egress.proxyFor });
 	const recorder = createCallRecorder({ db, dataDir: config.dataDir });
 	const bindings = createBindingCache({ ttlMs: () => sessionTtlMs(db) });
-	const sampler = createQuotaSampler({ db, secrets, fetchFor: egress.fetchFor });
+	const sampler = createQuotaSampler({ db, secrets, fetchFor: egress.fetchFor, oauthFetchFor: egress.oauthFetchFor });
 	const codexCallback = createServer({ headersTimeout: 5_000, requestTimeout: 10_000 });
 	const app = await buildApp({
 		db,
@@ -56,6 +56,9 @@ export async function main(): Promise<void> {
 		dataDir: config.dataDir,
 		allowedHosts: config.allowedHosts,
 		network: { settings, supervisor },
+		fetchFor: egress.fetchFor,
+		oauthFetchFor: egress.oauthFetchFor,
+		proxyFor: egress.proxyFor,
 		quotaSampler: sampler,
 		codexCallback,
 		codexWebSockets,

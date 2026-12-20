@@ -209,6 +209,16 @@ export type QuotaRefreshResult = QuotaSnapshot & {
 
 // ---- Management APIs: mirrors src/http/api-*.ts exactly ----
 
+export type ProviderEgressView =
+	| { mode: "direct" }
+	| { mode: "nodes" }
+	| { mode: "proxy"; proxyUrl: string; hasAuth: boolean };
+
+export type ProviderEgressPatch =
+	| { mode: "direct" }
+	| { mode: "nodes" }
+	| { mode: "proxy"; proxyUrl?: string };
+
 export type ProviderView = {
 	id: string;
 	label: string;
@@ -221,6 +231,7 @@ export type ProviderView = {
 	strategy: string;
 	// In-flight requests allowed per key; 0 means unlimited.
 	maxConcurrent: number;
+	egress: ProviderEgressView;
 	availableModels: Array<{ model: string; enabled: boolean }>;
 	accounts: { total: number; enabled: number; benched: number; broken: number };
 };

@@ -41,6 +41,7 @@ function provider(over: Partial<ProviderView>): ProviderView {
 		defaultProtocol: null,
 		strategy: "round-robin",
 		maxConcurrent: 0,
+		egress: { mode: "direct" },
 		availableModels: [],
 		accounts: { total: 2, enabled: 2, benched: 0, broken: 0 },
 		...over,
@@ -233,4 +234,24 @@ test("Test all checks enabled accounts once with at most three in flight and con
 test("Test all leaves disabled accounts alone even when none are enabled", async () => {
 	const errors = await providerModel.checkAccounts([account({ enabled: false })], async () => assert.fail(), () => assert.fail());
 	assert.equal(errors.size, 0);
+});
+
+test("validateProxyUrlInput and egressSummary validate and format per-provider proxies", () => {
+	assert.equal(providerModel.validateProxyUrlInput("http://127.0.0.1:8080"), null);
+	assert.equal(providerModel.validateProxyUrlInput("https://user:pass@proxy.example.com:8443"), null);
+	assert.notEqual(providerModel.validateProxyUrlInput(""), null);
+	assert.notEqual(providerModel.validateProxyUrlInput("socks5://127.0.0.1:1080"), null);
+	assert.notEqual(providerModel.validateProxyUrlInput("http://proxy.example.com/path"), null);
+	assert.notEqual(providerModel.validateProxyUrlInput("http://proxy.example.com?a=1"), null);
+
+	assert.equal(providerModel.egressSummary({ mode: "direct" }), "Direct");
+	assert.equal(providerModel.egressSummary({ mode: "nodes" }), "Subscription nodes");
+	assert.equal(
+		providerModel.egressSummary({ mode: "proxy", proxyUrl: "http://proxy.example.com:8080", hasAuth: false }),
+		"http://proxy.example.com:8080",
+	);
+	assert.equal(
+		providerModel.egressSummary({ mode: "proxy", proxyUrl: "http://proxy.example.com:8080", hasAuth: true }),
+		"http://proxy.example.com:8080 (auth saved)",
+	);
 });
