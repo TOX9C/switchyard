@@ -74,14 +74,14 @@ export function NetworkGroup(): JSX.Element {
 	const selected = view.nodes.find((node) => node.name === view.current);
 	const state = view.state;
 	const status = state.status === "off" ? `Off: ${state.reason}` : state.status === "failed" ? `Failed: ${state.error}`
-		: state.status === "starting" ? "Starting mihomo…" : selected === undefined ? "Running, no healthy NVIDIA node" : `Running · ${selected.name} · ${selected.delayMs} ms`;
+		: state.status === "starting" ? "Starting mihomo…" : selected === undefined ? "Running, no healthy node" : `Running · ${selected.name} · ${selected.delayMs} ms`;
 	const pending = Object.keys(draft).length !== 0;
 	const clearing = draft.subscriptionUrl === null;
 	const secondaryClearing = draft.secondarySubscriptionUrl === null;
 	const retryCleanup = view.subscriptionHost === null && state.status === "failed";
 	const retrySecondaryCleanup = view.secondarySubscriptionHost === null && state.status === "failed";
 	return (
-		<Group title="Network" foot="Only NVIDIA can use subscription nodes. All other providers connect directly.">
+		<Group title="Network" foot="Subscription nodes can be assigned to any provider in Providers. NVIDIA can also be toggled here.">
 			{loadError && <Banner message="Couldn't refresh node status. Retrying…" />}
 			{actionError !== null && <Banner message={actionError} />}
 			<form onSubmit={(event) => { event.preventDefault(); if (pending && busy === null) void submit("save"); }} autoComplete="off">

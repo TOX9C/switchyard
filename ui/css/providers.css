@@ -193,6 +193,41 @@
 	box-shadow: inset 0 0.5px 0 var(--sep);
 }
 
+.pv-setting-proxy {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 10px;
+}
+
+.pv-setting-row {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+}
+
+.pv-proxy-form {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.pv-proxy-input {
+	flex: 1 1 240px;
+	min-width: 0;
+}
+
+.pv-proxy-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.pv-proxy-error {
+	flex-basis: 100%;
+	margin: 0;
+}
+
 .pv-setting-text {
 	display: flex;
 	flex: 1;

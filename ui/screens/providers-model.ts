@@ -258,6 +258,31 @@ export function strategyLabel(name: string): string {
 		.join(" ");
 }
 
+export function validateProxyUrlInput(raw: string): string | null {
+	const trimmed = raw.trim();
+	if (trimmed === "") return "Enter an http:// or https:// proxy URL";
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		return "Enter a valid http:// or https:// proxy URL";
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		return "Proxy URL must start with http:// or https://";
+	}
+	if (parsed.hostname === "") return "Proxy URL must include a host";
+	if (parsed.search !== "" || parsed.hash !== "" || (parsed.pathname !== "" && parsed.pathname !== "/")) {
+		return "Proxy URL must not include a path, query, or fragment";
+	}
+	return null;
+}
+
+export function egressSummary(egress: ProviderView["egress"]): string {
+	if (egress.mode === "nodes") return "Subscription nodes";
+	if (egress.mode === "proxy") return egress.hasAuth ? `${egress.proxyUrl} (auth saved)` : egress.proxyUrl;
+	return "Direct";
+}
+
 // ---- Hash params: #/providers?p=nvidia&add=1 ----
 
 export function hashParam(hash: string, key: string): string | null {

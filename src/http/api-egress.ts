@@ -2,15 +2,22 @@ import type { FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import type { SecretBox } from "../storage/secrets.ts";
 import { getSetting, putSetting } from "../storage/settings.ts";
+import {
+	deleteProviderEgress,
+	loadAllProviderEgressRoutes,
+	NETWORK_EGRESS_KEY,
+	routeToView,
+	saveProviderEgress,
+	type ProviderEgressPatch,
+	type ProviderEgressView,
+} from "../storage/egress.ts";
 import { isRecord } from "../pipeline/prepare.ts";
-import type { EgressRoutes } from "../net/egress.ts";
+import { DIRECT, type EgressRoute, type EgressRoutes } from "../net/egress.ts";
 import type { MihomoSupervisor } from "../net/mihomo.ts";
 import type { NodesView } from "../net/mihomo-status.ts";
 import { NVIDIA_PROVIDER_ID } from "../providers/nvidia.ts";
 
-const KEY = "egress.network";
-const DIRECT_ROUTES: EgressRoutes = new Map();
-const NVIDIA_NODES: EgressRoutes = new Map([[NVIDIA_PROVIDER_ID, { kind: "nodes" }]]);
+const KEY = NETWORK_EGRESS_KEY;
 const EMPTY_VIEW: NodesView = { current: null, nodes: [], updatedAt: null };
 
 type StoredSettings = { subscription: string | null; secondarySubscription?: string | null; filter: string; excludeFilter: string; nvidia: boolean };
@@ -23,6 +30,9 @@ export type EgressSettings = {
 	apply(): Promise<boolean>;
 	view(): Pick<StoredSettings, "filter" | "excludeFilter" | "nvidia"> & { subscriptionHost: string | null; secondarySubscriptionHost: string | null };
 	update(patch: NetworkPatch): Promise<boolean>;
+	providerView(provider: string): ProviderEgressView;
+	setProvider(provider: string, patch: ProviderEgressPatch, now?: number): ProviderEgressView | string;
+	deleteProvider(provider: string): void;
 };
 const DEFAULTS: StoredSettings = { subscription: null, filter: "🇺🇸", excludeFilter: "", nvidia: false };
 
@@ -64,6 +74,7 @@ export function createEgressSettings(deps: { db: DatabaseSync; secrets: SecretBo
 	let settings = getSetting<StoredSettings>(db, KEY) ?? DEFAULTS;
 	let subscriptionUrl = settings.subscription === null ? null : secrets.open(settings.subscription);
 	let secondaryUrl = settings.secondarySubscription == null ? null : secrets.open(settings.secondarySubscription);
+	const routes: Map<string, EgressRoute> = loadAllProviderEgressRoutes(db, secrets);
 	const apply = () => supervisor.apply(subscriptionUrl === null && secondaryUrl === null ? null : {
 		subscriptionUrl,
 		secondarySubscriptionUrl: secondaryUrl,
@@ -71,28 +82,50 @@ export function createEgressSettings(deps: { db: DatabaseSync; secrets: SecretBo
 		excludeFilter: settings.excludeFilter,
 	});
 	return {
-		routes: () => settings.nvidia ? NVIDIA_NODES : DIRECT_ROUTES,
+		routes: () => routes,
 		apply,
 		view: () => ({
 			subscriptionHost: subscriptionUrl === null ? null : new URL(subscriptionUrl).hostname,
 			secondarySubscriptionHost: secondaryUrl === null ? null : new URL(secondaryUrl).hostname,
 			filter: settings.filter,
 			excludeFilter: settings.excludeFilter,
-			nvidia: settings.nvidia,
+			nvidia: (routes.get(NVIDIA_PROVIDER_ID) ?? DIRECT).kind === "nodes",
 		}),
+		providerView(provider) {
+			return routeToView(routes.get(provider) ?? DIRECT);
+		},
+		setProvider(provider, patch, now = Date.now()) {
+			const resolved = saveProviderEgress(db, secrets, provider, patch, now);
+			if (typeof resolved === "string") return resolved;
+			if (resolved.kind === "direct") routes.delete(provider);
+			else routes.set(provider, resolved);
+			if (provider === NVIDIA_PROVIDER_ID) {
+				settings = { ...settings, nvidia: resolved.kind === "nodes" };
+			}
+			return routeToView(resolved);
+		},
+		deleteProvider(provider) {
+			deleteProviderEgress(db, provider);
+			routes.delete(provider);
+			if (provider === NVIDIA_PROVIDER_ID) {
+				settings = { ...settings, nvidia: false };
+			}
+		},
 		async update({ subscriptionUrl: supplied, secondarySubscriptionUrl: suppliedSecondary, ...fields }: NetworkPatch) {
 			const nextUrl = supplied === undefined ? subscriptionUrl : supplied;
 			const nextSecondary = suppliedSecondary === undefined ? secondaryUrl : suppliedSecondary;
-			const next = { ...settings, ...fields };
+			const currentNvidiaNodes = (routes.get(NVIDIA_PROVIDER_ID) ?? DIRECT).kind === "nodes";
+			const next = { ...settings, nvidia: currentNvidiaNodes, ...fields };
 			const changedUrl = nextUrl !== subscriptionUrl;
 			const changedSecondary = nextSecondary !== secondaryUrl;
 			const changedFilters = next.filter !== settings.filter || next.excludeFilter !== settings.excludeFilter;
+			const changedNvidia = fields.nvidia !== undefined && fields.nvidia !== currentNvidiaNodes;
 			const suppliedUrl = supplied !== undefined || suppliedSecondary !== undefined;
 			const clear = supplied === null || suppliedSecondary === null;
 			const reload = clear || changedUrl || changedSecondary ||
 				(changedFilters && (nextUrl !== null || nextSecondary !== null)) ||
 				(suppliedUrl && supervisor.state().status === "failed");
-			if (!changedUrl && !changedSecondary && !changedFilters && next.nvidia === settings.nvidia) {
+			if (!changedUrl && !changedSecondary && !changedFilters && !changedNvidia) {
 				return reload ? apply() : true;
 			}
 			if (changedUrl) next.subscription = nextUrl === null ? null : secrets.seal(nextUrl);
@@ -101,6 +134,18 @@ export function createEgressSettings(deps: { db: DatabaseSync; secrets: SecretBo
 			settings = next;
 			subscriptionUrl = nextUrl;
 			secondaryUrl = nextSecondary;
+			if (changedNvidia) {
+				const resolved = saveProviderEgress(
+					db,
+					secrets,
+					NVIDIA_PROVIDER_ID,
+					next.nvidia ? { mode: "nodes" } : { mode: "direct" },
+				);
+				if (typeof resolved !== "string") {
+					if (resolved.kind === "direct") routes.delete(NVIDIA_PROVIDER_ID);
+					else routes.set(NVIDIA_PROVIDER_ID, resolved);
+				}
+			}
 			return reload ? apply() : true;
 		},
 	};

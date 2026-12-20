@@ -65,14 +65,19 @@ function rivaClient(proxyUrl: string | null): RivaClient {
 	let client = clients.get(proxyUrl);
 	if (client !== undefined) return client;
 	const Client = clientConstructor();
-	client = new Client(proxyUrl === null ? RIVA_TARGET : new URL(proxyUrl).host, credentials.createSsl(), {
+	const parsedProxy = proxyUrl === null ? null : new URL(proxyUrl);
+	const proxyCreds = parsedProxy !== null && (parsedProxy.username !== "" || parsedProxy.password !== "")
+		? `${decodeURIComponent(parsedProxy.username)}:${decodeURIComponent(parsedProxy.password)}`
+		: null;
+	client = new Client(parsedProxy === null ? RIVA_TARGET : parsedProxy.host, credentials.createSsl(), {
 		"grpc.max_send_message_length": MEDIA_BODY_LIMIT,
 		"grpc.max_receive_message_length": MEDIA_BODY_LIMIT,
 		"grpc.enable_http_proxy": 0,
 		// grpc-js uses the channel target as the proxy address, but verifies TLS against the CONNECT target.
-		...(proxyUrl === null ? {} : {
+		...(parsedProxy === null ? {} : {
 			"grpc.http_connect_target": `dns:${RIVA_TARGET}`,
 			"grpc.default_authority": RIVA_TARGET,
+			...(proxyCreds === null ? {} : { "grpc.http_connect_creds": proxyCreds }),
 		}),
 	});
 	clients.set(proxyUrl, client);

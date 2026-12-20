@@ -55,6 +55,8 @@ export type PipelineDeps = {
 	usage?: AccountUsageTracker;
 	// Fetch used by credentialFor for OAuth token refreshes.
 	oauthFetch?: OAuthFetch;
+	// Per-provider OAuth fetch from the egress router (src/net/egress.ts).
+	oauthFetchFor?: (provider: string) => OAuthFetch;
 	now?: () => number;
 	// Test override; unset reads routing.firstByteTimeoutMs / the 5 min default.
 	firstByteTimeoutMs?: number;

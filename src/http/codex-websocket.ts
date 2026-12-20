@@ -18,6 +18,7 @@ export function installCodexWebSockets(
 	allowedHosts: readonly string[],
 	factory?: CodexSocketFactory,
 	payloadLimit = SOCKET_PAYLOAD_LIMIT,
+	proxyUrl?: () => string | null,
 ): void {
 	const server = new WebSocketServer({ noServer: true, maxPayload: payloadLimit, perMessageDeflate: false });
 	server.on("headers", (headers) => { headers.push(`x-codex-websocket-max-message-bytes: ${payloadLimit}`); });
@@ -41,7 +42,7 @@ export function installCodexWebSockets(
 	function attach(client: WebSocket, request: IncomingMessage) {
 		const transport = createCodexSocket(factory, () => {
 			if (running === undefined && client.readyState === WebSocket.OPEN) client.close(1012, "upstream requires full replay");
-		}, payloadLimit);
+		}, payloadLimit, proxyUrl);
 		const session = new AbortController();
 		let model: string | undefined;
 		let requestedModel: string | undefined;

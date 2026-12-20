@@ -25,6 +25,7 @@ export type OAuthRoutesDeps = {
 	db: DatabaseSync;
 	secrets: SecretBox;
 	oauthFetch?: OAuthFetch;
+	oauthFetchFor?: (provider: string) => OAuthFetch;
 	now?: () => number;
 	// Flow registry override for tests; defaults to SIGN_IN_FLOWS.
 	flows?: readonly SignInFlow[];
@@ -215,7 +216,7 @@ function bodyText(body: Record<string, unknown>, key: string): string | null {
 
 export function oauthRoutes(deps: OAuthRoutesDeps) {
 	const now = deps.now ?? (() => Date.now());
-	const fetchImpl = deps.oauthFetch ?? defaultOAuthFetch;
+	const fetchFor = (provider: string): OAuthFetch => deps.oauthFetch ?? deps.oauthFetchFor?.(provider) ?? defaultOAuthFetch;
 	const flows = deps.flows ?? SIGN_IN_FLOWS;
 	const pending = new Map<string, PendingLogin>();
 	const codexStatus = new Map<string, CallbackStatus>();
@@ -236,8 +237,8 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 		return pending.get(state) ?? null;
 	}
 
-	function flowDeps() {
-		return { fetch: fetchImpl, now };
+	function flowDeps(provider: string) {
+		return { fetch: fetchFor(provider), now };
 	}
 
 	function persist(signedIn: SignedIn, provider: string, replaceTokenSet = false) {
@@ -286,8 +287,9 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 		}
 		try {
 			const signal = AbortSignal.any([stopCallbacks.signal, AbortSignal.timeout(15_000)]);
+			const codexFetch = fetchFor(CODEX_PROVIDER);
 			const signedIn = await login.flow.completeRedirect({
-				fetch: (target, init) => fetchImpl(target, { ...init, signal }), now,
+				fetch: (target, init) => codexFetch(target, { ...init, signal }), now,
 			}, login.pending, { code, state });
 			signal.throwIfAborted();
 			status.result = persist(signedIn, CODEX_PROVIDER);
@@ -315,7 +317,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			}
 			prune();
 			try {
-				const { start, pending: flowPending } = await flow.start(flowDeps(), {
+				const { start, pending: flowPending } = await flow.start(flowDeps(flow.provider), {
 					redirectUri: serverCallbackUri(request),
 				});
 				const state = pendingState(flowPending) ?? generateState();
@@ -353,7 +355,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			}
 			pending.delete(state);
 			try {
-				const signedIn = await login.flow.completeRedirect(flowDeps(), login.pending, { code, state });
+				const signedIn = await login.flow.completeRedirect(flowDeps(login.flow.provider), login.pending, { code, state });
 				const result = persist(signedIn, login.flow.provider);
 				return reply.type("text/html").send(
 					htmlPage("Signed in", `${result.label} was added to ${result.provider}.`, true),
@@ -403,7 +405,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			}
 			const status = claimRedirect(state, login);
 			try {
-				const signedIn = await flow.completeRedirect(flowDeps(), login.pending, {
+				const signedIn = await flow.completeRedirect(flowDeps(flow.provider), login.pending, {
 					code: parsed.code,
 					state: parsed.callbackState ?? explicit,
 				});
@@ -442,7 +444,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			}
 			if (flow.pollDevice === undefined) return sendError(reply, 400, "This sign-in does not support polling");
 			try {
-				const result = await flow.pollDevice(flowDeps(), login.pending);
+				const result = await flow.pollDevice(flowDeps(flow.provider), login.pending);
 				if (result === "pending") return { status: "pending" };
 				pending.delete(state);
 				const persisted = persist(result, flow.provider);
@@ -465,7 +467,7 @@ export function oauthRoutes(deps: OAuthRoutesDeps) {
 			const text = body === null ? null : bodyText(body, "text");
 			if (text === null) return sendError(reply, 400, "text is required (the vendor CLI auth file contents)");
 			try {
-				const signedIn = await flow.importToken(flowDeps(), text);
+				const signedIn = await flow.importToken(flowDeps(flow.provider), text);
 				const result = persist(signedIn, flow.provider, flow.provider === "codex");
 				return reply.send({ accountId: result.accountId, label: result.label, email: result.email });
 			} catch (error) {

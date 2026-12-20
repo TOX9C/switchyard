@@ -66,7 +66,7 @@ export function createModelListing(deps: PipelineDeps, now: () => number): (sign
 					deadline.reject(reason);
 				}, TIMEOUT_MS);
 				const loadCredential = credentialFor({
-					db, secrets: deps.secrets, fetch: deps.oauthFetch, now,
+					db, secrets: deps.secrets, fetch: deps.oauthFetch ?? deps.oauthFetchFor?.(account.provider), now,
 					failOnAuthHeaders: true,
 					onVersion: (secret) => { source.secret = secret; },
 				}, account, controller.signal);
