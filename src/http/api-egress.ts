@@ -14,27 +14,43 @@ import {
 import { isRecord } from "../pipeline/prepare.ts";
 import { DIRECT, type EgressRoute, type EgressRoutes } from "../net/egress.ts";
 import type { MihomoSupervisor } from "../net/mihomo.ts";
-import type { NodesView } from "../net/mihomo-status.ts";
+import { MihomoControllerError, type NodesView } from "../net/mihomo-status.ts";
 import { NVIDIA_PROVIDER_ID } from "../providers/nvidia.ts";
 
 const KEY = NETWORK_EGRESS_KEY;
 const EMPTY_VIEW: NodesView = { current: null, nodes: [], updatedAt: null };
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
-type StoredSettings = { subscription: string | null; secondarySubscription?: string | null; filter: string; excludeFilter: string; nvidia: boolean };
+type StoredSettings = {
+	subscription: string | null;
+	secondarySubscription?: string | null;
+	filter: string;
+	excludeFilter: string;
+	nvidia: boolean;
+	selectedNode?: string | null;
+};
 type NetworkPatch = Partial<Pick<StoredSettings, "filter" | "excludeFilter" | "nvidia"> & {
 	subscriptionUrl: string | null;
 	secondarySubscriptionUrl: string | null;
+	selectedNode: string | null;
 }>;
+export type EgressUpdateResult =
+	| { ok: true; applied: boolean }
+	| { ok: false; status: number; code: string; message: string };
 export type EgressSettings = {
 	routes(): EgressRoutes;
 	apply(): Promise<boolean>;
-	view(): Pick<StoredSettings, "filter" | "excludeFilter" | "nvidia"> & { subscriptionHost: string | null; secondarySubscriptionHost: string | null };
-	update(patch: NetworkPatch): Promise<boolean>;
+	view(): Pick<StoredSettings, "filter" | "excludeFilter" | "nvidia"> & {
+		subscriptionHost: string | null;
+		secondarySubscriptionHost: string | null;
+		selectedNode: string | null;
+	};
+	update(patch: NetworkPatch): Promise<EgressUpdateResult>;
 	providerView(provider: string): ProviderEgressView;
 	setProvider(provider: string, patch: ProviderEgressPatch, now?: number): ProviderEgressView | string;
 	deleteProvider(provider: string): void;
 };
-const DEFAULTS: StoredSettings = { subscription: null, filter: "🇺🇸", excludeFilter: "", nvidia: false };
+const DEFAULTS: StoredSettings = { subscription: null, filter: "🇺🇸", excludeFilter: "", nvidia: false, selectedNode: null };
 
 function parsePatch(body: unknown): NetworkPatch | string {
 	if (!isRecord(body)) return "body must be a JSON object";
@@ -62,6 +78,13 @@ function parsePatch(body: unknown): NetworkPatch | string {
 				if (typeof value !== "boolean") return "nvidia must be a boolean.";
 				patch.nvidia = value;
 				break;
+			case "selectedNode":
+				if (value === null) { patch.selectedNode = null; break; }
+				if (typeof value !== "string" || value.trim() === "" || value.length > 512 || CONTROL_CHARS.test(value)) {
+					return "selectedNode must be a non-empty node name or null for Auto.";
+				}
+				patch.selectedNode = value;
+				break;
 			default:
 				return "Unknown Network setting.";
 		}
@@ -80,6 +103,7 @@ export function createEgressSettings(deps: { db: DatabaseSync; secrets: SecretBo
 		secondarySubscriptionUrl: secondaryUrl,
 		filter: settings.filter,
 		excludeFilter: settings.excludeFilter,
+		selectedNode: settings.selectedNode ?? null,
 	});
 	return {
 		routes: () => routes,
@@ -90,6 +114,7 @@ export function createEgressSettings(deps: { db: DatabaseSync; secrets: SecretBo
 			filter: settings.filter,
 			excludeFilter: settings.excludeFilter,
 			nvidia: (routes.get(NVIDIA_PROVIDER_ID) ?? DIRECT).kind === "nodes",
+			selectedNode: settings.selectedNode ?? null,
 		}),
 		providerView(provider) {
 			return routeToView(routes.get(provider) ?? DIRECT);
@@ -111,22 +136,39 @@ export function createEgressSettings(deps: { db: DatabaseSync; secrets: SecretBo
 				settings = { ...settings, nvidia: false };
 			}
 		},
-		async update({ subscriptionUrl: supplied, secondarySubscriptionUrl: suppliedSecondary, ...fields }: NetworkPatch) {
+		async update({ subscriptionUrl: supplied, secondarySubscriptionUrl: suppliedSecondary, selectedNode: suppliedNode, ...fields }: NetworkPatch) {
 			const nextUrl = supplied === undefined ? subscriptionUrl : supplied;
 			const nextSecondary = suppliedSecondary === undefined ? secondaryUrl : suppliedSecondary;
 			const currentNvidiaNodes = (routes.get(NVIDIA_PROVIDER_ID) ?? DIRECT).kind === "nodes";
-			const next = { ...settings, nvidia: currentNvidiaNodes, ...fields };
+			const currentNode = settings.selectedNode ?? null;
 			const changedUrl = nextUrl !== subscriptionUrl;
 			const changedSecondary = nextSecondary !== secondaryUrl;
+			const nextNode = suppliedNode !== undefined
+				? suppliedNode
+				: (nextUrl === null && nextSecondary === null) || changedUrl || changedSecondary
+					? null
+					: currentNode;
+			const next: StoredSettings = { ...settings, nvidia: currentNvidiaNodes, ...fields, selectedNode: nextNode };
 			const changedFilters = next.filter !== settings.filter || next.excludeFilter !== settings.excludeFilter;
 			const changedNvidia = fields.nvidia !== undefined && fields.nvidia !== currentNvidiaNodes;
+			const changedNode = nextNode !== currentNode;
 			const suppliedUrl = supplied !== undefined || suppliedSecondary !== undefined;
 			const clear = supplied === null || suppliedSecondary === null;
 			const reload = clear || changedUrl || changedSecondary ||
 				(changedFilters && (nextUrl !== null || nextSecondary !== null)) ||
 				(suppliedUrl && supervisor.state().status === "failed");
-			if (!changedUrl && !changedSecondary && !changedFilters && !changedNvidia) {
-				return reload ? apply() : true;
+			if (!changedUrl && !changedSecondary && !changedFilters && !changedNvidia && !changedNode) {
+				return { ok: true, applied: reload ? await apply() : true };
+			}
+			if (changedNode && !reload && supervisor.state().status === "running") {
+				try {
+					await supervisor.selectNode(nextNode);
+				} catch (error) {
+					if (error instanceof MihomoControllerError && error.status === 400) {
+						return { ok: false, status: 400, code: "INVALID_REQUEST", message: "Selected node is not available in the current subscription." };
+					}
+					return { ok: false, status: 502, code: "EGRESS_SELECT_FAILED", message: "Couldn't switch the active node in mihomo." };
+				}
 			}
 			if (changedUrl) next.subscription = nextUrl === null ? null : secrets.seal(nextUrl);
 			if (changedSecondary) next.secondarySubscription = nextSecondary === null ? null : secrets.seal(nextSecondary);
@@ -146,7 +188,7 @@ export function createEgressSettings(deps: { db: DatabaseSync; secrets: SecretBo
 					else routes.set(NVIDIA_PROVIDER_ID, resolved);
 				}
 			}
-			return reload ? apply() : true;
+			return { ok: true, applied: reload ? await apply() : true };
 		},
 	};
 }
@@ -178,8 +220,11 @@ export function egressRoutes(settings: EgressSettings, supervisor: MihomoSupervi
 		app.patch("/api/egress", { bodyLimit: 128 * 1024 }, async (request, reply) => {
 			const patch = parsePatch(request.body);
 			if (typeof patch === "string") return reply.code(400).send({ error: { code: "INVALID_REQUEST", message: patch } });
-			const applied = await settings.update(patch);
-			if (!applied && (patch.subscriptionUrl === null || patch.secondarySubscriptionUrl === null)) {
+			const result = await settings.update(patch);
+			if (!result.ok) {
+				return reply.code(result.status).send({ error: { code: result.code, message: result.message } });
+			}
+			if (!result.applied && (patch.subscriptionUrl === null || patch.secondarySubscriptionUrl === null)) {
 				return reply.code(500).send({ error: { code: "EGRESS_CLEANUP_FAILED", message: "Cannot update the private mihomo config directory." } });
 			}
 			return view();

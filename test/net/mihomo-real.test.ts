@@ -70,9 +70,18 @@ test("real mihomo combines both subscriptions without dropping duplicate names",
 		view = await readNodes(sup.controller);
 	}
 	assert.deepEqual(view.nodes.map((n) => n.name).sort(), ["[1] 🇺🇸 dead-a", "[2] 🇺🇸 dead-a"]);
-	const group = await sup.controller("/proxies/switchyard") as { all: string[] };
-	assert.deepEqual(group.all.sort(), ["[1] 🇺🇸 dead-a", "[2] 🇺🇸 dead-a"]);
+	const autoGroup = await sup.controller("/proxies/switchyard-auto") as { all: string[] };
+	assert.deepEqual(autoGroup.all.sort(), ["[1] 🇺🇸 dead-a", "[2] 🇺🇸 dead-a"]);
+	const selectGroup = await sup.controller("/proxies/switchyard") as { all: string[]; now: string };
+	assert.deepEqual(selectGroup.all.sort(), ["[1] 🇺🇸 dead-a", "[2] 🇺🇸 dead-a", "switchyard-auto"]);
+	assert.equal(selectGroup.now, "switchyard-auto");
 	assert.equal(view.current, null);
+
+	// Pinning an exact node switches the selector immediately.
+	await sup.selectNode("[2] 🇺🇸 dead-a");
+	const pinned = await sup.controller("/proxies/switchyard") as { now: string };
+	assert.equal(pinned.now, "[2] 🇺🇸 dead-a");
+	assert.equal((await readNodes(sup.controller)).current, "[2] 🇺🇸 dead-a");
 });
 
 test("real mihomo cannot send traffic direct when the node group is empty", { skip: BIN === undefined ? "no mihomo binary" : false }, async (t) => {
