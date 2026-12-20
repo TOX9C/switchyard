@@ -152,3 +152,27 @@ test("overlapping applies leave only the latest config running", async (t) => {
 	assert.equal(sup.state().status, "off");
 	assert.equal(existsSync(join(dataDir, "mihomo", "config.yaml")), false);
 });
+
+test("selectNode pins an exact node live without restarting and restores it across restarts", async (t) => {
+	const { sup } = await supervisor(t);
+	await sup.apply(SETTINGS);
+	const running = await until(sup, (s) => s.status === "running" && sup.nodes().kind === "ready");
+	assert.equal(running.status, "running");
+	const pidBefore = running.pid;
+	assert.equal((await sup.readNodes()).current, "test-node");
+
+	await sup.selectNode("second-node");
+	assert.equal((await sup.readNodes()).current, "second-node");
+	const after = sup.state();
+	assert.equal(after.status === "running" ? after.pid : -1, pidBefore);
+
+	await assert.rejects(sup.selectNode("missing-node"));
+	assert.equal((await sup.readNodes()).current, "second-node");
+
+	await sup.apply({ ...SETTINGS, selectedNode: "second-node" });
+	await until(sup, (s) => s.status === "running" && sup.nodes().kind === "ready");
+	assert.equal((await sup.readNodes()).current, "second-node");
+
+	await sup.selectNode(null);
+	assert.equal((await sup.readNodes()).current, "test-node");
+});

@@ -26,9 +26,10 @@ const provider = {
 	],
 };
 
-test("reads the group's current node and each node's last probe delay", async () => {
+test("reads the auto group's pick through switchyard selector and each node's last probe delay", async () => {
 	const { get } = controller({
-		"/proxies/switchyard": { now: "🇺🇸 a", all: ["🇺🇸 a", "🇺🇸 b"] },
+		"/proxies/switchyard-auto": { now: "🇺🇸 a", all: ["🇺🇸 a", "🇺🇸 b"] },
+		"/proxies/switchyard": { now: "switchyard-auto", all: ["switchyard-auto", "🇺🇸 a", "🇺🇸 b"] },
 		"/providers/proxies": { providers: { subscription: provider } },
 	});
 	assert.deepEqual(await readNodes(get), {
@@ -41,29 +42,41 @@ test("reads the group's current node and each node's last probe delay", async ()
 	});
 });
 
+test("reads a manually pinned node directly from the selector group", async () => {
+	const { get } = controller({
+		"/proxies/switchyard-auto": { now: "🇺🇸 a", all: ["🇺🇸 a", "🇺🇸 b"] },
+		"/proxies/switchyard": { now: "🇺🇸 b", all: ["switchyard-auto", "🇺🇸 a", "🇺🇸 b"] },
+		"/providers/proxies": { providers: { subscription: provider } },
+	});
+	assert.equal((await readNodes(get)).current, "🇺🇸 b");
+});
+
 test("a placeholder pick with every node down reads as no current node", async () => {
 	const { get } = controller({
-		"/proxies/switchyard": { now: "COMPATIBLE", all: ["🇺🇸 a"] },
+		"/proxies/switchyard-auto": { now: "COMPATIBLE", all: ["🇺🇸 a"] },
+		"/proxies/switchyard": { now: "switchyard-auto", all: ["switchyard-auto", "🇺🇸 a"] },
 		"/providers/proxies": { providers: { subscription: provider } },
 	});
 	assert.equal((await readNodes(get)).current, null);
 });
 
-test("aggregate health does not admit a node without an NVIDIA probe", async () => {
+test("aggregate health does not admit a node without an NVIDIA probe in auto mode", async () => {
 	const { get } = controller({
-		"/proxies/switchyard": { now: "node", all: ["node"] },
+		"/proxies/switchyard-auto": { now: "node", all: ["node"] },
+		"/proxies/switchyard": { now: "switchyard-auto", all: ["switchyard-auto", "node"] },
 		"/providers/proxies": { providers: { subscription: { proxies: [{ name: "node", alive: true, history: [{ delay: 2 }] }] } } },
 	});
 	assert.equal((await readNodes(get)).current, null);
 });
 
-test("testing nodes probes the group and survives an all-timeout answer", async () => {
+test("testing nodes probes the url-test group and survives an all-timeout answer", async () => {
 	const { get, paths } = controller({
-		"/group/switchyard/delay": new MihomoControllerError(504),
-		"/proxies/switchyard": { now: "🇺🇸 a", all: ["🇺🇸 a"] },
+		"/group/switchyard-auto/delay": new MihomoControllerError(504),
+		"/proxies/switchyard-auto": { now: "🇺🇸 a", all: ["🇺🇸 a"] },
+		"/proxies/switchyard": { now: "switchyard-auto", all: ["switchyard-auto", "🇺🇸 a"] },
 		"/providers/proxies": { providers: { subscription: provider } },
 	});
 	const view = await testNodes(get);
 	assert.equal(view.current, "🇺🇸 a");
-	assert.equal(paths[0], `/group/switchyard/delay?url=${encodeURIComponent(PROBE)}&timeout=5000&expected=200%2F401%2F405`);
+	assert.equal(paths[0], `/group/switchyard-auto/delay?url=${encodeURIComponent(PROBE)}&timeout=5000&expected=200%2F401%2F405`);
 });

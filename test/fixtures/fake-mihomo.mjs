@@ -13,6 +13,9 @@ const secret = JSON.parse(/secret: (".*")/.exec(config)?.[1] ?? '""');
 const mixedPort = Number(/^port: (\d+)/m.exec(config)?.[1]);
 const probe = "https://integrate.api.nvidia.com/v1/models";
 
+let selected = "switchyard-auto";
+const nodes = ["test-node", "second-node"];
+
 const server = createServer((req, res) => {
 	if (req.headers.authorization !== `Bearer ${secret}`) {
 		res.writeHead(401).end();
@@ -20,9 +23,31 @@ const server = createServer((req, res) => {
 	}
 	res.setHeader("content-type", "application/json");
 	if (req.url === "/configs") return res.end(JSON.stringify({ port: mixedPort }));
-	if (req.url === "/proxies/switchyard") return res.end(JSON.stringify({ all: ["test-node"], now: "test-node", emptyFallback: "REJECT" }));
+	if (req.url === "/proxies/switchyard" && req.method === "PUT") {
+		let body = "";
+		req.on("data", (chunk) => { body += chunk; });
+		req.on("end", () => {
+			try {
+				const { name } = JSON.parse(body);
+				if (name === "switchyard-auto" || nodes.includes(name)) {
+					selected = name;
+					res.writeHead(204).end();
+					return;
+				}
+			} catch { /* fall through */ }
+			res.writeHead(400).end(JSON.stringify({ message: "proxy not found" }));
+		});
+		return;
+	}
+	if (req.url === "/proxies/switchyard") {
+		return res.end(JSON.stringify({ all: ["switchyard-auto", ...nodes], now: selected, emptyFallback: "REJECT" }));
+	}
+	if (req.url === "/proxies/switchyard-auto") {
+		return res.end(JSON.stringify({ all: nodes, now: "test-node", emptyFallback: "REJECT" }));
+	}
 	if (req.url === "/providers/proxies") return res.end(JSON.stringify({ providers: { subscription: { proxies: [
-		{ name: "test-node", alive: true, extra: { [probe]: { alive: true, history: [{ delay: 25 }] } } },
+		{ name: "test-node", type: "Vless", alive: true, extra: { [probe]: { alive: true, history: [{ delay: 25 }] } } },
+		{ name: "second-node", type: "Shadowsocks", alive: true, extra: { [probe]: { alive: true, history: [{ delay: 80 }] } } },
 	] } } }));
 	res.end(JSON.stringify({ version: "fake", path: req.url }));
 });

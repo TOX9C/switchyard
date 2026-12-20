@@ -1,8 +1,9 @@
 // Builds the mihomo config.yaml Switchyard runs. Only traffic Switchyard
-// explicitly routes to mihomo's mixed port reaches it, so one url-test group
-// over the subscription's nodes is the whole rule set.
+// explicitly routes to mihomo's mixed port reaches it. A top-level select group
+// defaults to the url-test auto group and lets Settings pin any exact node.
 
 export const NODES_GROUP = "switchyard";
+export const AUTO_NODES_GROUP = "switchyard-auto";
 export const SUBSCRIPTION_PROVIDER = "subscription";
 export const SECONDARY_SUBSCRIPTION_PROVIDER = "subscription-secondary";
 // The url-test probe: the endpoint the nodes exist to reach.
@@ -30,6 +31,7 @@ export function buildMihomoConfig(input: MihomoConfigInput): string {
 		[SECONDARY_SUBSCRIPTION_PROVIDER, input.secondarySubscriptionUrl ?? null, "[2] "],
 	] as const;
 	const providers = feeds.flatMap(([id, url, prefix]) => url === null ? [] : [{ id, url, prefix }]);
+	const useProviders = `[${providers.map(({ id }) => q(id)).join(", ")}]`;
 	const lines = [
 		`port: ${input.mixedPort}`,
 		`bind-address: ${q("127.0.0.1")}`,
@@ -61,15 +63,20 @@ export function buildMihomoConfig(input: MihomoConfigInput): string {
 			`      expected-status: ${q(PROBE_STATUS)}`,
 		]),
 		"proxy-groups:",
-		`  - name: ${q(NODES_GROUP)}`,
+		`  - name: ${q(AUTO_NODES_GROUP)}`,
 		"    type: url-test",
 		`    empty-fallback: ${q("REJECT")}`,
-		`    use: [${providers.map(({ id }) => q(id)).join(", ")}]`,
+		`    use: ${useProviders}`,
 		`    url: ${q(PROBE_URL)}`,
 		"    interval: 60",
 		`    expected-status: ${q(PROBE_STATUS)}`,
 		"    tolerance: 100",
 		"    lazy: false",
+		`  - name: ${q(NODES_GROUP)}`,
+		"    type: select",
+		`    empty-fallback: ${q("REJECT")}`,
+		`    proxies: [${q(AUTO_NODES_GROUP)}]`,
+		`    use: ${useProviders}`,
 		"rules:",
 		`  - ${q(`MATCH,${NODES_GROUP}`)}`,
 	];

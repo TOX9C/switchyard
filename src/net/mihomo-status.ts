@@ -1,7 +1,8 @@
-// Reads the nodes view from mihomo's controller: the url-test group's pick
-// and each subscription node's last probe delay. Controller JSON is external
-// data, so every field is checked before use.
-import { NODES_GROUP, PROBE_STATUS, PROBE_URL, SECONDARY_SUBSCRIPTION_PROVIDER, SUBSCRIPTION_PROVIDER } from "./mihomo-config.ts";
+// Reads the nodes view from mihomo's controller: the selector group's pick
+// (either the url-test auto group or a manually pinned node) and each
+// subscription node's last probe delay. Controller JSON is external data, so
+// every field is checked before use.
+import { AUTO_NODES_GROUP, NODES_GROUP, PROBE_STATUS, PROBE_URL, SECONDARY_SUBSCRIPTION_PROVIDER, SUBSCRIPTION_PROVIDER } from "./mihomo-config.ts";
 
 export type ControllerGet = (path: string, timeoutMs?: number) => Promise<unknown>;
 
@@ -50,8 +51,9 @@ function nodeView(raw: unknown): NodeView | null {
 }
 
 export async function readNodes(get: ControllerGet): Promise<NodesView> {
-	const [group, response] = await Promise.all([
+	const [group, autoGroup, response] = await Promise.all([
 		get(`/proxies/${encodeURIComponent(NODES_GROUP)}`),
+		get(`/proxies/${encodeURIComponent(AUTO_NODES_GROUP)}`).catch(() => null),
 		get("/providers/proxies"),
 	]);
 	const members = isObject(group) && Array.isArray(group.all) ? group.all : [];
@@ -69,20 +71,31 @@ export async function readNodes(get: ControllerGet): Promise<NodesView> {
 			if (node !== null) nodes.push(node);
 		}
 	}
-	return {
-		current: now !== null && members.includes(now) && nodes.some((node) => node.name === now && node.alive && node.delayMs !== null) ? now : null,
-		nodes,
-		updatedAt,
-	};
+	let current: string | null = null;
+	if (now === AUTO_NODES_GROUP) {
+		const autoMembers = isObject(autoGroup) && Array.isArray(autoGroup.all) ? autoGroup.all : [];
+		const autoNow = isObject(autoGroup) && typeof autoGroup.now === "string" ? autoGroup.now : null;
+		if (autoNow !== null && autoMembers.includes(autoNow) && nodes.some((node) => node.name === autoNow && node.alive && node.delayMs !== null)) {
+			current = autoNow;
+		}
+	} else if (now !== null && members.includes(now)) {
+		// A manually pinned node is active as long as it exists in the subscription;
+		// for a legacy single-group url-test mock (no autoGroup), keep the healthy check.
+		const exists = autoGroup !== null
+			? nodes.some((node) => node.name === now)
+			: nodes.some((node) => node.name === now && node.alive && node.delayMs !== null);
+		if (exists) current = now;
+	}
+	return { current, nodes, updatedAt };
 }
 
-// Probes every node in the group now; the group then re-picks the fastest.
+// Probes every node in the url-test group now; the auto group then re-picks the fastest.
 // mihomo answers with an error when every node times out, which is a result,
 // not a failure, so only the read that follows can fail.
 export async function testNodes(get: ControllerGet): Promise<NodesView> {
 	const query = new URLSearchParams({ url: PROBE_URL, timeout: String(TEST_TIMEOUT_MS), expected: PROBE_STATUS });
 	try {
-		await get(`/group/${encodeURIComponent(NODES_GROUP)}/delay?${query}`, TEST_TIMEOUT_MS + 2_000);
+		await get(`/group/${encodeURIComponent(AUTO_NODES_GROUP)}/delay?${query}`, TEST_TIMEOUT_MS + 2_000);
 	} catch (error) {
 		if (!(error instanceof MihomoControllerError) || error.status !== 504) throw error;
 	}

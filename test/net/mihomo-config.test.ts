@@ -11,7 +11,7 @@ const base: MihomoConfigInput = {
 	excludeFilter: "",
 };
 
-test("config routes everything through one url-test group over the subscription", () => {
+test("config routes through a select group defaulting to a url-test auto group over the subscription", () => {
 	assert.equal(
 		buildMihomoConfig(base),
 		[
@@ -41,7 +41,7 @@ test("config routes everything through one url-test group over the subscription"
 			"      lazy: false",
 			'      expected-status: "200/401/405"',
 			"proxy-groups:",
-			'  - name: "switchyard"',
+			'  - name: "switchyard-auto"',
 			"    type: url-test",
 			'    empty-fallback: "REJECT"',
 			'    use: ["subscription"]',
@@ -50,6 +50,11 @@ test("config routes everything through one url-test group over the subscription"
 			'    expected-status: "200/401/405"',
 			"    tolerance: 100",
 			"    lazy: false",
+			'  - name: "switchyard"',
+			"    type: select",
+			'    empty-fallback: "REJECT"',
+			'    proxies: ["switchyard-auto"]',
+			'    use: ["subscription"]',
 			"rules:",
 			'  - "MATCH,switchyard"',
 			"",

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Agent, fetch as localFetch } from "undici";
 import type { NodesEndpoint } from "./egress.ts";
-import { buildMihomoConfig, NODES_GROUP, SECONDARY_SUBSCRIPTION_PROVIDER, SUBSCRIPTION_PROVIDER } from "./mihomo-config.ts";
+import { AUTO_NODES_GROUP, buildMihomoConfig, NODES_GROUP, SECONDARY_SUBSCRIPTION_PROVIDER, SUBSCRIPTION_PROVIDER } from "./mihomo-config.ts";
 import { MihomoControllerError, readNodes, testNodes, type NodesView } from "./mihomo-status.ts";
 
 export type MihomoState =
@@ -18,7 +18,13 @@ export type MihomoState =
 	| { status: "failed"; error: string; at: number };
 
 // What mihomo needs from Settings; null turns it off.
-export type MihomoSettings = { subscriptionUrl: string | null; secondarySubscriptionUrl?: string | null; filter: string; excludeFilter: string };
+export type MihomoSettings = {
+	subscriptionUrl: string | null;
+	secondarySubscriptionUrl?: string | null;
+	filter: string;
+	excludeFilter: string;
+	selectedNode?: string | null;
+};
 
 export type MihomoSupervisorDeps = {
 	dataDir: string;
@@ -35,6 +41,7 @@ export type MihomoSupervisor = {
 	state(): MihomoState;
 	nodes(): NodesEndpoint;
 	apply(settings: MihomoSettings | null): Promise<boolean>;
+	selectNode(name: string | null): Promise<void>;
 	stop(): Promise<void>;
 	readNodes(probe?: boolean): Promise<NodesView>;
 	// GET on mihomo's loopback controller; throws unless running.
@@ -91,6 +98,8 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 	let pending = Promise.resolve();
 	let nodeReady = false;
 	let readinessVersion = 0;
+	let desiredNode: string | null = null;
+	let appliedDesired: string | null = null;
 
 	const controller = async (path: string, timeoutMs = 5_000): Promise<unknown> => {
 		const res = await localFetch(`http://127.0.0.1:${controllerPort}${path}`, {
@@ -104,6 +113,20 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 			throw new MihomoControllerError(res.status);
 		}
 		return res.json();
+	};
+
+	const putSelection = async (name: string | null, timeoutMs = 5_000): Promise<void> => {
+		const target = name ?? AUTO_NODES_GROUP;
+		const res = await localFetch(`http://127.0.0.1:${controllerPort}/proxies/${encodeURIComponent(NODES_GROUP)}`, {
+			method: "PUT",
+			dispatcher: LOOPBACK,
+			headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+			body: JSON.stringify({ name: target }),
+			redirect: "error",
+			signal: AbortSignal.timeout(timeoutMs),
+		});
+		await res.body?.cancel();
+		if (!res.ok) throw new MihomoControllerError(res.status);
 	};
 
 	const fail = (error: string): void => {
@@ -125,7 +148,15 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 		while (child === proc) {
 			const version = readinessVersion;
 			let ready = false;
-			try { ready = (await readNodes(controller)).current !== null; } catch { /* fail closed */ }
+			try {
+				let view = await readNodes(controller);
+				if (desiredNode !== null && appliedDesired !== desiredNode && view.nodes.some((node) => node.name === desiredNode)) {
+					await putSelection(desiredNode, 2_000);
+					appliedDesired = desiredNode;
+					view = await readNodes(controller);
+				}
+				ready = view.current !== null;
+			} catch { /* fail closed */ }
 			if (child !== proc) return;
 			// Preserve a newer on-demand status read if the UI finished one while polling.
 			if (version === readinessVersion) nodeReady = ready;
@@ -137,9 +168,15 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 		const deadline = now() + readyTimeoutMs;
 		while (gen === generation && child === proc) {
 			try {
-				const [config, group] = await Promise.all([controller("/configs", 1_000), controller(`/proxies/${NODES_GROUP}`, 1_000)]);
+				const [config, group, autoGroup] = await Promise.all([
+					controller("/configs", 1_000),
+					controller(`/proxies/${NODES_GROUP}`, 1_000),
+					controller(`/proxies/${AUTO_NODES_GROUP}`, 1_000),
+				]);
 				if (gen !== generation || child !== proc || proc.pid === undefined) return;
-				if (group !== null && typeof group === "object" && (!("emptyFallback" in group) || group.emptyFallback !== "REJECT")) {
+				const missingReject = (g: unknown) =>
+					g !== null && typeof g === "object" && (!("emptyFallback" in g) || g.emptyFallback !== "REJECT");
+				if (missingReject(group) || missingReject(autoGroup)) {
 					await enqueue(async () => {
 						if (child !== proc) return;
 						fail("mihomo needs a core that supports REJECT fallback (v1.19.32 or newer).");
@@ -150,6 +187,16 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 				if (group === null || typeof group !== "object" || config === null || typeof config !== "object"
 					|| !("port" in config) || config.port !== mixedPort) {
 					throw new Error("mihomo HTTP proxy is not ready");
+				}
+				if (desiredNode !== null) {
+					try {
+						await putSelection(desiredNode, 2_000);
+						appliedDesired = desiredNode;
+					} catch {
+						appliedDesired = null;
+					}
+				} else {
+					appliedDesired = null;
 				}
 				state = { status: "running", pid: proc.pid };
 				void watchNodes(proc);
@@ -234,6 +281,8 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 	};
 	const applyConfig = async (settings: MihomoSettings | null): Promise<boolean> => {
 		state = { status: "starting" };
+		desiredNode = settings?.selectedNode ?? null;
+		appliedDesired = null;
 		await halt();
 		failures = 0;
 		try {
@@ -264,7 +313,7 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 				case "running":
 					return nodeReady
 						? { kind: "ready", proxyUrl: `http://127.0.0.1:${mixedPort}` }
-						: { kind: "unavailable", reason: "no healthy subscription node for NVIDIA; check Settings → Network" };
+						: { kind: "unavailable", reason: "no healthy subscription node; check Settings → Network" };
 				case "off":
 					return { kind: "unavailable", reason: `mihomo not running (${state.reason})` };
 				case "starting":
@@ -274,6 +323,22 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 			}
 		},
 		apply: (settings) => enqueue(() => applyConfig(settings)),
+		async selectNode(name) {
+			const proc = child;
+			if (state.status !== "running" || proc === null) {
+				desiredNode = name;
+				appliedDesired = null;
+				return;
+			}
+			await putSelection(name);
+			desiredNode = name;
+			appliedDesired = name;
+			const view = await readNodes(controller);
+			if (child === proc) {
+				readinessVersion += 1;
+				nodeReady = view.current !== null;
+			}
+		},
 		stop: () => enqueue(async () => {
 			state = { status: "off", reason: "Switchyard is shutting down" };
 			await halt();

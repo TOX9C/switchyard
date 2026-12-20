@@ -1,29 +1,36 @@
 import { useEffect, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { get, patch, post } from "../api/http.ts";
-import { Button, Skeleton, toast } from "../components.tsx";
+import { Button, PopUpButton, Skeleton, toast } from "../components.tsx";
 import { Banner, Group, Row } from "./settings-rows.tsx";
 
 const ENDPOINT = "/api/egress";
 
+type NetworkNode = { name: string; type: string; alive: boolean; delayMs: number | null };
 type NetworkView = {
 	subscriptionHost: string | null;
 	secondarySubscriptionHost: string | null;
 	filter: string;
 	excludeFilter: string;
 	nvidia: boolean;
+	selectedNode: string | null;
 	state: { status: "off"; reason: string } | { status: "starting" | "running" } | { status: "failed"; error: string };
 	current: string | null;
-	nodes: { name: string; type: string; alive: boolean; delayMs: number | null }[];
+	nodes: NetworkNode[];
 	updatedAt: string | null;
 	statusError: string | null;
 };
 type NetworkDraft = Partial<Pick<NetworkView, "filter" | "excludeFilter" | "nvidia"> & { subscriptionUrl: string | null; secondarySubscriptionUrl: string | null }>;
 
+function nodeLatency(node: NetworkNode): string {
+	if (!node.alive) return "Unavailable";
+	return node.delayMs === null ? "Not tested" : `${node.delayMs} ms`;
+}
+
 export function NetworkGroup(): JSX.Element {
 	const [view, setView] = useState<NetworkView | null>(null);
 	const [draft, setDraft] = useState<NetworkDraft>({});
-	const [busy, setBusy] = useState<"save" | "test" | null>(null);
+	const [busy, setBusy] = useState<"save" | "test" | "select" | null>(null);
 	const [loadError, setLoadError] = useState(false);
 	const [actionError, setActionError] = useState<string | null>(null);
 
@@ -70,16 +77,35 @@ export function NetworkGroup(): JSX.Element {
 		}
 	};
 
+	const selectNode = async (selectedNode: string | null) => {
+		setBusy("select");
+		setActionError(null);
+		try {
+			const next = await patch<NetworkView>(ENDPOINT, { selectedNode });
+			setView(next);
+			setLoadError(false);
+			toast(selectedNode === null ? "Node selection set to Auto (fastest)" : `Pinned node: ${selectedNode}`);
+		} catch (error) {
+			setActionError(error instanceof Error ? error.message : "Couldn't switch node.");
+		} finally {
+			setBusy(null);
+		}
+	};
+
 	if (view === null) return <Group title="Network">{loadError ? <Banner message="Couldn't load Network settings. Retrying…" /> : <Row label="Loading network settings"><Skeleton width="100px" height={22} /></Row>}</Group>;
 	const selected = view.nodes.find((node) => node.name === view.current);
 	const state = view.state;
+	const modeTag = view.selectedNode === null ? "Auto" : "Pinned";
 	const status = state.status === "off" ? `Off: ${state.reason}` : state.status === "failed" ? `Failed: ${state.error}`
-		: state.status === "starting" ? "Starting mihomo…" : selected === undefined ? "Running, no healthy node" : `Running · ${selected.name} · ${selected.delayMs} ms`;
+		: state.status === "starting" ? "Starting mihomo…"
+		: selected === undefined ? (view.selectedNode !== null ? `Pinned node missing: ${view.selectedNode}` : "Running, no healthy node")
+		: `Running · ${modeTag} · ${selected.name} · ${nodeLatency(selected)}`;
 	const pending = Object.keys(draft).length !== 0;
 	const clearing = draft.subscriptionUrl === null;
 	const secondaryClearing = draft.secondarySubscriptionUrl === null;
 	const retryCleanup = view.subscriptionHost === null && state.status === "failed";
 	const retrySecondaryCleanup = view.secondarySubscriptionHost === null && state.status === "failed";
+	const missingPinned = view.selectedNode !== null && !view.nodes.some((node) => node.name === view.selectedNode);
 	return (
 		<Group title="Network" foot="Subscription nodes can be assigned to any provider in Providers. NVIDIA can also be toggled here.">
 			{loadError && <Banner message="Couldn't refresh node status. Retrying…" />}
@@ -130,10 +156,53 @@ export function NetworkGroup(): JSX.Element {
 				<span class="srow-value network-status" aria-live="polite">{status}</span>
 				<Button size="sm" disabled={state.status !== "running" || busy !== null} onClick={() => void submit("test")}>{busy === "test" ? "Testing…" : "Test nodes"}</Button>
 			</Row>
+			{(view.nodes.length > 0 || view.selectedNode !== null) && (
+				<Row label="Node selection" help={view.selectedNode === null ? "Automatically picks the fastest healthy node." : "Pinned to one exact node. Switch back to Auto anytime."}>
+					<PopUpButton
+						value={view.selectedNode ?? ""}
+						label="Node selection"
+						onChange={(value) => { if (busy === null) void selectNode(value === "" ? null : value); }}
+					>
+						<option value="">Auto (fastest)</option>
+						{missingPinned && <option value={view.selectedNode!}>{view.selectedNode} (missing)</option>}
+						{view.nodes.map((node, i) => (
+							<option key={`${node.name}:${i}`} value={node.name}>
+								{node.name} · {nodeLatency(node)}
+							</option>
+						))}
+					</PopUpButton>
+					{view.selectedNode !== null && (
+						<Button size="sm" disabled={busy !== null} onClick={() => void selectNode(null)}>Auto</Button>
+					)}
+				</Row>
+			)}
 			{view.nodes.length > 0 && (
 				<details class="network-nodes">
-					<summary>{view.nodes.length} subscription {view.nodes.length === 1 ? "node" : "nodes"}</summary>
-					<ul>{view.nodes.map((node, i) => <li key={`${node.name}:${i}`}><span>{node.name}{node.name === view.current ? " (selected)" : ""}</span><span>{!node.alive ? "Unavailable" : node.delayMs === null ? "Not tested" : `${node.delayMs} ms`}</span></li>)}</ul>
+					<summary>{view.nodes.length} subscription {view.nodes.length === 1 ? "node" : "nodes"} — click any node to pin it</summary>
+					<ul>
+						{view.nodes.map((node, i) => {
+							const pinned = view.selectedNode === node.name;
+							const active = node.name === view.current;
+							return (
+								<li key={`${node.name}:${i}`}>
+									<button
+										type="button"
+										class={`network-node-btn${pinned ? " pinned" : active ? " active" : ""}`}
+										disabled={busy !== null || state.status !== "running"}
+										onClick={() => void selectNode(pinned ? null : node.name)}
+									>
+										<span class="network-node-name">
+											{node.name}
+											{pinned ? " (pinned)" : active ? " (auto)" : ""}
+										</span>
+										<span class="network-node-meta">
+											{node.type !== "" ? `${node.type} · ` : ""}{nodeLatency(node)}
+										</span>
+									</button>
+								</li>
+							);
+						})}
+					</ul>
 				</details>
 			)}
 		</Group>
