@@ -38,6 +38,21 @@ function encodeNvidiaBody(call: UpstreamCall): EncodedBody | undefined {
 	};
 }
 
+// NVIDIA reads `reasoning` as an alias of `reasoning_content` and rejects a
+// message carrying both ("duplicate field `reasoning_content`"). Some
+// clients replay both in the history they send back.
+function withoutDuplicateReasoning(body: unknown): unknown {
+	if (typeof body !== "object" || body === null || !("messages" in body) || !Array.isArray(body.messages)) return body;
+	let changed = false;
+	const messages = body.messages.map((entry: unknown) => {
+		if (typeof entry !== "object" || entry === null || !("reasoning" in entry) || !("reasoning_content" in entry)) return entry;
+		changed = true;
+		const { reasoning, ...rest } = entry;
+		return { ...rest, reasoning_content: rest.reasoning_content || reasoning };
+	});
+	return changed ? { ...body, messages } : body;
+}
+
 // NVIDIA NIM is plain OpenAI chat completions: Bearer auth, model IDs keep
 // their vendor prefix verbatim, and GET /models lists them.
 export function createNvidiaExecutor(options: {
@@ -67,7 +82,8 @@ export function createNvidiaExecutor(options: {
 	return {
 		...base,
 		execute(call, ctx) {
-			return call.operation === "speech-to-text" ? recognize(call, ctx) : base.execute(call, ctx);
+			return call.operation === "speech-to-text" ? recognize(call, ctx)
+				: base.execute({ ...call, body: withoutDuplicateReasoning(call.body) }, ctx);
 		},
 		async listModels(ctx, options) {
 			const discovered = await base.listModels(ctx);

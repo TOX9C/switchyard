@@ -104,3 +104,26 @@ test("real mihomo cannot send traffic direct when the node group is empty", { sk
 	assert.equal(await (await fetch(url)).text(), "direct");
 	await assert.rejects(proxyFetch(url, { dispatcher: proxy, signal: AbortSignal.timeout(1_000) }), (error: unknown) => error instanceof TypeError);
 });
+
+test("real mihomo restores an old pick from its cache, and Auto replaces it", { skip: BIN === undefined ? "no mihomo binary" : false }, async (t) => {
+	const dataDir = mkdtempSync(join(tmpdir(), "switchyard-mihomo-pick-"));
+	t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+	const sub = createHttpServer((_req, res) => res.end(SUBSCRIPTION));
+	await new Promise<void>((resolve) => sub.listen(0, "127.0.0.1", resolve));
+	t.after(() => sub.close());
+	const sup = createMihomoSupervisor({ dataDir, bin: BIN, mixedPort: await freePort(), controllerPort: await freePort(), log: () => {} });
+	t.after(() => sup.stop());
+	const settings = { subscriptionUrl: `http://127.0.0.1:${(sub.address() as AddressInfo).port}/sub`, filter: "🇺🇸", excludeFilter: "" };
+	const picked = async () => (await sup.controller("/proxies/switchyard") as { now?: string }).now;
+
+	await sup.apply(settings);
+	await waitForController(sup);
+	const deadline = Date.now() + READY_LIMIT_MS;
+	while ((await readNodes(sup.controller)).nodes.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+	await sup.selectNode("🇺🇸 dead-a");
+	assert.equal(await picked(), "🇺🇸 dead-a");
+
+	await sup.apply({ ...settings, selectedNode: null });
+	await waitForController(sup);
+	assert.equal(await picked(), "switchyard-auto");
+});

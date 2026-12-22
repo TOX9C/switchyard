@@ -7,7 +7,7 @@ import { createBindingCache } from "../../src/routing/bindings.ts";
 import { createUsageTracker } from "../../src/routing/usage.ts";
 import type { Executor } from "../../src/providers/types.ts";
 import { accountId, modelId } from "../../src/domain/ids.ts";
-import { isModelQueueFull, retryDelayMs } from "../../src/pipeline/retry-wait.ts";
+import { isModelQueueFull, pauseAfterAttempt, retryDelayMs } from "../../src/pipeline/retry-wait.ts";
 import { createAccountState, createModelState } from "../../src/domain/state.ts";
 import { loadAccountState, saveAccountState } from "../../src/storage/accounts.ts";
 import { setProviderModelEnabled, syncProviderModels, upsertProvider } from "../../src/storage/providers.ts";
@@ -641,4 +641,63 @@ test("a queue hint longer than the admission budget stops rotation and informs f
 		assert.equal(result.kind === "json" && result.retryAfterSeconds, 30);
 	}
 	assert.equal(executor.calls.length, 1);
+});
+
+test("a pause counts the time the attempt already spent failing", () => {
+	assert.equal(pauseAfterAttempt(8_000, 0), 8_000);
+	assert.equal(pauseAfterAttempt(8_000, 5_000), 3_000);
+	assert.equal(pauseAfterAttempt(15_000, 15_000), 1_000);
+	assert.equal(pauseAfterAttempt(0, 0), 0);
+});
+
+test("a dropped connection retries the same key without benching it", async (t) => {
+	for (const provider of ["nvidia", "codex"]) {
+		const executor = stubExecutor(provider, () => {
+			if (executor.calls.length <= 2) throw new TypeError("fetch failed", { cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }) });
+			return jsonUpstream(chatCompletion());
+		});
+		const h = harness(t, executor);
+		for (const id of ["a", "b"]) addAccount(h.db, h.secrets, { id, provider });
+		const result = await h.pipeline.handleJson(input("openai-chat", chatBody(`${provider}/test-model`)));
+		assert.equal(result.kind === "json" && result.status, 200);
+		assert.equal(new Set(executor.calls.map((c) => c.account.id)).size, 1);
+		assert.equal(executor.calls.length, 3);
+		assert.equal(loadAccountState(h.db, executor.calls[0].account.id).models.size, 0);
+		const { error_summary } = h.db.prepare("SELECT error_summary FROM call_attempts WHERE ordinal = 0").get() as { error_summary: string };
+		assert.equal(error_summary, "fetch failed (ECONNRESET)");
+	}
+});
+
+test("a Codex overload with a long retry hint is tried again after 15 s", async (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+	const executor = stubExecutor("codex", () => executor.calls.length === 1
+		? jsonUpstream({ error: { message: "Our servers are currently overloaded." } }, { status: 503, headers: { "retry-after": "331" } })
+		: jsonUpstream({ id: "r", status: "completed", output: [] }), { protocol: "openai-responses" });
+	const h = harness(t, executor);
+	addAccount(h.db, h.secrets, { id: "a", provider: "codex" });
+	const pipeline = createPipeline({ ...h.deps, now: () => Date.now() });
+	const pending = pipeline.handleJson(input("openai-responses", { model: "codex/test-model", input: "hi" }));
+	await setImmediate();
+	t.mock.timers.tick(14_999);
+	await setImmediate();
+	assert.equal(executor.calls.length, 1);
+	t.mock.timers.tick(1);
+	const result = await pending;
+	assert.equal(result.kind === "json" && result.status, 200);
+	assert.equal(executor.calls.length, 2);
+});
+
+test("a model the endpoint does not have fails at once instead of trying every key", async (t) => {
+	for (const [status, body, attempts] of [
+		[404, "404 page not found", 1],
+		[410, JSON.stringify({ title: "Gone", detail: "The model has reached its end of life" }), 1],
+		[404, JSON.stringify({ detail: "Function not found for account" }), 3],
+	] as const) {
+		const executor = stubExecutor("nvidia", () => ({ status, headers: new Headers(), body: new Response(body).body }));
+		const h = harness(t, executor, 500);
+		for (const id of ["a", "b", "c"]) addAccount(h.db, h.secrets, { id, provider: "nvidia" });
+		const result = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+		assert.equal(result.kind === "json" && result.status, status);
+		assert.equal(executor.calls.length, attempts, body);
+	}
 });

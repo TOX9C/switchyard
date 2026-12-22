@@ -33,7 +33,7 @@ export async function main(): Promise<void> {
 	verifyStoredKey(db, secrets);
 	const supervisor = createMihomoSupervisor({ dataDir: config.dataDir });
 	const settings = createEgressSettings({ db, secrets, supervisor });
-	const egress = createEgressRouter({ routes: settings.routes, nodes: supervisor.nodes });
+	const egress = createEgressRouter({ routes: settings.routes, nodes: supervisor.nodes, onNodesFailure: supervisor.recheckNodes });
 	const executors = createExecutors(db, [
 		createAntigravityExecutor({ fetch: egress.oauthFetchFor("antigravity") }),
 		createClaudeCodeExecutor({ fetch: egress.oauthFetchFor("claude-code") }),

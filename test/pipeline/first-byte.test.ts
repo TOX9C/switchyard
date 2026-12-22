@@ -9,6 +9,8 @@ import { readCall } from "../../src/logs/rows.ts";
 import { credentialFor } from "../../src/credentials/store.ts";
 import { putSetting } from "../../src/storage/settings.ts";
 import { directFetch } from "../../src/net/egress.ts";
+import { firstByteTimeoutMs } from "../../src/pipeline/deps.ts";
+import { providerId } from "../../src/domain/ids.ts";
 import {
 	addAccount,
 	chatBody,
@@ -321,3 +323,12 @@ for (const media of [false, true]) {
 		assert.match(call?.attempts[0]?.errorSummary ?? "", /stalled/);
 	});
 }
+
+test("NVIDIA streams default to a shorter first-byte limit that the setting overrides", (t) => {
+	const { db } = makeHarness(t, []);
+	assert.equal(firstByteTimeoutMs(db, providerId("nvidia")), 180_000);
+	assert.equal(firstByteTimeoutMs(db, providerId("codex")), 300_000);
+	assert.equal(firstByteTimeoutMs(db), 300_000);
+	putSetting(db, "routing.firstByteTimeoutMs", 240_000);
+	assert.equal(firstByteTimeoutMs(db, providerId("nvidia")), 240_000);
+});

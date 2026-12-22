@@ -187,3 +187,44 @@ test("createProxyConnectAgent tunnels ws WebSocket connections through an HTTP C
 	assert.deepEqual(proxy.seen, [`127.0.0.1:${wsPort}`]);
 	assert.deepEqual(proxy.auth, [`Basic ${Buffer.from("bob:pass").toString("base64")}`]);
 });
+
+test("direct and proxied connections are reused after several idle seconds", async (t) => {
+	const { url: proxyUrl } = await fakeProxy(t);
+	const router = createEgressRouter({
+		routes: () => new Map<string, EgressRoute>([["proxied", { kind: "proxy", proxyUrl }]]),
+		nodes: () => ({ kind: "unavailable", reason: "unused" }),
+	});
+	await Promise.all(["direct", "proxied"].map(async (provider) => {
+		const ports: Array<number | undefined> = [];
+		const server = createServer((req, res) => { ports.push(req.socket.remotePort); res.end("ok"); });
+		// No Keep-Alive hint, like the real upstreams.
+		server.keepAliveTimeout = 0;
+		const url = `http://127.0.0.1:${await listen(t, server)}`;
+		for (const idleMs of [6_000, 0]) {
+			await (await router.fetchFor(provider)(url, { ...init(), signal: AbortSignal.timeout(20_000) })).text();
+			await new Promise((resolve) => setTimeout(resolve, idleMs));
+		}
+		assert.equal(ports.length, 2);
+		assert.equal(ports[0], ports[1], provider);
+	}));
+});
+
+test("only a failed connection through the nodes asks for a node recheck", async (t) => {
+	const upstream = await fakeUpstream(t);
+	const proxy = await fakeProxy(t);
+	let rechecks = 0;
+	let nodesUrl = "http://127.0.0.1:1";
+	const egress = createEgressRouter({
+		routes: () => new Map<string, EgressRoute>([["nvidia", { kind: "nodes" }], ["custom", { kind: "proxy", proxyUrl: "http://127.0.0.1:1" }]]),
+		nodes: () => ({ kind: "ready", proxyUrl: nodesUrl }),
+		onNodesFailure: () => { rechecks++; },
+	});
+	await assert.rejects(egress.fetchFor("nvidia")(`${upstream}/a`, init()), /fetch failed/);
+	assert.equal(rechecks, 1);
+	await assert.rejects(egress.fetchFor("custom")(`${upstream}/a`, init()), /fetch failed/);
+	await assert.rejects(egress.fetchFor("codex")("http://127.0.0.1:1/a", init()), /fetch failed/);
+	await assert.rejects(egress.fetchFor("nvidia")(`${upstream}/a`, { ...init(), signal: AbortSignal.abort() }));
+	nodesUrl = proxy.url;
+	assert.equal(await (await egress.fetchFor("nvidia")(`${upstream}/a`, init())).text(), "hit /a");
+	assert.equal(rechecks, 1);
+});

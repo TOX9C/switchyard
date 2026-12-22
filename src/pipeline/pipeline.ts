@@ -229,7 +229,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				},
 				flush: () => sink.flush?.(),
 			};
-			const fbTimeoutMs = deps.firstByteTimeoutMs ?? firstByteTimeoutMs(db);
+			const fbTimeoutMs = deps.firstByteTimeoutMs ?? firstByteTimeoutMs(db, prepared.parsed.provider);
 			const kaMs = deps.keepAliveMs ?? KEEP_ALIVE_MS;
 			const idleMs = deps.streamIdleTimeoutMs ?? streamIdleTimeoutMs(db);
 			let replaysLeft = MAX_STREAM_REPLAYS;

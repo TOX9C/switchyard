@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -175,4 +175,42 @@ test("selectNode pins an exact node live without restarting and restores it acro
 
 	await sup.selectNode(null);
 	assert.equal((await sup.readNodes()).current, "test-node");
+});
+
+test("Auto overrides a node pick that mihomo restored from its own cache", async (t) => {
+	const { sup, dataDir } = await supervisor(t);
+	mkdirSync(join(dataDir, "mihomo"), { recursive: true });
+	writeFileSync(join(dataDir, "mihomo", "cached-pick"), "second-node");
+	await sup.apply({ ...SETTINGS, selectedNode: null });
+	await until(sup, (s) => s.status === "running" && sup.nodes().kind === "ready");
+	assert.equal((await sup.readNodes()).current, "test-node");
+});
+
+test("recheckNodes probes the nodes at once, and only once for a burst of failures", async (t) => {
+	let clock = 0;
+	const { sup, dataDir } = await supervisor(t, { now: () => clock });
+	const probes = () => existsSync(join(dataDir, "mihomo", "probes")) ? readFileSync(join(dataDir, "mihomo", "probes"), "utf8").length : 0;
+	const probed = async (count: number) => {
+		for (let i = 0; i < 200 && probes() < count; i++) await new Promise((r) => setTimeout(r, 10));
+		assert.equal(probes(), count);
+	};
+	sup.recheckNodes(); // not running yet: nothing to probe
+	await sup.apply(SETTINGS);
+	await until(sup, (s) => s.status === "running");
+	for (let i = 0; i < 5; i++) sup.recheckNodes();
+	await probed(1);
+	clock += 5_000;
+	sup.recheckNodes();
+	await probed(2);
+});
+
+test("Auto is asked again when it still says no node although one is up", async (t) => {
+	const { sup, dataDir } = await supervisor(t);
+	mkdirSync(join(dataDir, "mihomo"), { recursive: true });
+	writeFileSync(join(dataDir, "mihomo", "stale-auto"), "");
+	await sup.apply(SETTINGS);
+	await until(sup, (s) => s.status === "running");
+	const deadline = Date.now() + 2_000;
+	while (sup.nodes().kind !== "ready" && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+	assert.equal(sup.nodes().kind, "ready");
 });

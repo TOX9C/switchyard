@@ -59,3 +59,18 @@ test("NVIDIA ASR delegates to its gRPC adapter instead of HTTP", async () => {
 	assert.equal(calls.length, 0);
 	assert.deepEqual(JSON.parse(await readBody(response)), { text: "hello" });
 });
+
+test("NVIDIA chat sends one reasoning field per message", async () => {
+	const { fetchFn, calls } = stubFetch(() => streamResponse("{}"));
+	const messages = [
+		{ role: "user", content: "hi", reasoning: "kept" },
+		{ role: "assistant", content: "a", reasoning: "same", reasoning_content: "same" },
+		{ role: "assistant", content: "b", reasoning: "only here", reasoning_content: null },
+	];
+	await createNvidiaExecutor({ fetchFn }).execute(testCall({ body: { model: "m", messages } }), testContext());
+	assert.deepEqual(JSON.parse(calls[0]!.init.body ?? "{}").messages, [
+		{ role: "user", content: "hi", reasoning: "kept" },
+		{ role: "assistant", content: "a", reasoning_content: "same" },
+		{ role: "assistant", content: "b", reasoning_content: "only here" },
+	]);
+});

@@ -23,6 +23,37 @@ export function isModelQueueFull(outcome: AttemptOutcome): boolean {
 	return outcome.kind === "http" && outcome.status === 503 && QUEUE_FULL.test(outcome.bodyText);
 }
 
+// OpenAI rejects Codex turns as overloaded with a retry hint of about 330 s,
+// but the overload is short: of 2,500 prod attempts within a minute of one
+// (2026-12-15..22), 67-85% succeeded after 5-15 s. Sleeping out the hint cost
+// those calls about four times longer than the overloads did. Only the bench is
+// capped; a client that gets the error still sees OpenAI's own retry-after.
+export const CODEX_OVERLOAD_BENCH_MS = 15_000;
+
+export function withCodexOverloadBench(outcome: AttemptOutcome): AttemptOutcome {
+	if (outcome.kind !== "http" || outcome.status !== 503) return outcome;
+	return { ...outcome, retryAfterMs: Math.min(outcome.retryAfterMs || CODEX_OVERLOAD_BENCH_MS, CODEX_OVERLOAD_BENCH_MS) };
+}
+
+// fetch rejects this way when no HTTP response arrived: DNS, connect, proxy
+// CONNECT, TLS or a reset. That is the route's fault, never the key's.
+export function isTransportFailure(error: unknown): error is TypeError {
+	return error instanceof TypeError && error.message === "fetch failed";
+}
+
+export function transportMessage(error: TypeError): string {
+	const { cause } = error;
+	const code = typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
+	return typeof code === "string" ? `${error.message} (${code})` : error.message;
+}
+
+// The endpoint has no such model, so every other key gets the same answer.
+// NVIDIA's gateway sends this bare 404; any other 404 may be about the key.
+export function isMissingModel(provider: string, outcome: AttemptOutcome): boolean {
+	return outcome.kind === "http" && (outcome.status === 410 ||
+		(provider === "nvidia" && outcome.status === 404 && outcome.bodyText.trim() === "404 page not found"));
+}
+
 export function isCodexAudioRejection(bodyText: string, request: unknown): boolean {
 	const error = rec(parseJson(bodyText)?.error);
 	if (error.type !== "invalid_request_error" || error.code !== "invalid_value" || error.param !== "input" ||
@@ -38,6 +69,16 @@ export function isCodexAudioRejection(bodyText: string, request: unknown): boole
 export function retryDelayMs(retry: number, rng: () => number = Math.random): number {
 	const step = Math.min(BACKOFF_BASE_MS * 2 ** retry, BACKOFF_MAX_MS);
 	return Math.round(step * (0.5 + 0.5 * rng()));
+}
+
+// Counts the time an attempt already spent failing toward its pause. NVIDIA
+// holds a request in its queue for 15 s before rejecting it, and waiting longer
+// did not help: 41% of retries succeeded after 1.7 s and 30% after 13.6 s
+// (2026-12-15..22). An instant rejection still backs off in full.
+const MIN_PAUSE_MS = 1_000;
+
+export function pauseAfterAttempt(step: number, elapsedMs: number): number {
+	return Math.max(Math.min(step, MIN_PAUSE_MS), step - elapsedMs);
 }
 
 // Resolves after ms, or early when signal aborts. Streaming callers pass

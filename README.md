@@ -268,6 +268,16 @@ binary. For native runs, use v1.19.32 or newer via `PATH` or `SWITCHYARD_MIHOMO_
   suitable nodes are unavailable, requests fail instead of falling back to a
   direct connection.
 
+- Auto uses the node that reaches NVIDIA fastest, probed every 60 s and again as
+  soon as a request cannot get through. A pinned node is never switched for you.
+- That probe measures the connection, not how fast a model answers, which depends
+  on the node's region. Use the include filter to admit only regions that answer
+  quickly. On 2026-12-23 GLM 5.3 Flash started in 1-3 s from Taiwan, California,
+  Hong Kong and Australia, and gave no answer from any European node tested.
+
+An NVIDIA stream that stays silent for 5 s is also sent to a second key. The
+first answer wins, and the call log lists the other as "Another key answered first".
+
 Mihomo's HTTP proxy and authenticated controller bind only to `127.0.0.1`.
 Docker runs Switchyard and mihomo as the unprivileged `node` user and requires
 no extra capabilities or privileges; the supplied Compose files publish the
