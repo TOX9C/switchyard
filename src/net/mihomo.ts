@@ -44,6 +44,8 @@ export type MihomoSupervisor = {
 	selectNode(name: string | null): Promise<void>;
 	stop(): Promise<void>;
 	readNodes(probe?: boolean): Promise<NodesView>;
+	// Probes every node now, so Auto leaves a node that just failed.
+	recheckNodes(): void;
 	// GET on mihomo's loopback controller; throws unless running.
 	controller(path: string, timeoutMs?: number): Promise<unknown>;
 };
@@ -54,6 +56,10 @@ const NO_SUBSCRIPTION = "no subscription configured";
 // A run this long resets the restart backoff.
 const STABLE_RUN_MS = 30_000;
 const NODE_REFRESH_MS = 3_000;
+// Requests fail while no node is ready, so look more often until one is.
+const NODE_WAIT_MS = 250;
+// Parallel calls fail together when a node drops; one probe answers them all.
+const RECHECK_GAP_MS = 5_000;
 const LOOPBACK = new Agent();
 
 export function resolveMihomoBin(env: NodeJS.ProcessEnv = process.env): string {
@@ -98,8 +104,11 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 	let pending = Promise.resolve();
 	let nodeReady = false;
 	let readinessVersion = 0;
+	let recheckedAt = -Infinity;
 	let desiredNode: string | null = null;
-	let appliedDesired: string | null = null;
+	// The pick mihomo last accepted; undefined until this child has one. mihomo
+	// restores its own cached pick on start, so Auto (null) must be sent too.
+	let appliedDesired: string | null | undefined;
 
 	const controller = async (path: string, timeoutMs = 5_000): Promise<unknown> => {
 		const res = await localFetch(`http://127.0.0.1:${controllerPort}${path}`, {
@@ -115,19 +124,23 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 		return res.json();
 	};
 
-	const putSelection = async (name: string | null, timeoutMs = 5_000): Promise<void> => {
-		const target = name ?? AUTO_NODES_GROUP;
-		const res = await localFetch(`http://127.0.0.1:${controllerPort}/proxies/${encodeURIComponent(NODES_GROUP)}`, {
-			method: "PUT",
+	const changeGroup = async (method: "PUT" | "DELETE", group: string, body: unknown, timeoutMs: number): Promise<void> => {
+		const res = await localFetch(`http://127.0.0.1:${controllerPort}/proxies/${encodeURIComponent(group)}`, {
+			method,
 			dispatcher: LOOPBACK,
 			headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
-			body: JSON.stringify({ name: target }),
+			body: JSON.stringify(body),
 			redirect: "error",
 			signal: AbortSignal.timeout(timeoutMs),
 		});
 		await res.body?.cancel();
 		if (!res.ok) throw new MihomoControllerError(res.status);
 	};
+	const putSelection = (name: string | null, timeoutMs = 5_000): Promise<void> =>
+		changeGroup("PUT", NODES_GROUP, { name: name ?? AUTO_NODES_GROUP }, timeoutMs);
+	// mihomo keeps Auto's answer for 10 s, even "no node" from before any had
+	// loaded. Clearing its pick makes it choose again now.
+	const repickAuto = (): Promise<void> => changeGroup("DELETE", AUTO_NODES_GROUP, {}, 2_000);
 
 	const fail = (error: string): void => {
 		state = { status: "failed", error, at: now() };
@@ -150,9 +163,14 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 			let ready = false;
 			try {
 				let view = await readNodes(controller);
-				if (desiredNode !== null && appliedDesired !== desiredNode && view.nodes.some((node) => node.name === desiredNode)) {
-					await putSelection(desiredNode, 2_000);
-					appliedDesired = desiredNode;
+				const wanted = desiredNode;
+				if (appliedDesired !== wanted && (wanted === null || view.nodes.some((node) => node.name === wanted))) {
+					await putSelection(wanted, 2_000);
+					appliedDesired = wanted;
+					view = await readNodes(controller);
+				}
+				if (view.current === null && wanted === null && view.nodes.some((node) => node.alive && node.delayMs !== null)) {
+					await repickAuto();
 					view = await readNodes(controller);
 				}
 				ready = view.current !== null;
@@ -160,7 +178,7 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 			if (child !== proc) return;
 			// Preserve a newer on-demand status read if the UI finished one while polling.
 			if (version === readinessVersion) nodeReady = ready;
-			await sleep(NODE_REFRESH_MS, undefined, { ref: false });
+			await sleep(nodeReady ? NODE_REFRESH_MS : NODE_WAIT_MS, undefined, { ref: false });
 		}
 	};
 
@@ -188,15 +206,12 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 					|| !("port" in config) || config.port !== mixedPort) {
 					throw new Error("mihomo HTTP proxy is not ready");
 				}
-				if (desiredNode !== null) {
-					try {
-						await putSelection(desiredNode, 2_000);
-						appliedDesired = desiredNode;
-					} catch {
-						appliedDesired = null;
-					}
-				} else {
-					appliedDesired = null;
+				const wanted = desiredNode;
+				try {
+					await putSelection(wanted, 2_000);
+					appliedDesired = wanted;
+				} catch {
+					appliedDesired = undefined; // watchNodes tries again
 				}
 				state = { status: "running", pid: proc.pid };
 				void watchNodes(proc);
@@ -282,7 +297,7 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 	const applyConfig = async (settings: MihomoSettings | null): Promise<boolean> => {
 		state = { status: "starting" };
 		desiredNode = settings?.selectedNode ?? null;
-		appliedDesired = null;
+		appliedDesired = undefined;
 		await halt();
 		failures = 0;
 		try {
@@ -306,6 +321,17 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 		return true;
 	};
 
+	const readNodesNow = async (probe: boolean): Promise<NodesView> => {
+		const proc = child;
+		if (state.status !== "running" || proc === null) throw new Error("mihomo is not running");
+		const view = await (probe ? testNodes : readNodes)(controller);
+		if (child === proc) {
+			readinessVersion += 1;
+			nodeReady = view.current !== null;
+		}
+		return view;
+	};
+
 	return {
 		state: () => state,
 		nodes() {
@@ -327,7 +353,7 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 			const proc = child;
 			if (state.status !== "running" || proc === null) {
 				desiredNode = name;
-				appliedDesired = null;
+				appliedDesired = undefined;
 				return;
 			}
 			await putSelection(name);
@@ -343,15 +369,11 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 			state = { status: "off", reason: "Switchyard is shutting down" };
 			await halt();
 		}),
-		async readNodes(probe = false) {
-			const proc = child;
-			if (state.status !== "running" || proc === null) throw new Error("mihomo is not running");
-			const view = await (probe ? testNodes : readNodes)(controller);
-			if (child === proc) {
-				readinessVersion += 1;
-				nodeReady = view.current !== null;
-			}
-			return view;
+		readNodes: (probe = false) => readNodesNow(probe),
+		recheckNodes() {
+			if (state.status !== "running" || now() - recheckedAt < RECHECK_GAP_MS) return;
+			recheckedAt = now();
+			readNodesNow(true).catch(() => {}); // the 60 s probe still runs
 		},
 		controller(path, timeoutMs) {
 			if (state.status !== "running") return Promise.reject(new Error("mihomo is not running"));

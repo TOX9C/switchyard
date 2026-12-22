@@ -16,14 +16,14 @@ import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
 import type { Selector } from "../routing/selector.ts";
 import { redactDiagnostic } from "../credentials/redact.ts";
-import type { Credential, UpstreamCall } from "../providers/types.ts";
+import type { Credential, UpstreamCall, UpstreamResponse } from "../providers/types.ts";
 import { classify } from "../accounts/classify.ts";
 import { blockReason } from "../accounts/blocked.ts";
-import { createAttemptScope } from "./attempt.ts";
+import { createAttemptScope, type AttemptScope } from "./attempt.ts";
 import { withTruncationNote } from "./continuation.ts";
 import { withoutRepeatedAssistantText } from "./repetition.ts";
 import { finishCall } from "./finish.ts";
-import { firstByteTimeoutMs, MAX_ATTEMPTS, maxConcurrent, streamIdleTimeoutMs, type PipelineDeps } from "./deps.ts";
+import { firstByteTimeoutMs, MAX_ATTEMPTS, maxConcurrent, raceAfterMs, streamIdleTimeoutMs, type PipelineDeps } from "./deps.ts";
 import { retryAfterMs, upstreamErrorMessage } from "./errors.ts";
 import {
 	enabledAccountCount,
@@ -34,8 +34,12 @@ import {
 	type PipelineInput,
 	type Prepared,
 } from "./prepare.ts";
+import { raceLanes, type LaneResult } from "./race.ts";
 import type { PipelineTimings } from "./timings.ts";
-import { isCodexAudioRejection, isModelQueueFull, type ModelBackoff, RETRY_BUDGET_MS, retryDelayMs, waitForRetry } from "./retry-wait.ts";
+import {
+	isCodexAudioRejection, isMissingModel, isModelQueueFull, isTransportFailure, type ModelBackoff, pauseAfterAttempt,
+	RETRY_BUDGET_MS, retryDelayMs, transportMessage, waitForRetry, withCodexOverloadBench,
+} from "./retry-wait.ts";
 import { KEEP_ALIVE_MS, readAllText } from "./stream.ts";
 import { checkpointAudio, recoverAudio } from "./astra-audio.ts";
 import {
@@ -293,6 +297,172 @@ export async function runAttempts(options: {
 		return input.signal.aborted ? "cancelled" : retryNow() >= deadline ? "over" : "resumed";
 	};
 
+	type Finished = Exclude<AttemptOutcome, { kind: "cancelled" }>;
+	// One key's try at the request. A race holds two of these.
+	type Attempt = {
+		account: Account;
+		startedAt: number;
+		redact: (text: string) => string;
+		loadedSecret: () => Account["secret"] | undefined;
+		status: () => number | null;
+		timedOutWaitingForCredential: () => boolean;
+		// Resolves with the body text already read when the answer is an error.
+		execute: (signal: AbortSignal) => Promise<{ response: UpstreamResponse; errorText: string | null }>;
+	};
+	const openAttempt = (account: Account, scope: AttemptScope, upstreamCall: UpstreamCall): Attempt => {
+		let loadedSecret: Account["secret"] | undefined;
+		let timedOutWaitingForCredential = false;
+		let credential: Credential | undefined;
+		let status: number | null = null;
+		return {
+			account,
+			startedAt: now(),
+			loadedSecret: () => loadedSecret,
+			status: () => status,
+			timedOutWaitingForCredential: () => timedOutWaitingForCredential,
+			redact(text) {
+				// A follow-up WebSocket turn reuses the authenticated connection
+				// without invoking ctx.credential(). Only open its version on error.
+				if (credential === undefined && socket?.accountSecret) {
+					try {
+						credential = parseCredential(deps.secrets.open(socket.accountSecret), account.id);
+					} catch {
+						return "Codex WebSocket request failed";
+					}
+				}
+				return redactDiagnostic(text, credential);
+			},
+			async execute(signal) {
+				const loadCredential = credentialFor(
+					{
+						db,
+						secrets: deps.secrets,
+						now,
+						fetch: deps.oauthFetch ?? deps.oauthFetchFor?.(account.provider),
+						onVersion: (secret) => { loadedSecret = secret; },
+					},
+					account,
+					signal,
+				);
+				const response = await executor.execute(upstreamCall, {
+					account,
+					...(socket === undefined ? {} : { currentAccount: () => getAccount(db, account.id), loadedSecret: () => loadedSecret }),
+					async credential(reason?: "unauthorized") {
+						try {
+							credential = await loadCredential(reason);
+							return credential;
+						} catch (error) {
+							if (error instanceof CredentialTimeoutError || (scope.timeoutMessage !== null && error === scope.signal.reason)) {
+								timedOutWaitingForCredential = true;
+							}
+							if (
+								error instanceof EgressUnavailableError ||
+								error instanceof InvalidGrantError ||
+								error instanceof OAuthTokenError ||
+								timedOutWaitingForCredential
+							) throw error;
+							throw new Error("Credential update failed");
+						}
+					},
+					signal,
+				});
+				status = response.status;
+				if (status >= 200 && status < 300) return { response, errorText: null };
+				return { response, errorText: response.body === null ? "" : await readAllText(response.body, signal, ERROR_BODY_LIMIT) };
+			},
+		};
+	};
+	const httpOutcome = (response: UpstreamResponse, bodyText: string): Finished => ({
+		kind: "http",
+		status: response.status,
+		retryAfterMs: retryAfterMs(response.headers, now()),
+		bodyText,
+		upstreamResponse: null,
+	});
+	// Redacts, benches and records one attempt that reached an outcome.
+	const settleAttempt = (attempt: Attempt, raw: Finished, options: { endedAt: number; status: number | null; keyBlameless: boolean }) => {
+		const { account } = attempt;
+		let outcome = raw;
+		// Codex accounts can advertise the same audio model but disagree at inference.
+		const audioRejected = provider === "codex" && !socket && options.status === 400 && outcome.kind === "http" &&
+			isCodexAudioRejection(outcome.bodyText, upstreamBody);
+		if (audioRejected) rejectedAudio.add(account.id);
+		const requestError =
+			outcome.kind === "http" &&
+			(REQUEST_SCOPED.has(outcome.status) || isMissingModel(provider, outcome) ||
+				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
+		// The queue is the model's, not the key's: do not bench the key.
+		const queueFull = provider === "nvidia" && isModelQueueFull(outcome);
+		if (queueFull) timings.queueRejections++;
+
+		if (outcome.kind === "http") {
+			// Do not store arbitrary response bodies on the error path.
+			const diagnostic = attempt.redact(upstreamErrorMessage(outcome.bodyText, outcome.status));
+			const bodyText = diagnostic.length > 500 ? diagnostic.slice(0, 500) + "…" : diagnostic;
+			outcome = { ...outcome, bodyText, upstreamResponse: { status: outcome.status, message: bodyText } };
+		} else if (outcome.kind === "network") {
+			outcome = { ...outcome, message: attempt.redact(outcome.message) };
+		} else if (outcome.kind === "stream_truncated") {
+			outcome = { ...outcome, summary: attempt.redact(outcome.summary) };
+		}
+
+		const version = socket?.accountSecret ?? attempt.loadedSecret() ?? account.secret;
+		// A credential deadline says nothing about model availability.
+		const benched = requestError || queueFull || options.keyBlameless || attempt.timedOutWaitingForCredential()
+			? null : applyOutcome(provider === "codex" ? withCodexOverloadBench(outcome) : outcome, account, version);
+		if (artifactAttempts.length < MAX_ARTIFACT_ATTEMPTS) {
+			artifactAttempts.push({
+				upstreamRequest: astraAudioGuardTarget ? capture(upstreamBody, true) : initialUpstreamArtifact,
+				upstreamResponse: capture(outcomeArtifact(outcome)),
+			});
+		}
+		deps.recorder.addAttempt(call.id, {
+			accountId: account.id,
+			accountLabel: account.label,
+			startedAt: attempt.startedAt,
+			endedAt: options.endedAt,
+			status: outcomeStatus(outcome, options.status),
+			failure: outcomeFailure(outcome),
+			errorSummary: outcomeSummary(outcome),
+			benched,
+		});
+		return { outcome, audioRejected, requestError, queueFull };
+	};
+	// The key a race did not keep: aborted (null), or failed while the other ran on.
+	const settleLoser = (attempt: Attempt, scope: AttemptScope, result: LaneResult<Awaited<ReturnType<Attempt["execute"]>>> | null): void => {
+		options.usage?.noteFinish(attempt.account.id);
+		const endedAt = now();
+		const status = attempt.status();
+		if (result?.ok) {
+			const { response, errorText } = result.value;
+			settleAttempt(attempt, httpOutcome(response, errorText ?? ""), { endedAt, status, keyBlameless: false });
+		} else if (result !== null) {
+			const { error } = result;
+			const lost = isTransportFailure(error);
+			settleAttempt(attempt, { kind: "network", message: lost ? transportMessage(error) : message(error) },
+				{ endedAt, status, keyBlameless: lost || error instanceof EgressUnavailableError });
+		} else if (scope.timeoutMessage !== null && !input.signal.aborted) {
+			settleAttempt(attempt, { kind: "network", message: scope.timeoutMessage }, { endedAt, status, keyBlameless: false });
+		} else {
+			deps.recorder.addAttempt(call.id, {
+				accountId: attempt.account.id, accountLabel: attempt.account.label, startedAt: attempt.startedAt,
+				endedAt, status, failure: null, errorSummary: input.signal.aborted ? null : "Another key answered first", benched: null,
+			});
+		}
+	};
+	const raceDelay = stream && socket === undefined && !media ? deps.raceAfterMs ?? raceAfterMs(provider) : null;
+	const pickSecond = (first: Account): Account | null => {
+		if (!providerEnabled(db, provider) || !providerModelEnabled(db, provider, model) ||
+			(getProvider(db, provider)?.configRevision ?? null) !== prepared.providerRevision) return null;
+		const all = loadCandidates(db, provider, model);
+		const pick = resolve({
+			sessionId: null, provider, model, candidates: all,
+			attempted: new Set([...attempted, first.id]),
+			slotFull, deferBinding: true, now: now(), rebindOn: "any", selector, bindings: deps.bindings,
+		});
+		return pick.accountId === null ? null : findAccount(all, pick.accountId);
+	};
+
 	let useInitialCandidates = true;
 	for (;;) {
 		if (input.signal.aborted || (budget === 0 ? attempts >= maxAttempts : retryNow() >= deadline)) break;
@@ -403,15 +573,14 @@ export async function runAttempts(options: {
 
 		slotKeepAliveAt = undefined;
 		retryRoundAt = undefined;
-		const account = findAccount(all, pick.accountId);
-		if (account === null) break;
+		const picked = findAccount(all, pick.accountId);
+		if (picked === null) break;
 		if (budget > 0 && retryNow() >= deadline) break;
 		if (input.signal.aborted) return cancelled(lastAccount);
 		pick.commitBinding?.();
 		sticky ??= pick.tag;
-		attempted.add(account.id);
-		lastAccount = account;
-		options.usage?.notePick(account.id, at);
+		attempted.add(picked.id);
+		options.usage?.notePick(picked.id, at);
 
 		const upstreamCall: UpstreamCall = {
 			protocol: upstreamProtocol,
@@ -431,100 +600,65 @@ export async function runAttempts(options: {
 			keepAlive: options.keepAlive,
 			stream,
 		});
-		let loadedSecret: Account["secret"] | undefined;
-		let timedOutWaitingForCredential = false;
-		let credential: Credential | undefined;
-		const redact = (text: string) => {
-			// A follow-up WebSocket turn reuses the authenticated connection
-			// without invoking ctx.credential(). Only open its version on error.
-			if (credential === undefined && socket?.accountSecret) {
-				try {
-					credential = parseCredential(deps.secrets.open(socket.accountSecret), account.id);
-				} catch {
-					return "Codex WebSocket request failed";
-				}
-			}
-			return redactDiagnostic(text, credential);
-		};
-		const loadCredential = credentialFor(
-			{
-				db,
-				secrets: deps.secrets,
-				now,
-				fetch: deps.oauthFetch ?? deps.oauthFetchFor?.(account.provider),
-				onVersion: (secret) => { loadedSecret = secret; },
-			},
-			account,
-			scope.signal,
-		);
-		const ctx = {
-			account,
-			...(socket === undefined ? {} : { currentAccount: () => getAccount(db, account.id), loadedSecret: () => loadedSecret }),
-			async credential(reason?: "unauthorized") {
-				try {
-					credential = await loadCredential(reason);
-					return credential;
-				} catch (error) {
-					if (error instanceof CredentialTimeoutError || (scope.timeoutMessage !== null && error === scope.signal.reason)) {
-						timedOutWaitingForCredential = true;
-					}
-					if (
-						error instanceof EgressUnavailableError ||
-						error instanceof InvalidGrantError ||
-						error instanceof OAuthTokenError ||
-						timedOutWaitingForCredential
-					) throw error;
-					throw new Error("Credential update failed");
-				}
-			},
-			signal: scope.signal,
-		};
-
-		const attemptStart = now();
+		let attempt = openAttempt(picked, scope, upstreamCall);
 		let outcome: AttemptOutcome;
 		let responseStatus: number | null = null;
 		// Nodes egress is down for this provider: no key is at fault and no
 		// other key can get out either, so the request fails as it stands.
 		let egressDown = false;
+		let transportFailed = false;
 		let processingStream = false;
 		try {
-			const response = await scope.execute(() => executor.execute(upstreamCall, ctx));
+			const { response, errorText } = await scope.execute(async () => {
+				if (raceDelay === null) return attempt.execute(scope.signal);
+				const settled = await raceLanes({
+					first: attempt,
+					second: () => {
+						const other = pickSecond(picked);
+						if (other === null) return null;
+						options.usage?.notePick(other.id, now());
+						timings.races++;
+						return openAttempt(other, scope, upstreamCall);
+					},
+					afterMs: raceDelay,
+					signal: scope.signal,
+					run: (lane, signal) => lane.execute(signal),
+					decisive: (answer) => answer.errorText === null || REQUEST_SCOPED.has(answer.response.status),
+					onLoser: (lane, result) => settleLoser(lane, scope, result),
+					discard: (answer) => void answer.response.body?.cancel().catch(() => {}),
+				});
+				attempt = settled.lane;
+				if (!settled.result.ok) throw settled.result.error;
+				return settled.result.value;
+			});
 			responseStatus = response.status;
-			timings.observe("upstreamHeaders", now() - attemptStart);
-			if (response.status < 200 || response.status >= 300) {
-				const text =
-					response.body === null
-						? ""
-						: await readAllText(response.body, scope.signal, ERROR_BODY_LIMIT);
+			timings.observe("upstreamHeaders", now() - attempt.startedAt);
+			if (errorText !== null) {
 				scope.markFirstByte();
-				outcome = {
-					kind: "http",
-					status: response.status,
-					retryAfterMs: retryAfterMs(response.headers, now()),
-					bodyText: text,
-					upstreamResponse: null,
-				};
+				outcome = httpOutcome(response, errorText);
 			} else {
 				const onBodyProgress = bodyIdleMs === undefined ? undefined : scope.startBodyIdle(bodyIdleMs);
 				processingStream = stream;
 				outcome = await exec({
 					upstream: response,
-					account,
+					account: attempt.account,
 					signal: scope.signal,
-					redact,
+					redact: attempt.redact,
 					onClientEvent,
 					onFirstByte: scope.markFirstByte,
 					onBodyProgress,
 				});
 			}
 		} catch (error) {
+			const { account } = attempt;
+			responseStatus = attempt.status();
 			if (input.signal.aborted) {
 				outcome = { kind: "cancelled" };
 			} else if ((processingStream || error instanceof ResponseProcessingError) && scope.timeoutMessage === null) {
 				// Transport read errors are handled inside pumpStream. Exceptions
 				// escaping translation or delivery cannot safely be retried.
 				deps.recorder.addAttempt(call.id, {
-					accountId: account.id, accountLabel: account.label, startedAt: attemptStart,
+					accountId: account.id, accountLabel: account.label, startedAt: attempt.startedAt,
 					endedAt: now(), status: responseStatus, failure: "internal",
 					errorSummary: "Response processing failed", benched: null,
 				});
@@ -536,13 +670,19 @@ export async function runAttempts(options: {
 			} else if (error instanceof EgressUnavailableError) {
 				egressDown = true;
 				outcome = { kind: "network", message: message(error) };
+			} else if (socket === undefined && scope.timeoutMessage === null && isTransportFailure(error)) {
+				transportFailed = true;
+				outcome = { kind: "network", message: transportMessage(error) };
 			} else {
 				outcome = { kind: "network", message: socket === undefined ? message(error) : "Codex WebSocket connection failed" };
 			}
 		} finally {
 			scope.dispose();
-			options.usage?.noteFinish(account.id);
+			options.usage?.noteFinish(attempt.account.id);
 		}
+		// The key whose answer counts, which a race may have changed.
+		const { account } = attempt;
+		lastAccount = account;
 		const attemptEnd = now();
 
 		if (scope.timeoutMessage !== null && !input.signal.aborted) {
@@ -555,7 +695,7 @@ export async function runAttempts(options: {
 			deps.recorder.addAttempt(call.id, {
 				accountId: account.id,
 				accountLabel: account.label,
-				startedAt: attemptStart,
+				startedAt: attempt.startedAt,
 				endedAt: attemptEnd,
 				status: responseStatus,
 				failure: null,
@@ -573,48 +713,9 @@ export async function runAttempts(options: {
 			return { kind: "cancelled" };
 		}
 
-		// Codex accounts can advertise the same audio model but disagree at inference.
-		const audioRejected = provider === "codex" && !socket && responseStatus === 400 && outcome.kind === "http" &&
-			isCodexAudioRejection(outcome.bodyText, upstreamBody);
-		if (audioRejected) rejectedAudio.add(account.id);
-		const requestError =
-			outcome.kind === "http" &&
-			(REQUEST_SCOPED.has(outcome.status) ||
-				/\bno (?:accounts? (?:are |is )?enabled|enabled accounts?)\b/i.test(outcome.bodyText));
-		// The queue is the model's, not the key's: do not bench the key.
-		const queueFull = provider === "nvidia" && isModelQueueFull(outcome);
-
-		if (outcome.kind === "http") {
-			// Do not store arbitrary response bodies on the error path.
-			const diagnostic = redact(upstreamErrorMessage(outcome.bodyText, outcome.status));
-			const bodyText = diagnostic.length > 500 ? diagnostic.slice(0, 500) + "…" : diagnostic;
-			outcome = { ...outcome, bodyText, upstreamResponse: { status: outcome.status, message: bodyText } };
-		} else if (outcome.kind === "network") {
-			outcome.message = redact(outcome.message);
-		} else if (outcome.kind === "stream_truncated") {
-			outcome.summary = redact(outcome.summary);
-		}
-
-		const version = socket?.accountSecret ?? loadedSecret ?? account.secret;
-		// A credential deadline says nothing about model availability.
-		const benched = requestError || queueFull || egressDown || timedOutWaitingForCredential
-			? null : applyOutcome(outcome, account, version);
-		if (artifactAttempts.length < MAX_ARTIFACT_ATTEMPTS) {
-			artifactAttempts.push({
-				upstreamRequest: astraAudioGuardTarget ? capture(upstreamBody, true) : initialUpstreamArtifact,
-				upstreamResponse: capture(outcomeArtifact(outcome)),
-			});
-		}
-		deps.recorder.addAttempt(call.id, {
-			accountId: account.id,
-			accountLabel: account.label,
-			startedAt: attemptStart,
-			endedAt: attemptEnd,
-			status: outcomeStatus(outcome, responseStatus),
-			failure: outcomeFailure(outcome),
-			errorSummary: outcomeSummary(outcome),
-			benched,
-		});
+		const settled = settleAttempt(attempt, outcome, { endedAt: attemptEnd, status: responseStatus, keyBlameless: transportFailed || egressDown });
+		outcome = settled.outcome;
+		const { audioRejected, requestError, queueFull } = settled;
 
 		if (outcome.kind === "success") {
 			finishCall(
@@ -691,12 +792,12 @@ export async function runAttempts(options: {
 		attempts += 1;
 
 		if (socket?.accountId != null) break;
-		if (queueFull) {
+		if (queueFull || transportFailed) {
 			// The key is not at fault, so it may be picked again after a pause.
-			timings.queueRejections++;
+			// Codex caches prompts per account, so staying on it also keeps that cache.
 			const hint = outcome.kind === "http" ? outcome.retryAfterMs ?? 0 : 0;
-			const delay = Math.max(hint, delayFor(pauses));
-			if (queueKey !== null && delay > 0) backoff.defer(queueKey, retryNow() + delay);
+			const delay = Math.max(hint, pauseAfterAttempt(delayFor(pauses), attemptEnd - attempt.startedAt));
+			if (queueFull && queueKey !== null && delay > 0) backoff.defer(queueKey, retryNow() + delay);
 			const waited = await pause(delay);
 			if (waited === "over" && budget > 0) break;
 			if (waited === "cancelled") return cancelled(account);

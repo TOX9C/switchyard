@@ -12,6 +12,7 @@ export class PipelineTimings {
 	};
 	queueRejections = 0;
 	sharedWaits = 0;
+	races = 0;
 
 	observe(stage: keyof PipelineTimings["stages"], elapsed: number): void {
 		const sample = this.stages[stage];

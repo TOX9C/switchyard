@@ -605,7 +605,7 @@ test("an overload after response.created swaps accounts and hides the failed ope
 	assert.deepEqual(sink.events.map((event) => JSON.parse(event.data)), [created, completed]);
 	assert.equal(lastCall(h.db)?.state, "done");
 	const until = loadAccountState(h.db, "acct-a").models.get(modelId("test-model"))?.retryAfter ?? 0;
-	assert.ok(until >= before + 331_000 && until <= Date.now() + 331_000, "the bench follows the server's retry-after");
+	assert.ok(until >= before + 15_000 && until <= Date.now() + 15_000, "the bench is capped well below the server's 331 s hint");
 });
 
 test("an Anthropic client also survives an overload after the response opened", async (t) => {

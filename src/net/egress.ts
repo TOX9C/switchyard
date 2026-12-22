@@ -77,9 +77,13 @@ function oauthFetchVia(dispatcher: Dispatcher): OAuthFetch {
 // Inference owns the header and progress-based body deadlines for direct,
 // nodes, and custom-proxy egress. Undici's default 300 s body timeout would
 // cut long generations before the pipeline's longer idle budget.
-const NO_TIMEOUTS = { headersTimeout: 0, bodyTimeout: 0 } as const;
+//
+// Undici also drops an idle connection after 4 s, so a turn that followed a
+// short pause paid for a new handshake (0.1-0.25 s direct, 1 s or more through nodes).
+// NVIDIA and ChatGPT both reused connections idle for 45 s (2026-12-22).
+const DISPATCHER_OPTIONS = { headersTimeout: 0, bodyTimeout: 0, keepAliveTimeout: 40_000 } as const;
 
-const directDispatcher = new Agent(NO_TIMEOUTS);
+const directDispatcher = new Agent(DISPATCHER_OPTIONS);
 export const directFetch: UpstreamFetch = fetchVia(directDispatcher);
 export const directOAuthFetch: OAuthFetch = oauthFetchVia(directDispatcher);
 
@@ -161,6 +165,8 @@ export type EgressRouterDeps = {
 	// Read on every call, so a Settings or Provider change applies without a restart.
 	routes(): EgressRoutes;
 	nodes(): NodesEndpoint;
+	// Told when a request through the nodes got no HTTP response at all.
+	onNodesFailure?: () => void;
 };
 
 export type EgressRouter = {
@@ -174,7 +180,7 @@ export function createEgressRouter(deps: EgressRouterDeps): EgressRouter {
 	const viaProxy = (proxyUrl: string) => {
 		let entry = dispatchers.get(proxyUrl);
 		if (entry === undefined) {
-			const agent = new ProxyAgent({ uri: proxyUrl, ...NO_TIMEOUTS });
+			const agent = new ProxyAgent({ uri: proxyUrl, ...DISPATCHER_OPTIONS });
 			entry = { upstream: fetchVia(agent), oauth: oauthFetchVia(agent) };
 			dispatchers.set(proxyUrl, entry);
 		}
@@ -193,7 +199,13 @@ export function createEgressRouter(deps: EgressRouterDeps): EgressRouter {
 		fetchFor(provider) {
 			return async (url, init) => {
 				const proxyUrl = proxyFor(provider);
-				return (proxyUrl === null ? directFetch : viaProxy(proxyUrl).upstream)(url, init);
+				if (proxyUrl === null) return directFetch(url, init);
+				try {
+					return await viaProxy(proxyUrl).upstream(url, init);
+				} catch (error) {
+					if (!init.signal.aborted && deps.routes().get(provider)?.kind === "nodes") deps.onNodesFailure?.();
+					throw error;
+				}
 			};
 		},
 		oauthFetchFor(provider) {

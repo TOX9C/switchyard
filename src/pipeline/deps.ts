@@ -20,6 +20,10 @@ export const DEFAULT_SESSION_TTL_MS = 30 * 60_000;
 // NVIDIA queues some models (Kimi K3.1 Pro) for about 90 s before the first
 // byte, so the limit must sit well above that. CLIProxyAPI sets none at all.
 export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 300_000;
+// NVIDIA streams open sooner or not at all: 10 of 2,128 good ones took over
+// 180 s, while 90 attempts sat out the full 300 s (2026-12-15..22). JSON calls
+// keep the longer limit because their headers arrive with the finished answer.
+const DEFAULT_STREAM_FIRST_BYTE_TIMEOUT_MS: Readonly<Record<string, number>> = { nvidia: 180_000 };
 export const MAX_ATTEMPTS = 8;
 // Silence mid-stream is normal: NVIDIA buffers a whole tool call and sends
 // it in one chunk, so a large write is minutes of silence (measured 2026-11-29:
@@ -40,6 +44,17 @@ export const MAX_STREAM_CONTINUATIONS = 1;
 // 8%, 5 open 35%, 8 open 53% 429s), independent of other keys' load.
 const DEFAULT_MAX_CONCURRENT: Readonly<Record<string, number>> = { nvidia: 3 };
 export const MAX_CONCURRENT_PREFIX = "routing.maxConcurrent.";
+
+// How long an NVIDIA stream may stay silent before the same request also goes to
+// a second key. The prompt cache is shared between keys: Kimi calls that moved to
+// a key the session had never used still hit it 97% of the time (209 calls,
+// 2026-12-08..22). Replaying 2,913 Kimi attempts put the wait for an answer at
+// 39-43 s with a second key after 3-8 s, against 51 s with one.
+const DEFAULT_RACE_AFTER_MS: Readonly<Record<string, number>> = { nvidia: 5_000 };
+
+export function raceAfterMs(provider: ProviderId): number | null {
+	return DEFAULT_RACE_AFTER_MS[provider] ?? null;
+}
 
 // Providers whose quota windows make soonest-reset the sensible default.
 const SOONEST_RESET_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
@@ -66,6 +81,8 @@ export type PipelineDeps = {
 	// Test overrides for the retry budget and pauses (see retry-wait.ts).
 	retryBudgetMs?: number;
 	retryDelayMs?: (retry: number) => number;
+	// Test override; unset races NVIDIA streams only (see raceAfterMs).
+	raceAfterMs?: number;
 	// Test override; unset bounds media responses to 64 MiB.
 	mediaBodyLimit?: number;
 	astraAudioGuard?: boolean;
@@ -78,11 +95,12 @@ export function sessionTtlMs(db: DatabaseSync): number {
 		: DEFAULT_SESSION_TTL_MS;
 }
 
-export function firstByteTimeoutMs(db: DatabaseSync): number {
+// Pass the provider for a stream; the setting overrides every default.
+export function firstByteTimeoutMs(db: DatabaseSync, streamProvider?: ProviderId): number {
 	const value = getSetting<unknown>(db, "routing.firstByteTimeoutMs");
-	return typeof value === "number" && Number.isFinite(value) && value > 0
-		? value
-		: DEFAULT_FIRST_BYTE_TIMEOUT_MS;
+	if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+	return (streamProvider === undefined ? undefined : DEFAULT_STREAM_FIRST_BYTE_TIMEOUT_MS[streamProvider])
+		?? DEFAULT_FIRST_BYTE_TIMEOUT_MS;
 }
 
 export function streamIdleTimeoutMs(db: DatabaseSync): number {

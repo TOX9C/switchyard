@@ -1,7 +1,10 @@
 // Stand-in for the mihomo binary: reads -d/-f, serves the controller's
 // /version on the configured external-controller port, and exits early once
-// when <dir>/crash-once exists (deleting it first).
-import { existsSync, readFileSync, rmSync } from "node:fs";
+// when <dir>/crash-once exists (deleting it first). <dir>/cached-pick stands in
+// for the group pick mihomo restores from its cache.db. Each group probe
+// appends to <dir>/probes. <dir>/stale-auto makes Auto answer REJECT until its
+// pick is cleared, as mihomo does for 10 s when asked before nodes load.
+import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 
@@ -13,8 +16,10 @@ const secret = JSON.parse(/secret: (".*")/.exec(config)?.[1] ?? '""');
 const mixedPort = Number(/^port: (\d+)/m.exec(config)?.[1]);
 const probe = "https://integrate.api.nvidia.com/v1/models";
 
-let selected = "switchyard-auto";
+const cachedPick = join(dir, "cached-pick");
+let selected = existsSync(cachedPick) ? readFileSync(cachedPick, "utf8") : "switchyard-auto";
 const nodes = ["test-node", "second-node"];
+let autoPick = existsSync(join(dir, "stale-auto")) ? "REJECT" : "test-node";
 
 const server = createServer((req, res) => {
 	if (req.headers.authorization !== `Bearer ${secret}`) {
@@ -42,8 +47,17 @@ const server = createServer((req, res) => {
 	if (req.url === "/proxies/switchyard") {
 		return res.end(JSON.stringify({ all: ["switchyard-auto", ...nodes], now: selected, emptyFallback: "REJECT" }));
 	}
+	if (req.url?.startsWith("/group/switchyard-auto/delay")) {
+		appendFileSync(join(dir, "probes"), "x");
+		return res.end("{}");
+	}
+	if (req.url === "/proxies/switchyard-auto" && req.method === "DELETE") {
+		autoPick = "test-node";
+		res.writeHead(204).end();
+		return;
+	}
 	if (req.url === "/proxies/switchyard-auto") {
-		return res.end(JSON.stringify({ all: nodes, now: "test-node", emptyFallback: "REJECT" }));
+		return res.end(JSON.stringify({ all: nodes, now: autoPick, emptyFallback: "REJECT" }));
 	}
 	if (req.url === "/providers/proxies") return res.end(JSON.stringify({ providers: { subscription: { proxies: [
 		{ name: "test-node", type: "Vless", alive: true, extra: { [probe]: { alive: true, history: [{ delay: 25 }] } } },
