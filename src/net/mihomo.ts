@@ -42,6 +42,7 @@ export type MihomoSupervisor = {
 	nodes(): NodesEndpoint;
 	apply(settings: MihomoSettings | null): Promise<boolean>;
 	selectNode(name: string | null): Promise<void>;
+	refreshSubscriptions(): Promise<void>;
 	stop(): Promise<void>;
 	readNodes(probe?: boolean): Promise<NodesView>;
 	// Probes every node now, so Auto leaves a node that just failed.
@@ -109,6 +110,7 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 	// The pick mihomo last accepted; undefined until this child has one. mihomo
 	// restores its own cached pick on start, so Auto (null) must be sent too.
 	let appliedDesired: string | null | undefined;
+	let activeSettings: MihomoSettings | null = null;
 
 	const controller = async (path: string, timeoutMs = 5_000): Promise<unknown> => {
 		const res = await localFetch(`http://127.0.0.1:${controllerPort}${path}`, {
@@ -122,6 +124,17 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 			throw new MihomoControllerError(res.status);
 		}
 		return res.json();
+	};
+	const refreshProvider = async (provider: string): Promise<void> => {
+		const res = await localFetch(`http://127.0.0.1:${controllerPort}/providers/proxies/${encodeURIComponent(provider)}`, {
+			method: "PUT",
+			dispatcher: LOOPBACK,
+			headers: { authorization: `Bearer ${secret}` },
+			redirect: "error",
+			signal: AbortSignal.timeout(10_000),
+		});
+		await res.body?.cancel();
+		if (!res.ok) throw new MihomoControllerError(res.status);
 	};
 
 	const changeGroup = async (method: "PUT" | "DELETE", group: string, body: unknown, timeoutMs: number): Promise<void> => {
@@ -309,9 +322,11 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 			resetCacheOnNewUrl(SUBSCRIPTION_PROVIDER, settings?.subscriptionUrl ?? null);
 			resetCacheOnNewUrl(SECONDARY_SUBSCRIPTION_PROVIDER, settings?.secondarySubscriptionUrl ?? null);
 			if (settings === null) {
+				activeSettings = null;
 				state = { status: "off", reason: NO_SUBSCRIPTION };
 				return true;
 			}
+			activeSettings = settings;
 			writePrivate(configPath, buildMihomoConfig({ mixedPort, controllerPort, secret, ...settings }));
 		} catch {
 			fail("Cannot update the private mihomo config directory.");
@@ -365,6 +380,17 @@ export function createMihomoSupervisor(deps: MihomoSupervisorDeps): MihomoSuperv
 				nodeReady = view.current !== null;
 			}
 		},
+		refreshSubscriptions: () => enqueue(async () => {
+			if (state.status !== "running" || activeSettings === null) throw new Error("mihomo is not running");
+			const providers = [
+				[SUBSCRIPTION_PROVIDER, activeSettings.subscriptionUrl],
+				[SECONDARY_SUBSCRIPTION_PROVIDER, activeSettings.secondarySubscriptionUrl ?? null],
+			] as const;
+			for (const [provider, url] of providers) {
+				if (url !== null) await refreshProvider(provider);
+			}
+			await readNodesNow(true);
+		}),
 		stop: () => enqueue(async () => {
 			state = { status: "off", reason: "Switchyard is shutting down" };
 			await halt();

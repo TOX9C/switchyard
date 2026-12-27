@@ -237,5 +237,23 @@ export function egressRoutes(settings: EgressSettings, supervisor: MihomoSupervi
 			testing = true;
 			try { return await view(true); } finally { testing = false; }
 		});
+		app.post("/api/egress/refresh", async (_request, reply) => {
+			if (supervisor.state().status !== "running") {
+				return reply.code(503).send({ error: { code: "EGRESS_UNAVAILABLE", message: "mihomo is not running." } });
+			}
+			if (testing) return reply.code(409).send({ error: { code: "TEST_IN_PROGRESS", message: "A node test or refresh is already running." } });
+			testing = true;
+			try {
+				await supervisor.refreshSubscriptions();
+				return await view();
+			} catch (error) {
+				const message = error instanceof MihomoControllerError
+					? `Couldn't refresh Clash subscriptions (HTTP ${error.status}).`
+					: "Couldn't refresh Clash subscriptions.";
+				return reply.code(502).send({ error: { code: "EGRESS_REFRESH_FAILED", message } });
+			} finally {
+				testing = false;
+			}
+		});
 	};
 }

@@ -31,7 +31,7 @@ test("config routes through a select group defaulting to a url-test auto group o
 			'    proxy: "DIRECT"',
 			"    size-limit: 4194304",
 			'    path: "./subscription.yaml"',
-			"    interval: 3600",
+			"    interval: 300",
 			'    filter: "🇺🇸"',
 			'    exclude-type: "http|direct"',
 			"    health-check:",

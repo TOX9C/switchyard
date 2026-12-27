@@ -177,6 +177,21 @@ test("selectNode pins an exact node live without restarting and restores it acro
 	assert.equal((await sup.readNodes()).current, "test-node");
 });
 
+test("refreshSubscriptions replaces both configured Clash providers without restarting mihomo", async (t) => {
+	const { sup, dataDir } = await supervisor(t);
+	await sup.apply({ ...SETTINGS, secondarySubscriptionUrl: "https://second.example.com/sub" });
+	const running = await until(sup, (s) => s.status === "running");
+	assert.equal(running.status, "running");
+	await sup.refreshSubscriptions();
+	assert.equal((await sup.readNodes()).current, "test-node");
+	assert.deepEqual(readFileSync(join(dataDir, "mihomo", "refreshes"), "utf8").trim().split("\n"), [
+		"/providers/proxies/subscription",
+		"/providers/proxies/subscription-secondary",
+	]);
+	const after = sup.state();
+	assert.equal(after.status === "running" ? after.pid : -1, running.pid);
+});
+
 test("Auto overrides a node pick that mihomo restored from its own cache", async (t) => {
 	const { sup, dataDir } = await supervisor(t);
 	mkdirSync(join(dataDir, "mihomo"), { recursive: true });
