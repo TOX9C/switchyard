@@ -241,6 +241,11 @@ test("PATCH /api/egress switches selectedNode live, persists it, rejects missing
 	const initialState = supervisor.state();
 	assert.equal(initialState.status, "running");
 	const pidBefore = initialState.pid;
+	const refreshed = await app.inject({ method: "POST", url: "/api/egress/refresh" });
+	assert.equal(refreshed.statusCode, 200, refreshed.body);
+	assert.equal(refreshed.json().nodes.length, 2);
+	const afterRefresh = supervisor.state();
+	assert.equal(afterRefresh.status === "running" ? afterRefresh.pid : -1, pidBefore);
 
 	// Default is Auto (selectedNode: null, current: fastest node "test-node").
 	const before = (await app.inject({ method: "GET", url: "/api/egress" })).json();

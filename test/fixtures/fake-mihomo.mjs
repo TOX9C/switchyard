@@ -44,6 +44,10 @@ const server = createServer((req, res) => {
 		});
 		return;
 	}
+	if (req.url?.startsWith("/providers/proxies/") && req.method === "PUT") {
+		appendFileSync(join(dir, "refreshes"), `${req.url}\n`);
+		return res.writeHead(204).end();
+	}
 	if (req.url === "/proxies/switchyard") {
 		return res.end(JSON.stringify({ all: ["switchyard-auto", ...nodes], now: selected, emptyFallback: "REJECT" }));
 	}

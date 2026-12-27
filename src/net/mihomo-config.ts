@@ -50,7 +50,7 @@ export function buildMihomoConfig(input: MihomoConfigInput): string {
 			`    proxy: ${q("DIRECT")}`,
 			"    size-limit: 4194304",
 			`    path: ${q(`./${id}.yaml`)}`,
-			"    interval: 3600",
+			"    interval: 300",
 			...(input.filter === "" ? [] : [`    filter: ${q(input.filter)}`]),
 			...(input.excludeFilter === "" ? [] : [`    exclude-filter: ${q(input.excludeFilter)}`]),
 			`    exclude-type: ${q("http|direct")}`,

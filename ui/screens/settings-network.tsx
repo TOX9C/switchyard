@@ -30,7 +30,7 @@ function nodeLatency(node: NetworkNode): string {
 export function NetworkGroup(): JSX.Element {
 	const [view, setView] = useState<NetworkView | null>(null);
 	const [draft, setDraft] = useState<NetworkDraft>({});
-	const [busy, setBusy] = useState<"save" | "test" | "select" | null>(null);
+	const [busy, setBusy] = useState<"save" | "test" | "refresh" | "select" | null>(null);
 	const [loadError, setLoadError] = useState(false);
 	const [actionError, setActionError] = useState<string | null>(null);
 
@@ -55,11 +55,13 @@ export function NetworkGroup(): JSX.Element {
 		return () => { controller.abort(); clearTimeout(timer); };
 	}, [busy]);
 
-	const submit = async (action: "save" | "test") => {
+	const submit = async (action: "save" | "test" | "refresh") => {
 		setBusy(action);
 		setActionError(null);
 		try {
-			const next = action === "save" ? await patch<NetworkView>(ENDPOINT, draft) : await post<NetworkView>(`${ENDPOINT}/test`);
+			const next = action === "save"
+				? await patch<NetworkView>(ENDPOINT, draft)
+				: await post<NetworkView>(`${ENDPOINT}/${action}`);
 			setView(next);
 			setLoadError(false);
 			if (action === "save") {
@@ -68,7 +70,9 @@ export function NetworkGroup(): JSX.Element {
 			} else if (next.statusError !== null) {
 				setActionError(next.statusError);
 			} else {
-				toast(next.current === null ? "Node test finished: no healthy node" : "Node test finished");
+				toast(action === "refresh"
+					? `Subscriptions refreshed · ${next.nodes.length} nodes loaded`
+					: next.current === null ? "Node test finished: no healthy node" : "Node test finished");
 			}
 		} catch (error) {
 			setActionError(error instanceof Error ? error.message : "Couldn't update Network.");
@@ -154,6 +158,7 @@ export function NetworkGroup(): JSX.Element {
 			</form>
 			<Row label="Proxy engine" help={view.statusError ?? "Live node selection and probe status."}>
 				<span class="srow-value network-status" aria-live="polite">{status}</span>
+				<Button size="sm" disabled={state.status !== "running" || busy !== null} onClick={() => void submit("refresh")}>{busy === "refresh" ? "Refreshing…" : "Refresh subscriptions"}</Button>
 				<Button size="sm" disabled={state.status !== "running" || busy !== null} onClick={() => void submit("test")}>{busy === "test" ? "Testing…" : "Test nodes"}</Button>
 			</Row>
 			{(view.nodes.length > 0 || view.selectedNode !== null) && (
