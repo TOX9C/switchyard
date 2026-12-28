@@ -3,6 +3,7 @@
 // cliproxy/internal/auth/codex/jwt_parser.go @ 47f18e4.
 import type { ProviderId } from "../domain/ids.ts";
 import { providerId } from "../domain/ids.ts";
+import { EXTERNAL_REFRESH_OWNER, SWITCHYARD_REFRESH_OWNER, CODEX_REFRESH_OWNER_KEY } from "../credentials/ownership.ts";
 import type { OAuthCredential, Pending, SignInFlow, SignedIn, FlowDeps, SignInStart } from "./flow.ts";
 import {
 	OAuthTokenError,
@@ -185,7 +186,11 @@ function signedInFrom(
 	priorMeta: Record<string, string> = {},
 ): SignedIn {
 	const claims = parseCodexIdToken(tokens.idToken);
-	const meta = { ...priorMeta, ...claimsMeta(claims, tokens.idToken) };
+	const meta: Record<string, string> = {
+		...priorMeta,
+		...claimsMeta(claims, tokens.idToken),
+		[CODEX_REFRESH_OWNER_KEY]: SWITCHYARD_REFRESH_OWNER,
+	};
 	const identity = identityOf(claims, meta);
 	const email = claims?.email ?? (meta.email !== undefined && meta.email !== "" ? meta.email : null);
 	const label = email ?? "ChatGPT account";
@@ -306,7 +311,7 @@ export const codexSignInFlow: SignInFlow = {
 				accessToken: parsed.accessToken,
 				refreshToken: parsed.refreshToken,
 				expiresAt: parsed.expiresAt,
-				meta: parsed.meta,
+				meta: { ...parsed.meta, [CODEX_REFRESH_OWNER_KEY]: EXTERNAL_REFRESH_OWNER },
 			},
 			identity,
 			label: email ?? "ChatGPT account",

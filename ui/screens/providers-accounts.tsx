@@ -139,6 +139,7 @@ function AccountRow(props: { tests: Tests; active: boolean; onAdd: () => void; a
 	const keyTail = accountKeyTail(a);
 	const email = accountEmail(a);
 	const expires = accountTokenExpiresAt(a);
+	const requiresReauth = a.credential.kind === "oauth" && a.credential.requiresReauth === true;
 	const modelBenches = a.models.filter((m) => m.until !== null);
 
 	return (
@@ -154,10 +155,17 @@ function AccountRow(props: { tests: Tests; active: boolean; onAdd: () => void; a
 						{expires !== null && (
 							<span class={expires > now ? "" : "pv-bad"}>{expires > now ? `token ${formatTimeLeft(expires, now)}` : "token expired"}</span>
 						)}
+						{requiresReauth && <span class="pv-bad">sign in through Switchyard</span>}
 						{a.lastUsedAt !== null && <span>used {formatRelative(a.lastUsedAt, now)}</span>}
 					</div>
 				</div>
 				<div class="pv-row-chips" role="status">
+					{requiresReauth && (
+						<span class="pv-bench">
+							<Chip tone="bad">Separate sign-in required</Chip>
+							<Button size="sm" variant="plain" onClick={props.onAdd}>Sign in</Button>
+						</span>
+					)}
 					{!testing && !failure && a.check && (
 						<span class="pv-bench" title={new Date(a.check.at).toLocaleString()}>
 							<Chip tone={checkTone(a.check.status)}>{checkLabel(a, a.check.status)} · {now - a.check.at < 1000 ? "just now" : formatRelative(a.check.at, now)}</Chip>

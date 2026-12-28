@@ -9,6 +9,7 @@ import {
 	listAccountsByProvider,
 	loadAccountState,
 	saveAccountState,
+	updateAccountMetadata,
 	upsertAccount,
 } from "../../src/storage/accounts.ts";
 import { openDb } from "../../src/storage/db.ts";
@@ -60,6 +61,30 @@ test("accounts round-trip and delete", () => {
 	assert.equal(deleteAccount(db, "key-1"), true);
 	assert.equal(getAccount(db, "key-1"), null);
 	assert.equal(deleteAccount(db, "key-1"), false);
+	db.close();
+});
+
+test("metadata updates preserve a credential rotated after the caller read it", () => {
+	const db = setup();
+	const box = loadSecretBox({ SWITCHYARD_SECRET_KEY: Buffer.alloc(32, 5).toString("base64") });
+	const original = createAccount({
+		id: "key-concurrent",
+		provider: "nvidia",
+		label: "before",
+		secret: box.seal("old-secret"),
+	});
+	upsertAccount(db, original, 1000);
+
+	// This is the version a concurrent OAuth refresh or sign-in would publish.
+	const rotated = createAccount({ ...original, secret: box.seal("new-secret") });
+	upsertAccount(db, rotated, 1001);
+
+	const updated = updateAccountMetadata(db, original.id, { label: "after", enabled: false }, 1002);
+	assert.ok(updated);
+	assert.equal(updated.label, "after");
+	assert.equal(updated.enabled, false);
+	assert.equal(updated.secret, rotated.secret);
+	assert.equal(box.open(updated.secret), "new-secret");
 	db.close();
 });
 

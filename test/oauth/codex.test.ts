@@ -11,6 +11,7 @@ import {
 } from "../../src/oauth/codex.ts";
 import { OAuthTokenError, type OAuthFetch } from "../../src/oauth/http.ts";
 import type { FlowDeps } from "../../src/oauth/flow.ts";
+import { CODEX_REFRESH_OWNER_KEY, EXTERNAL_REFRESH_OWNER, SWITCHYARD_REFRESH_OWNER } from "../../src/credentials/ownership.ts";
 
 function jsonResponse(status: number, body: unknown): Response {
 	return new Response(JSON.stringify(body), {
@@ -106,6 +107,7 @@ test("start returns a paste-back redirect and completeRedirect finishes sign-in"
 	assert.equal(signed.credential.meta.account_id, "acc_123");
 	assert.equal(signed.credential.meta.plan_type, "plus");
 	assert.equal(signed.credential.meta.id_token, ID_TOKEN);
+	assert.equal(signed.credential.meta[CODEX_REFRESH_OWNER_KEY], SWITCHYARD_REFRESH_OWNER);
 });
 
 test("completeRedirect rejects a state mismatch", async () => {
@@ -190,6 +192,7 @@ test("importToken parses ~/.codex/auth.json and derives identity from id_token",
 	assert.equal(signed.credential.refreshToken, "rt-file");
 	assert.equal(signed.credential.expiresAt, Date.parse("2030-01-01T00:00:00Z"));
 	assert.equal(signed.credential.meta.plan_type, "pro");
+	assert.equal(signed.credential.meta[CODEX_REFRESH_OWNER_KEY], EXTERNAL_REFRESH_OWNER);
 });
 
 test("importToken accepts the nested Codex CLI auth file and uses the access-token exp", async () => {
@@ -212,6 +215,7 @@ test("importToken accepts the nested Codex CLI auth file and uses the access-tok
 	assert.equal(signed.credential.refreshToken, "dummy-refresh");
 	assert.equal(signed.credential.expiresAt, 1_900_000_000_000);
 	assert.equal(signed.credential.meta.id_token, ID_TOKEN);
+	assert.equal(signed.credential.meta[CODEX_REFRESH_OWNER_KEY], EXTERNAL_REFRESH_OWNER);
 });
 
 test("importToken accepts legacy nested files without auth_mode or id_token", async () => {

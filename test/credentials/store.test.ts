@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createAccount, type Account } from "../../src/domain/account.ts";
-import { CredentialTimeoutError, credentialFor, InvalidGrantError } from "../../src/credentials/store.ts";
+import { CredentialTimeoutError, credentialFor, ExternalCredentialOwnershipError, InvalidGrantError } from "../../src/credentials/store.ts";
+import { CODEX_REFRESH_OWNER_KEY, SWITCHYARD_REFRESH_OWNER } from "../../src/credentials/ownership.ts";
 import { openDb } from "../../src/storage/db.ts";
 import { deleteAccount, getAccount, upsertAccount } from "../../src/storage/accounts.ts";
 import { upsertProvider } from "../../src/storage/providers.ts";
@@ -83,6 +84,61 @@ test("an access-only OAuth credential can be used until it actually expires", as
 		assert.deepEqual(await load(), credential);
 		const expired = credentialFor({ db, secrets, now: () => NOW + 1000 }, account);
 		await assert.rejects(expired(), /no refresh token/);
+	} finally {
+		db.close();
+	}
+});
+
+test("an externally owned Codex credential never refreshes in Switchyard", async () => {
+	const { db, secrets } = setup("codex");
+	try {
+		const account = storeAccount(db, secrets, "codex", {
+			kind: "oauth",
+			accessToken: "current",
+			refreshToken: "external-ref",
+			expiresAt: NOW + 60 * 1000,
+			meta: { [CODEX_REFRESH_OWNER_KEY]: "external" },
+		});
+		let calls = 0;
+		const load = credentialFor({
+			db,
+			secrets,
+			now: () => NOW,
+			fetch: async () => {
+				calls++;
+				return jsonResponse(200, { access_token: "should-not-run", refresh_token: "should-not-run", expires_in: 3600 });
+			},
+		}, account);
+		await assert.rejects(load(), (error: unknown) =>
+			error instanceof ExternalCredentialOwnershipError && error.code === "external_credential_owner" && /sign in through Switchyard/.test(error.message));
+		assert.equal(calls, 0);
+	} finally {
+		db.close();
+	}
+});
+
+test("a Switchyard-owned Codex credential keeps normal refresh rotation", async () => {
+	const { db, secrets } = setup("codex");
+	try {
+		const account = storeAccount(db, secrets, "codex", {
+			kind: "oauth",
+			accessToken: "old",
+			refreshToken: "owned-ref",
+			expiresAt: NOW + 60 * 1000,
+			meta: { [CODEX_REFRESH_OWNER_KEY]: SWITCHYARD_REFRESH_OWNER },
+		});
+		const load = credentialFor({
+			db,
+			secrets,
+			now: () => NOW,
+			fetch: async () => jsonResponse(200, { access_token: "new", refresh_token: "next-ref", expires_in: 3600 }),
+		}, account);
+		const credential = await load();
+		assert.equal(credential.kind, "oauth");
+		if (credential.kind !== "oauth") return;
+		assert.equal(credential.accessToken, "new");
+		assert.equal(credential.refreshToken, "next-ref");
+		assert.equal(credential.meta[CODEX_REFRESH_OWNER_KEY], SWITCHYARD_REFRESH_OWNER);
 	} finally {
 		db.close();
 	}
@@ -192,27 +248,30 @@ test("a hung shared refresh expires and cannot publish a late result", async (t)
 	assert.equal(next.kind === "oauth" && next.accessToken, "new");
 });
 
-test("a replacement version can refresh while the old version is pending", async (t) => {
-	const { db, secrets } = setup();
+test("a replacement version can refresh while the old refresh later reports invalid_grant", async (t) => {
+	const { db, secrets } = setup("codex");
 	t.after(() => db.close());
 	const original = { kind: "oauth", accessToken: "old", refreshToken: "old-ref", expiresAt: NOW, meta: {} };
-	const account = storeAccount(db, secrets, "claude-code", original);
+	const account = storeAccount(db, secrets, "codex", original);
 	const reply = Promise.withResolvers<Response>();
+	const started = Promise.withResolvers<void>();
 	const fetch: OAuthFetch = async (_url, init) => {
-		if (new URLSearchParams(String(init.body)).get("refresh_token") === "old-ref") return reply.promise;
-		return jsonResponse(200, { access_token: "replacement-refreshed", expires_in: 3600 });
+		if (new URLSearchParams(String(init.body)).get("refresh_token") === "old-ref") {
+			started.resolve();
+			return reply.promise;
+		}
+		return jsonResponse(200, { access_token: "replacement-refreshed", refresh_token: "replacement-refreshed-ref", expires_in: 3600 });
 	};
 	const get = credentialFor({ db, secrets, fetch, now: () => NOW }, account);
 	const pending = get();
-	const obsolete = assert.rejects(pending, (error: unknown) => error instanceof Error && !(error instanceof InvalidGrantError));
-	storeAccount(db, secrets, "claude-code", { ...original, accessToken: "replacement", refreshToken: "replacement-ref" });
-	try {
-		const replacement = await Promise.race([get(), setImmediate().then(() => assert.fail("replacement joined old refresh"))]);
-		assert.equal(replacement.kind === "oauth" && replacement.accessToken, "replacement-refreshed");
-	} finally {
-		reply.resolve(jsonResponse(400, { error: "invalid_grant" }));
-		await obsolete;
-	}
+	await started.promise;
+	storeAccount(db, secrets, "codex", { ...original, accessToken: "replacement", refreshToken: "replacement-ref" });
+	const replacement = await get();
+	assert.equal(replacement.kind === "oauth" && replacement.accessToken, "replacement-refreshed");
+	reply.resolve(jsonResponse(400, { error: "invalid_grant" }));
+	const stale = await pending;
+	assert.equal(stale.kind === "oauth" && stale.accessToken, "replacement-refreshed");
+	assert.equal(stale.kind === "oauth" && stale.refreshToken, "replacement-refreshed-ref");
 });
 
 test("separate credential closures share one refresh", async (t) => {
