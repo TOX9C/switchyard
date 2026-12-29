@@ -13,12 +13,36 @@ export type ClientError = {
 	retryAfterSeconds: number | null;
 };
 
+/** Headers Codex app-server reads to build its account/rateLimits snapshot. */
+export function codexRateLimitHeaders(resetsAt: number | undefined): Record<string, string> {
+	if (resetsAt === undefined) return {};
+	return {
+		"x-codex-active-limit": "codex",
+		"x-codex-primary-used-percent": "100",
+		"x-codex-primary-reset-at": String(Math.floor(resetsAt)),
+	};
+}
+
 // T3 uses an absolute Unix timestamp to arm usage-limit recovery. Keep this
 // signal limited to rate-limit responses so ordinary transient failures do not
 // become resumable usage-limit failures.
 export function limitResetAt(status: number, retryAfterMs: number | null, now: number): number | undefined {
 	if (status !== 429 || retryAfterMs === null || !Number.isFinite(retryAfterMs) || retryAfterMs < 0) return undefined;
 	return Math.floor((now + retryAfterMs) / 1000);
+}
+
+export function resetAtFromBody(bodyText: string, status: number): number | undefined {
+	if (status !== 429) return undefined;
+	try {
+		const parsed: unknown = JSON.parse(bodyText);
+		if (!isRecord(parsed)) return undefined;
+		const nested = isRecord(parsed.error) ? parsed.error.resets_at : undefined;
+		const value = nested ?? parsed.resets_at;
+		const timestamp = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : NaN;
+		return Number.isFinite(timestamp) && timestamp > 0 ? Math.floor(timestamp) : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -83,10 +107,14 @@ function openAIErrorTypeAndCode(status: number): { type: string; code: string } 
 	}
 }
 
-export function openAIErrorBody(status: number, message: string, resetsAt?: number): unknown {
+export function openAIErrorBody(status: number, message: string, resetsAt?: number, codexClient = false): unknown {
 	const { type, code } = openAIErrorTypeAndCode(status);
 	const error: Record<string, unknown> = { message, type };
-	if (code !== "") error["code"] = code;
+	if (codexClient && status === 429) {
+		error["type"] = "usage_limit_reached";
+	} else if (code !== "") {
+		error["code"] = code;
+	}
 	if (status === 429 && resetsAt !== undefined) error["resets_at"] = resetsAt;
 	return { error };
 }
@@ -177,11 +205,12 @@ export function clientError(
 	message: string,
 	retryAfterSeconds: number | null,
 	resetsAt?: number,
+	codexClient = false,
 ): ClientError {
 	const body =
 		protocol === "anthropic"
 			? anthropicErrorBody(status, message)
-			: openAIErrorBody(status, message, resetsAt);
+			: openAIErrorBody(status, message, resetsAt, codexClient && protocol === "openai-responses");
 	return { status, body, retryAfterSeconds };
 }
 
@@ -239,8 +268,12 @@ export function streamErrorEvent(
 	}
 	if (protocol === "openai-responses") {
 		const cls = responsesStreamErrorClass(status);
-		const error = { type: cls.errorType, code: cls.code, message, param: null };
-		if (status === 429 && resetsAt !== undefined) (error as Record<string, unknown>)["resets_at"] = resetsAt;
+		const error: Record<string, unknown> = { type: cls.errorType, code: cls.code, message, param: null };
+		if (codexClient && status === 429) {
+			error.type = "usage_limit_reached";
+			delete error.code;
+		}
+		if (status === 429 && resetsAt !== undefined) error["resets_at"] = resetsAt;
 		if (codexClient) {
 			return {
 				event: "response.failed",

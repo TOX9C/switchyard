@@ -36,6 +36,7 @@ export type JsonOutcome = {
 	status: number;
 	body: unknown;
 	retryAfterSeconds: number | null;
+	resetsAt?: number;
 };
 
 export type StreamResult =
@@ -86,13 +87,24 @@ function prepareOrError(
 	return { ok: false, status: result.error.status, message: result.error.message };
 }
 
-function toJsonOutcome(protocol: ClientProtocol, result: LoopResult, successBody: unknown): JsonOutcome | { kind: "cancelled" } {
+function toJsonOutcome(
+	protocol: ClientProtocol,
+	result: LoopResult,
+	successBody: unknown,
+	codexClient: boolean,
+): JsonOutcome | { kind: "cancelled" } {
 	if (result.kind === "cancelled") return { kind: "cancelled" };
 	if (result.kind === "success") {
 		return { kind: "json", status: result.status, body: successBody, retryAfterSeconds: null };
 	}
-	const err = clientError(protocol, result.status, result.message, result.retryAfterSeconds, result.resetsAt);
-	return { kind: "json", status: err.status, body: err.body, retryAfterSeconds: err.retryAfterSeconds };
+	const err = clientError(protocol, result.status, result.message, result.retryAfterSeconds, result.resetsAt, codexClient);
+	return {
+		kind: "json",
+		status: err.status,
+		body: err.body,
+		retryAfterSeconds: err.retryAfterSeconds,
+		...(result.resetsAt === undefined ? {} : { resetsAt: result.resetsAt }),
+	};
 }
 
 export function createPipeline(deps: PipelineDeps): Pipeline {
@@ -124,7 +136,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				if (prepared.upstreamProtocol === "openai-responses") {
 					const failure = responsesFailure(parsedBody);
 					if (failure !== null) {
-						const resetsAt = limitResetAt(failure.status, failure.retryAfterMs, now());
+						const resetsAt = failure.resetsAt ?? limitResetAt(failure.status, failure.retryAfterMs, now());
 						return {
 							kind: "http",
 							status: failure.status,
@@ -164,7 +176,12 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				now,
 				firstByteTimeoutMs: deps.firstByteTimeoutMs ?? firstByteTimeoutMs(db),
 			});
-			return toJsonOutcome(input.protocol, result, successBody);
+			return toJsonOutcome(
+				input.protocol,
+				result,
+				successBody,
+				isCodexResponsesClient(headerValue(input.headers, "user-agent"), headerValue(input.headers, "originator")),
+			);
 		},
 
 		async handleMedia(input) {
@@ -209,7 +226,12 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				if (media === null) throw new Error("media attempt succeeded without a response");
 				return media;
 			}
-			return toJsonOutcome(input.protocol, result, null);
+			return toJsonOutcome(
+				input.protocol,
+				result,
+				null,
+				isCodexResponsesClient(headerValue(input.headers, "user-agent"), headerValue(input.headers, "originator")),
+			);
 		},
 
 		async handleStream(input, sink) {

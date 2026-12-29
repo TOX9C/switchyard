@@ -444,6 +444,9 @@ test("rate-limit JSON errors include the reset timestamp T3 uses for recovery", 
 	assert.ok(typeof error.resets_at === "number");
 	assert.ok((error.resets_at as number) >= before + 29);
 	assert.ok((error.resets_at as number) <= before + 31);
+	assert.ok(res.resetsAt !== undefined);
+	assert.ok(res.resetsAt >= before + 29);
+	assert.ok(res.resetsAt <= before + 31);
 });
 
 test("unknown provider returns 404", async (t) => {

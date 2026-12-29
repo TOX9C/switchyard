@@ -50,17 +50,29 @@ function retryHintMs(error: Record<string, unknown>): number | null {
 	return null;
 }
 
-export type ResponsesFailure = { status: number; message: string; retryAfterMs: number | null };
+export type ResponsesFailure = {
+	status: number;
+	message: string;
+	retryAfterMs: number | null;
+	resetsAt?: number;
+};
+
+function resetAt(error: Record<string, unknown>, root: Record<string, unknown>): number | undefined {
+	const value = error.resets_at ?? root.resets_at;
+	const timestamp = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : NaN;
+	return Number.isFinite(timestamp) && timestamp > 0 ? Math.floor(timestamp) : undefined;
+}
 
 export function responsesFailure(body: unknown, event?: string | null): ResponsesFailure | null {
 	const root = rec(body);
 	const type = event === "response.failed" || event === "error" ? event : root.type;
-	if (type !== "response.failed" && type !== "error" && root.status !== "failed") return null;
 	const response = rec(root.response);
 	const error = rec(response.error ?? root.error ?? root);
 	const code = str(error.code).toLowerCase();
 	const rootCode = str(root.code).toLowerCase();
 	const errorType = str(error.type).toLowerCase();
+	const structuredError = root.error !== undefined && (statusFor(code) !== undefined || statusFor(errorType) !== undefined);
+	if (type !== "response.failed" && type !== "error" && root.status !== "failed" && !structuredError) return null;
 	// A missing continuation is request-scoped, not a missing model.
 	const status = code === "previous_response_not_found" || rootCode === "previous_response_not_found"
 		? 400
@@ -69,5 +81,11 @@ export function responsesFailure(body: unknown, event?: string | null): Response
 			?? httpStatus(response.status_code) ?? httpStatus(response.status)
 			?? statusFor(code) ?? statusFor(rootCode) ?? statusFor(errorType) ?? 502;
 	const message = typeof error.message === "string" && error.message !== "" ? error.message : "upstream Responses request failed";
-	return { status, message, retryAfterMs: retryHintMs(error) };
+	const resetsAt = resetAt(error, root);
+	return {
+		status,
+		message,
+		retryAfterMs: retryHintMs(error),
+		...(resetsAt === undefined ? {} : { resetsAt }),
+	};
 }
