@@ -11,6 +11,7 @@ import { buildApp } from "../../src/http/app.ts";
 import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
+import { CODEX_REFRESH_OWNER_KEY, SWITCHYARD_REFRESH_OWNER } from "../../src/credentials/ownership.ts";
 import { openDb } from "../../src/storage/db.ts";
 import { getAccount, listAccountsByProvider, loadAccountState, saveAccountState } from "../../src/storage/accounts.ts";
 import { createAccountState } from "../../src/domain/state.ts";
@@ -286,6 +287,7 @@ test("Codex imports from the loopback callback and reports success only after sa
 	assert.ok(!done.body.includes("access-token-secret"));
 	const account = getAccount(db, accountId);
 	assert.ok(account !== null && secrets.open(account.secret).includes("refresh-token-secret"));
+	assert.equal(account === null ? null : JSON.parse(secrets.open(account.secret)).meta[CODEX_REFRESH_OWNER_KEY], SWITCHYARD_REFRESH_OWNER);
 	assert.equal((await fetch(redirect(state))).status, 400);
 
 	const manual = await start(app, "codex");

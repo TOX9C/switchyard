@@ -9,9 +9,10 @@ import type { Account } from "../domain/account.ts";
 import { accountId, modelId } from "../domain/ids.ts";
 import { createAccountState } from "../domain/state.ts";
 import type { AccountState, ModelState } from "../domain/state.ts";
-import { clearAllAccountStates, deleteAccount, getAccount, listAccountsWithState, loadAccountState, saveAccountState, upsertAccount } from "../storage/accounts.ts";
+import { clearAllAccountStates, deleteAccount, getAccount, listAccountsWithState, loadAccountState, saveAccountState, updateAccountMetadata, upsertAccount } from "../storage/accounts.ts";
 import { getProvider, upsertProvider } from "../storage/providers.ts";
 import type { SecretBox } from "../storage/secrets.ts";
+import { CODEX_REFRESH_OWNER_KEY, SWITCHYARD_REFRESH_OWNER } from "../credentials/ownership.ts";
 
 const OAUTH_PROVIDERS: ReadonlySet<string> = new Set(["antigravity", "claude-code"]);
 const BUILTIN_API_KEY_PROVIDERS: ReadonlySet<string> = new Set(["nvidia", "opencode-go", "opencode-zen"]);
@@ -33,7 +34,7 @@ export function maskSecretTail(value: string): string {
 // tokens — API keys collapse to a masked tail, OAuth to profile metadata.
 export type CredentialView =
 	| { kind: "api-key"; keyTail: string }
-	| { kind: "oauth"; email: string | null; expiresAt: number | null }
+	| { kind: "oauth"; email: string | null; expiresAt: number | null; requiresReauth?: boolean }
 	| { kind: "unknown" };
 
 export function credentialView(secrets: SecretBox, account: Account): CredentialView {
@@ -46,10 +47,14 @@ export function credentialView(secrets: SecretBox, account: Account): Credential
 		if (data.kind === "oauth" && typeof data.accessToken === "string" && data.accessToken !== "") {
 			const meta = isRecord(data.meta) ? data.meta : {};
 			const email = typeof meta.email === "string" && meta.email !== "" ? meta.email : null;
+			const requiresReauth = account.provider === "codex" &&
+				typeof data.refreshToken === "string" && data.refreshToken !== "" &&
+				meta[CODEX_REFRESH_OWNER_KEY] !== SWITCHYARD_REFRESH_OWNER;
 			return {
 				kind: "oauth",
 				email,
 				expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : null,
+				...(requiresReauth ? { requiresReauth: true } : {}),
 			};
 		}
 		return { kind: "unknown" };
@@ -277,11 +282,8 @@ export function accountRoutes(deps: CheckDeps) {
 				if (typeof body.enabled !== "boolean") return sendError(reply, 400, "enabled must be a boolean");
 				enabled = body.enabled;
 			}
-			const updated = upsertAccount(
-				deps.db,
-				createAccount({ ...account, label, priority, enabled }),
-				now(),
-			);
+			const updated = updateAccountMetadata(deps.db, account.id, { label, priority, enabled }, now());
+			if (updated === null) return sendError(reply, 404, "account not found");
 			const at = now();
 			return {
 				account: accountView(

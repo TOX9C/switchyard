@@ -238,7 +238,7 @@ export type ProviderView = {
 
 export type CredentialView =
 	| { kind: "api-key"; keyTail: string }
-	| { kind: "oauth"; email: string | null; expiresAt: number | null }
+	| { kind: "oauth"; email: string | null; expiresAt: number | null; requiresReauth?: boolean }
 	| { kind: "unknown" };
 
 export type AccountBench = { reason: string | null; until: number; active: boolean };

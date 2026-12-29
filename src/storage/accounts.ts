@@ -147,6 +147,35 @@ export function upsertAccount(db: DatabaseSync, account: Account, now: number = 
 	return stored;
 }
 
+export type AccountMetadataPatch = Partial<Pick<Account, "label" | "priority" | "enabled">>;
+
+// Metadata edits must not serialize a caller's snapshot of the sealed
+// credential back over a newer refresh or sign-in.
+export function updateAccountMetadata(
+	db: DatabaseSync,
+	id: string,
+	patch: AccountMetadataPatch,
+	now: number = Date.now(),
+): Account | null {
+	const assignments = ["updated_at = ?"];
+	const values: Array<string | number> = [now];
+	if (patch.label !== undefined) {
+		assignments.push("label = ?");
+		values.push(patch.label);
+	}
+	if (patch.priority !== undefined) {
+		assignments.push("priority = ?");
+		values.push(patch.priority);
+	}
+	if (patch.enabled !== undefined) {
+		assignments.push("enabled = ?");
+		values.push(patch.enabled ? 1 : 0);
+	}
+	values.push(accountId(id));
+	const result = db.prepare(`UPDATE accounts SET ${assignments.join(", ")} WHERE id = ?`).run(...values);
+	return Number(result.changes) === 0 ? null : getAccount(db, id);
+}
+
 export function deleteAccount(db: DatabaseSync, id: string): boolean {
 	const result = db.prepare("DELETE FROM accounts WHERE id = ?").run(accountId(id));
 	return Number(result.changes) > 0;

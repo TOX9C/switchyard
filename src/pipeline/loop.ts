@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Account } from "../domain/account.ts";
 import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
 import type { AccountId } from "../domain/ids.ts";
-import { CredentialTimeoutError, InvalidGrantError, credentialFor, parseCredential } from "../credentials/store.ts";
+import { CredentialTimeoutError, ExternalCredentialOwnershipError, InvalidGrantError, credentialFor, parseCredential } from "../credentials/store.ts";
 import { createArtifactCapture, MAX_ARTIFACT_ATTEMPTS } from "../logs/capture.ts";
 import { OAuthTokenError } from "../oauth/http.ts";
 import { EgressUnavailableError } from "../net/egress.ts";
@@ -663,6 +663,8 @@ export async function runAttempts(options: {
 					errorSummary: "Response processing failed", benched: null,
 				});
 				return failNow("internal", 500, "Response processing failed", null, account, null);
+			} else if (error instanceof ExternalCredentialOwnershipError) {
+				outcome = { kind: "invalid_grant", summary: "Sign in through Switchyard to take ownership of this Codex account" };
 			} else if (error instanceof InvalidGrantError) {
 				outcome = { kind: "invalid_grant", summary: `Sign in again: OAuth refresh rejected (${error.code})` };
 			} else if (error instanceof OAuthTokenError) {

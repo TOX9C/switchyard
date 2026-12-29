@@ -334,3 +334,33 @@ test("accounts for OAuth providers report masked metadata, never tokens", async 
 	assert.ok(!body.includes("oauth-access-secret"));
 	assert.ok(!body.includes("oauth-refresh-secret"));
 });
+
+test("Codex accounts imported from another client advertise the one-time reauth requirement", async (t) => {
+	const { app, db, secrets } = await makeApp(t);
+	upsertProvider(db, { id: "codex" });
+	upsertAccount(
+		db,
+		createAccount({
+			id: "codex--external",
+			provider: "codex",
+			label: "external@example.com",
+			secret: secrets.seal(JSON.stringify({
+				kind: "oauth",
+				accessToken: "oauth-access-secret",
+				refreshToken: "oauth-refresh-secret",
+				expiresAt: NOW + 3600_000,
+				meta: { email: "external@example.com", refresh_owner: "external" },
+			})),
+		}),
+	);
+	const [view] = await accounts(app, "codex");
+	assert.deepEqual(view.credential, {
+		kind: "oauth",
+		email: "external@example.com",
+		expiresAt: NOW + 3600_000,
+		requiresReauth: true,
+	});
+	const body = JSON.stringify(view);
+	assert.ok(!body.includes("oauth-access-secret"));
+	assert.ok(!body.includes("oauth-refresh-secret"));
+});

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.ts";
 import { loadSecretBox, verifyStoredKey } from "./storage/secrets.ts";
 import { openDb } from "./storage/db.ts";
+import { markLegacyCodexCredentialsExternal } from "./credentials/ownership.ts";
 import { createExecutors } from "./providers/registry.ts";
 import { createAntigravityExecutor } from "./providers/antigravity.ts";
 import { createClaudeCodeExecutor } from "./providers/claude-code.ts";
@@ -31,6 +32,10 @@ export async function main(): Promise<void> {
 	// Fails fast when SWITCHYARD_SECRET_KEY is missing or malformed.
 	const secrets = loadSecretBox();
 	verifyStoredKey(db, secrets);
+	const migratedCodexCredentials = markLegacyCodexCredentialsExternal(db, secrets);
+	if (migratedCodexCredentials > 0) {
+		console.warn(`[main] marked ${migratedCodexCredentials} legacy Codex credential${migratedCodexCredentials === 1 ? "" : "s"} as external; sign in through Switchyard to transfer refresh ownership`);
+	}
 	const supervisor = createMihomoSupervisor({ dataDir: config.dataDir });
 	const settings = createEgressSettings({ db, secrets, supervisor });
 	const egress = createEgressRouter({ routes: settings.routes, nodes: supervisor.nodes, onNodesFailure: supervisor.recheckNodes });

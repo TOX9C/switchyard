@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Account } from "../domain/account.ts";
 import type { Credential, CredentialLoader } from "../providers/types.ts";
+import { hasExternalRefreshOwnership } from "./ownership.ts";
 import { clearUnauthorizedState, getAccount } from "../storage/accounts.ts";
 import type { SecretBox } from "../storage/secrets.ts";
 import { discoverAntigravityProject, ANTIGRAVITY_ENDPOINTS } from "../oauth/antigravity.ts";
@@ -41,6 +42,17 @@ export class InvalidGrantError extends Error {
 		this.name = "InvalidGrantError";
 		this.accountId = accountId;
 		this.code = code;
+	}
+}
+
+export class ExternalCredentialOwnershipError extends InvalidGrantError {
+	constructor(accountId: string) {
+		super(
+			accountId,
+			"external_credential_owner",
+			`account ${accountId}: Codex credential is owned by another client; sign in through Switchyard to obtain an independent refresh grant`,
+		);
+		this.name = "ExternalCredentialOwnershipError";
 	}
 }
 
@@ -130,6 +142,14 @@ function requireCurrent(db: DatabaseSync, account: Account, secret = account.sec
 	if (!current?.enabled || current.provider !== account.provider || current.secret !== secret) {
 		throw new Error("Account changed during credential refresh");
 	}
+}
+
+function currentCredential(db: DatabaseSync, secrets: SecretBox, account: Account): { secret: Account["secret"]; credential: Credential } {
+	const current = getAccount(db, account.id);
+	if (!current?.enabled || current.provider !== account.provider) {
+		throw new Error("Account changed during credential refresh");
+	}
+	return { secret: current.secret, credential: parseCredential(secrets.open(current.secret), current.id) };
 }
 
 function waitFor<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -232,9 +252,12 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account, signa
 		if (credential.kind !== "oauth") return credential;
 		const refreshAt = now();
 		const required = reason === "unauthorized" || needsRefresh(credential, refreshAt) || needsProject(stored, credential);
+		const refresh = reason === "unauthorized" || needsRefresh(credential, refreshAt) ||
+			wantsEarlyRefresh(db, stored, credential, refreshAt);
+		if (stored.provider === "codex" && credential.refreshToken && refresh && hasExternalRefreshOwnership(credential.meta)) {
+			throw new ExternalCredentialOwnershipError(stored.id);
+		}
 		if (flight === undefined) {
-			const refresh = reason === "unauthorized" || needsRefresh(credential, refreshAt) ||
-				wantsEarlyRefresh(db, stored, credential, refreshAt);
 			if (!refresh && !needsProject(stored, credential)) return credential;
 			if (pending === undefined) {
 				pending = new Map();
@@ -263,16 +286,26 @@ export function credentialFor(deps: CredentialStoreDeps, account: Account, signa
 			loaded = await waitFor(flight.work, waitSignal);
 		} catch (error) {
 			signal?.throwIfAborted();
-			requireCurrent(db, stored);
+			const current = currentCredential(db, secrets, stored);
+			if (current.secret !== stored.secret && error instanceof InvalidGrantError) {
+				issuedVersion = current.secret;
+				onVersion?.(current.secret);
+				return current.credential;
+			}
 			// The stored token still works, so a failed early renewal can wait.
 			if (required) throw error;
 			postponeEarlyRefresh(db, stored, stored.secret, now());
 			return credential;
 		}
 		signal?.throwIfAborted();
-		requireCurrent(db, stored, loaded.secret);
-		issuedVersion = loaded.secret;
-		onVersion?.(loaded.secret);
+		const current = currentCredential(db, secrets, stored);
+		if (current.secret !== loaded.secret) {
+			issuedVersion = current.secret;
+			onVersion?.(current.secret);
+			return current.credential;
+		}
+		issuedVersion = current.secret;
+		onVersion?.(current.secret);
 		return loaded.credential;
 	};
 }
