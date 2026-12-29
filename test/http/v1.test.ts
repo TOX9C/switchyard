@@ -46,6 +46,7 @@ async function makeApp(
 	executors: Executor[],
 	now?: () => number,
 	oauthFetch?: OAuthFetch,
+	retryBudgetMs?: number,
 ): Promise<{ app: FastifyInstance; db: DatabaseSync; dataDir: string; secrets: SecretBox }> {
 	const { dir, db, dataDir, secrets } = tempDir();
 	const map = new Map(executors.map((e) => [e.provider, e]));
@@ -58,6 +59,7 @@ async function makeApp(
 		dataDir,
 		...(now === undefined ? {} : { now }),
 		oauthFetch,
+		...(retryBudgetMs === undefined ? {} : { retryBudgetMs }),
 	});
 	t.after(async () => {
 		await app.close();
@@ -100,6 +102,53 @@ test("POST /v1/messages returns anthropic-shaped errors on failure", async (t) =
 	const body = res.json() as { type?: string; error?: { type?: string } };
 	assert.equal(body.type, "error");
 	assert.equal(typeof body.error?.type, "string");
+});
+
+test("POST /v1/responses exposes Codex rate-limit headers for T3 recovery", async (t) => {
+	const executor = stubExecutor("nvidia", () =>
+		jsonUpstream(
+			{ error: { type: "usage_limit_reached", message: "five-hour limit reached", resets_at: 1_800_000_000 } },
+			{ status: 429 },
+		),
+		{ protocol: "openai-responses" },
+	);
+	const { app, db, secrets } = await makeApp(t, [executor], undefined, undefined, 0);
+	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+
+	const res = await app.inject({
+		method: "POST",
+		url: "/v1/responses",
+		headers: { "content-type": "application/json", "user-agent": "codex_cli_rs/1.0", originator: "codex_cli_rs" },
+		payload: { model: "nvidia/test-model", input: "hi" },
+	});
+	assert.equal(res.statusCode, 429);
+	assert.equal(res.json<{ error: { type?: string; resets_at?: number } }>().error.type, "usage_limit_reached");
+	assert.equal(res.json<{ error: { resets_at?: number } }>().error.resets_at, 1_800_000_000);
+	assert.equal(res.headers["x-codex-active-limit"], "codex");
+	assert.equal(res.headers["x-codex-primary-used-percent"], "100");
+	assert.equal(res.headers["x-codex-primary-reset-at"], "1800000000");
+});
+
+test("POST /v1/responses does not emit Codex rate-limit headers for ordinary OpenAI clients", async (t) => {
+	const executor = stubExecutor("nvidia", () =>
+		jsonUpstream(
+			{ error: { type: "usage_limit_reached", message: "five-hour limit reached", resets_at: 1_800_000_000 } },
+			{ status: 429 },
+		),
+		{ protocol: "openai-responses" },
+	);
+	const { app, db, secrets } = await makeApp(t, [executor], undefined, undefined, 0);
+	addAccount(db, secrets, { id: "acct-a", provider: "nvidia" });
+
+	const res = await app.inject({
+		method: "POST",
+		url: "/v1/responses",
+		headers: { "content-type": "application/json", "user-agent": "openai-python/1.0" },
+		payload: { model: "nvidia/test-model", input: "hi" },
+	});
+	assert.equal(res.statusCode, 429);
+	assert.equal(res.headers["x-codex-active-limit"], undefined);
+	assert.equal(res.json<{ error: { type?: string } }>().error.type, "rate_limit_error");
 });
 
 test("GET /v1/models lists provider/model ids", async (t) => {

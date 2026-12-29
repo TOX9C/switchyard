@@ -6,7 +6,7 @@ import { once } from "node:events";
 import type { ServerResponse } from "node:http";
 import { encodeSse, type SseEvent } from "../protocols/sse.ts";
 import type { ClientProtocol } from "../protocols/types.ts";
-import { clientError } from "../pipeline/errors.ts";
+import { clientError, codexRateLimitHeaders, isCodexResponsesClient } from "../pipeline/errors.ts";
 import type { Pipeline, PipelineInput } from "../pipeline/pipeline.ts";
 import type { StreamSink } from "../pipeline/stream.ts";
 import { clientDisconnectSignal } from "./server.ts";
@@ -15,6 +15,17 @@ const DRAIN_TIMEOUT_MS = 60_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+	return Array.isArray(value) ? value[0] : value;
+}
+
+function isCodexClient(request: FastifyRequest): boolean {
+	return isCodexResponsesClient(
+		headerValue(request.headers["user-agent"]),
+		headerValue(request.headers.originator),
+	);
 }
 
 // Lazy-commit SSE sink: headers go out on the first event or keep-alive, so
@@ -94,6 +105,7 @@ async function handleRequest(
 		const err = clientError(protocol, 400, "request body must be a JSON object", null);
 		return reply.code(err.status).send(err.body);
 	}
+	const codexClient = protocol === "openai-responses" && isCodexClient(request);
 
 	const controller = new AbortController();
 	let finished = false;
@@ -121,6 +133,9 @@ async function handleRequest(
 		if (outcome.retryAfterSeconds !== null) {
 			reply.header("retry-after", String(outcome.retryAfterSeconds));
 		}
+		if (codexClient) {
+			for (const [name, value] of Object.entries(codexRateLimitHeaders(outcome.resetsAt))) reply.header(name, value);
+		}
 		return reply.code(outcome.status).send(outcome.body);
 	}
 
@@ -135,9 +150,19 @@ async function handleRequest(
 	finished = true;
 	if (controller.signal.aborted || reply.raw.destroyed) return reply;
 	if (result.kind === "error" && !sink.committed) {
-		const err = clientError(protocol, result.status, result.message, result.retryAfterSeconds, result.resetsAt);
+		const err = clientError(
+			protocol,
+			result.status,
+			result.message,
+			result.retryAfterSeconds,
+			result.resetsAt,
+			codexClient,
+		);
 		const headers: Record<string, string> = { "content-type": "application/json; charset=utf-8" };
 		if (err.retryAfterSeconds !== null) headers["retry-after"] = String(err.retryAfterSeconds);
+		if (codexClient) {
+			Object.assign(headers, codexRateLimitHeaders(result.resetsAt));
+		}
 		reply.raw.writeHead(err.status, headers);
 		reply.raw.end(JSON.stringify(err.body));
 		return reply;

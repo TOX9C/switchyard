@@ -24,7 +24,7 @@ import { withTruncationNote } from "./continuation.ts";
 import { withoutRepeatedAssistantText } from "./repetition.ts";
 import { finishCall } from "./finish.ts";
 import { firstByteTimeoutMs, MAX_ATTEMPTS, maxConcurrent, raceAfterMs, streamIdleTimeoutMs, type PipelineDeps } from "./deps.ts";
-import { limitResetAt, retryAfterMs, upstreamErrorMessage } from "./errors.ts";
+import { limitResetAt, resetAtFromBody, retryAfterMs, upstreamErrorMessage } from "./errors.ts";
 import {
 	enabledAccountCount,
 	findAccount,
@@ -379,7 +379,7 @@ export async function runAttempts(options: {
 	};
 	const httpOutcome = (response: UpstreamResponse, bodyText: string): Finished => {
 		const retry = retryAfterMs(response.headers, now());
-		const resetsAt = limitResetAt(response.status, retry, now());
+		const resetsAt = resetAtFromBody(bodyText, response.status) ?? limitResetAt(response.status, retry, now());
 		return {
 			kind: "http",
 			status: response.status,
