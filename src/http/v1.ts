@@ -130,12 +130,12 @@ async function handleRequest(
 		// The upstream turn may already be complete. Don't retry or append a
 		// second terminal frame after a failed local write.
 		console.error("[http] SSE request failed");
-		return { kind: "error" as const, status: 500, message: "Internal server error", retryAfterSeconds: null };
+		return { kind: "error" as const, status: 500, message: "Internal server error", retryAfterSeconds: null, resetsAt: undefined };
 	});
 	finished = true;
 	if (controller.signal.aborted || reply.raw.destroyed) return reply;
 	if (result.kind === "error" && !sink.committed) {
-		const err = clientError(protocol, result.status, result.message, result.retryAfterSeconds);
+		const err = clientError(protocol, result.status, result.message, result.retryAfterSeconds, result.resetsAt);
 		const headers: Record<string, string> = { "content-type": "application/json; charset=utf-8" };
 		if (err.retryAfterSeconds !== null) headers["retry-after"] = String(err.retryAfterSeconds);
 		reply.raw.writeHead(err.status, headers);

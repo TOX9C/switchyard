@@ -428,6 +428,24 @@ test("all accounts blocked returns 429 with retryAfterSeconds", async (t) => {
 	assert.equal(body.error?.type, "rate_limit_error");
 });
 
+test("rate-limit JSON errors include the reset timestamp T3 uses for recovery", async (t) => {
+	const executor = stubExecutor("nvidia", () =>
+		jsonUpstream({ error: { message: "five-hour limit reached" } }, { status: 429, headers: { "retry-after": "30" } }),
+	);
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "nvidia" });
+
+	const before = Math.floor(Date.now() / 1000);
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	const error = (res.body as { error: Record<string, unknown> }).error;
+	assert.equal(res.status, 429);
+	assert.ok(typeof error.resets_at === "number");
+	assert.ok((error.resets_at as number) >= before + 29);
+	assert.ok((error.resets_at as number) <= before + 31);
+});
+
 test("unknown provider returns 404", async (t) => {
 	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
 	const h = makeHarness(t, [executor]);

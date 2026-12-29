@@ -24,7 +24,7 @@ import { withTruncationNote } from "./continuation.ts";
 import { withoutRepeatedAssistantText } from "./repetition.ts";
 import { finishCall } from "./finish.ts";
 import { firstByteTimeoutMs, MAX_ATTEMPTS, maxConcurrent, raceAfterMs, streamIdleTimeoutMs, type PipelineDeps } from "./deps.ts";
-import { retryAfterMs, upstreamErrorMessage } from "./errors.ts";
+import { limitResetAt, retryAfterMs, upstreamErrorMessage } from "./errors.ts";
 import {
 	enabledAccountCount,
 	findAccount,
@@ -67,6 +67,7 @@ export type LoopResult =
 			status: number;
 			message: string;
 			retryAfterSeconds: number | null;
+			resetsAt?: number;
 			failure: FailureCode;
 			wroteClientEvent: boolean;
 	  }
@@ -210,6 +211,7 @@ export async function runAttempts(options: {
 		status: number;
 		message: string;
 		retryAfterSeconds: number | null;
+		resetsAt?: number;
 		failure: FailureCode;
 		account: Account | null;
 	} | null = null;
@@ -221,6 +223,7 @@ export async function runAttempts(options: {
 		retryAfterSeconds: number | null,
 		account: Account | null,
 		clientResponse: unknown,
+		resetsAt?: number,
 	): LoopResult => {
 		finishCall(
 			deps,
@@ -238,7 +241,7 @@ export async function runAttempts(options: {
 			{ clientRequest: artifactBody, attempts: artifactAttempts, clientResponse },
 			{ raw: null, account, firstByteAt },
 		);
-		return {
+		const result: Extract<LoopResult, { kind: "error" }> = {
 			kind: "error",
 			status,
 			message: msg,
@@ -246,6 +249,8 @@ export async function runAttempts(options: {
 			failure,
 			wroteClientEvent,
 		};
+		if (resetsAt !== undefined) result.resetsAt = resetsAt;
+		return result;
 	};
 
 	const applyOutcome = (outcome: AttemptOutcome, account: Account, secret: Account["secret"]): Bench => {
@@ -372,13 +377,18 @@ export async function runAttempts(options: {
 			},
 		};
 	};
-	const httpOutcome = (response: UpstreamResponse, bodyText: string): Finished => ({
-		kind: "http",
-		status: response.status,
-		retryAfterMs: retryAfterMs(response.headers, now()),
-		bodyText,
-		upstreamResponse: null,
-	});
+	const httpOutcome = (response: UpstreamResponse, bodyText: string): Finished => {
+		const retry = retryAfterMs(response.headers, now());
+		const resetsAt = limitResetAt(response.status, retry, now());
+		return {
+			kind: "http",
+			status: response.status,
+			retryAfterMs: retry,
+			...(resetsAt === undefined ? {} : { resetsAt }),
+			bodyText,
+			upstreamResponse: null,
+		};
+	};
 	// Redacts, benches and records one attempt that reached an outcome.
 	const settleAttempt = (attempt: Attempt, raw: Finished, options: { endedAt: number; status: number | null; keyBlameless: boolean }) => {
 		const { account } = attempt;
@@ -766,6 +776,7 @@ export async function runAttempts(options: {
 				clientErr.retryAfterSeconds,
 				account,
 				outcome.kind === "http" ? outcome.clientResponse ?? null : null,
+				clientErr.resetsAt,
 			);
 		}
 		if (egressDown) {
@@ -822,10 +833,19 @@ export async function runAttempts(options: {
 			lastFailure.retryAfterSeconds,
 			lastFailure.account ?? lastAccount,
 			null,
+			lastFailure.resetsAt,
 		);
 	}
 	const retryAfterSeconds = blockedRetryAfterMs !== null && blockedRetryAfterMs > 0 ? Math.ceil(blockedRetryAfterMs / 1000) : null;
-	return failNow("all_blocked", 429, `all accounts for ${provider}/${model} are blocked`, retryAfterSeconds, null, null);
+	return failNow(
+		"all_blocked",
+		429,
+		`all accounts for ${provider}/${model} are blocked`,
+		retryAfterSeconds,
+		null,
+		null,
+		limitResetAt(429, blockedRetryAfterMs, now()),
+	);
 }
 
 const monotonicNow = performance.now.bind(performance);

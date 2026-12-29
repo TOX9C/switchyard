@@ -13,6 +13,14 @@ export type ClientError = {
 	retryAfterSeconds: number | null;
 };
 
+// T3 uses an absolute Unix timestamp to arm usage-limit recovery. Keep this
+// signal limited to rate-limit responses so ordinary transient failures do not
+// become resumable usage-limit failures.
+export function limitResetAt(status: number, retryAfterMs: number | null, now: number): number | undefined {
+	if (status !== 429 || retryAfterMs === null || !Number.isFinite(retryAfterMs) || retryAfterMs < 0) return undefined;
+	return Math.floor((now + retryAfterMs) / 1000);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -75,10 +83,11 @@ function openAIErrorTypeAndCode(status: number): { type: string; code: string } 
 	}
 }
 
-export function openAIErrorBody(status: number, message: string): unknown {
+export function openAIErrorBody(status: number, message: string, resetsAt?: number): unknown {
 	const { type, code } = openAIErrorTypeAndCode(status);
 	const error: Record<string, unknown> = { message, type };
 	if (code !== "") error["code"] = code;
+	if (status === 429 && resetsAt !== undefined) error["resets_at"] = resetsAt;
 	return { error };
 }
 
@@ -162,11 +171,17 @@ export function statusText(status: number): string {
 	return texts[status] ?? "Error";
 }
 
-export function clientError(protocol: ClientProtocol, status: number, message: string, retryAfterSeconds: number | null): ClientError {
+export function clientError(
+	protocol: ClientProtocol,
+	status: number,
+	message: string,
+	retryAfterSeconds: number | null,
+	resetsAt?: number,
+): ClientError {
 	const body =
 		protocol === "anthropic"
 			? anthropicErrorBody(status, message)
-			: openAIErrorBody(status, message);
+			: openAIErrorBody(status, message, resetsAt);
 	return { status, body, retryAfterSeconds };
 }
 
@@ -216,6 +231,7 @@ export function streamErrorEvent(
 	message: string,
 	sequenceNumber: number,
 	codexClient: boolean,
+	resetsAt?: number,
 ): SseEvent {
 	if (protocol === "anthropic") {
 		const detail = claudeErrorDetail(status, message);
@@ -224,6 +240,7 @@ export function streamErrorEvent(
 	if (protocol === "openai-responses") {
 		const cls = responsesStreamErrorClass(status);
 		const error = { type: cls.errorType, code: cls.code, message, param: null };
+		if (status === 429 && resetsAt !== undefined) (error as Record<string, unknown>)["resets_at"] = resetsAt;
 		if (codexClient) {
 			return {
 				event: "response.failed",
@@ -241,6 +258,6 @@ export function streamErrorEvent(
 	}
 	// The numeric status lets clients (OMP) tell a transient upstream failure
 	// from a permanent one; inside a 200 stream it is the only status they see.
-	const body = openAIErrorBody(status, message) as { error: Record<string, unknown> };
+	const body = openAIErrorBody(status, message, resetsAt) as { error: Record<string, unknown> };
 	return { event: null, data: JSON.stringify({ error: { ...body.error, status } }) };
 }

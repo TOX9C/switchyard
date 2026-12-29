@@ -21,3 +21,23 @@ test("openai-chat stream error keeps the status for other upstream failures", ()
 		assert.equal(body.error.status, status);
 	}
 });
+
+test("openai stream errors expose an absolute reset time for rate limits", () => {
+	const resetAt = 1_800_000_000;
+	const chat = JSON.parse(streamErrorEvent("openai-chat", 429, "limited", 0, false, resetAt).data) as {
+		error: Record<string, unknown>;
+	};
+	assert.equal(chat.error.resets_at, resetAt);
+
+	const responses = JSON.parse(streamErrorEvent("openai-responses", 429, "limited", 0, true, resetAt).data) as {
+		response: { error: Record<string, unknown> };
+	};
+	assert.equal(responses.response.error.resets_at, resetAt);
+});
+
+test("non-rate-limit stream errors do not expose a reset time", () => {
+	const body = JSON.parse(streamErrorEvent("openai-chat", 503, "busy", 0, false, 1_800_000_000).data) as {
+		error: Record<string, unknown>;
+	};
+	assert.equal("resets_at" in body.error, false);
+});
