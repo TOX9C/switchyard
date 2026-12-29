@@ -32,6 +32,7 @@ export type AttemptOutcome =
 			kind: "http";
 			status: number;
 			retryAfterMs: number | null;
+			resetsAt?: number;
 			bodyText: string;
 			upstreamResponse: unknown;
 			// Present when a terminal SSE failure followed committed client events.
@@ -154,16 +155,18 @@ export function outcomeArtifact(outcome: AttemptOutcome): unknown {
 // Client-facing status/message/retryAfter/failure for a failed attempt.
 export function outcomeError(
 	outcome: Exclude<AttemptOutcome, { kind: "success" | "cancelled" }>,
-): { status: number; message: string; retryAfterSeconds: number | null; failure: FailureCode } {
+): { status: number; message: string; retryAfterSeconds: number | null; failure: FailureCode; resetsAt?: number } {
 	switch (outcome.kind) {
 		case "http": {
-			return {
+			const result: { status: number; message: string; retryAfterSeconds: number | null; failure: FailureCode; resetsAt?: number } = {
 				status: outcome.status,
 				message: outcome.bodyText,
 				retryAfterSeconds:
 					outcome.retryAfterMs === null ? null : Math.max(0, Math.ceil(outcome.retryAfterMs / 1000)),
 				failure: outcome.status === 400 ? "bad_request" : "upstream_http",
 			};
+			if (outcome.resetsAt !== undefined) result.resetsAt = outcome.resetsAt;
+			return result;
 		}
 		case "invalid_grant":
 			return { status: 401, message: outcome.summary, retryAfterSeconds: null, failure: "upstream_http" };

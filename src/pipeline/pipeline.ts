@@ -3,7 +3,7 @@
 import type { ClientProtocol } from "../protocols/types.ts";
 import type { SseEvent } from "../protocols/sse.ts";
 import { responsesFailure } from "../protocols/openai-responses/failure.ts";
-import { clientError, isCodexResponsesClient, streamErrorEvent } from "./errors.ts";
+import { clientError, isCodexResponsesClient, limitResetAt, streamErrorEvent } from "./errors.ts";
 import { ModelBackoff } from "./retry-wait.ts";
 import { PipelineTimings } from "./timings.ts";
 import { ResponseProcessingError, runAttempts, type LoopResult } from "./loop.ts";
@@ -40,7 +40,7 @@ export type JsonOutcome = {
 
 export type StreamResult =
 	| { kind: "done" }
-	| { kind: "error"; status: number; message: string; retryAfterSeconds: number | null };
+	| { kind: "error"; status: number; message: string; retryAfterSeconds: number | null; resetsAt?: number };
 
 export type ModelListEntry = {
 	id: string;
@@ -91,7 +91,7 @@ function toJsonOutcome(protocol: ClientProtocol, result: LoopResult, successBody
 	if (result.kind === "success") {
 		return { kind: "json", status: result.status, body: successBody, retryAfterSeconds: null };
 	}
-	const err = clientError(protocol, result.status, result.message, result.retryAfterSeconds);
+	const err = clientError(protocol, result.status, result.message, result.retryAfterSeconds, result.resetsAt);
 	return { kind: "json", status: err.status, body: err.body, retryAfterSeconds: err.retryAfterSeconds };
 }
 
@@ -124,7 +124,15 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				if (prepared.upstreamProtocol === "openai-responses") {
 					const failure = responsesFailure(parsedBody);
 					if (failure !== null) {
-						return { kind: "http", status: failure.status, retryAfterMs: failure.retryAfterMs, bodyText: failure.message, upstreamResponse: parsedBody };
+						const resetsAt = limitResetAt(failure.status, failure.retryAfterMs, now());
+						return {
+							kind: "http",
+							status: failure.status,
+							retryAfterMs: failure.retryAfterMs,
+							...(resetsAt === undefined ? {} : { resetsAt }),
+							bodyText: failure.message,
+							upstreamResponse: parsedBody,
+						};
 					}
 				}
 				try {
@@ -267,10 +275,12 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				if (pumped.clientGone || (signal.aborted && !streamTranslator.complete && !pumped.forwardedUpstreamError)) return { kind: "cancelled" };
 				if (pumped.upstreamErrorStatus !== null) {
 					forwardedUpstreamError = pumped.forwardedUpstreamError;
+					const resetsAt = limitResetAt(pumped.upstreamErrorStatus, pumped.upstreamRetryAfterMs, now());
 					return {
 						kind: "http",
 						status: pumped.upstreamErrorStatus,
 						retryAfterMs: pumped.upstreamRetryAfterMs,
+						...(resetsAt === undefined ? {} : { resetsAt }),
 						bodyText: input.codexSocket === undefined ? message(pumped.readError) : "Codex upstream rejected the WebSocket turn",
 						upstreamResponse: pumped.rawText,
 						clientResponse: pumped.wroteClientEvent ? pumped.clientEvents : undefined,
@@ -342,23 +352,33 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 			// Post-commit failures (keep-alive sent or client bytes written)
 			// must end as an SSE error event, not an HTTP status.
 			if (countingSink.committed || result.wroteClientEvent) {
-				if (input.codexSocket !== undefined) return { kind: "error", status: result.status, message: result.message, retryAfterSeconds: result.retryAfterSeconds };
+				if (input.codexSocket !== undefined) {
+					return {
+						kind: "error",
+						status: result.status,
+						message: result.message,
+						retryAfterSeconds: result.retryAfterSeconds,
+						...(result.resetsAt === undefined ? {} : { resetsAt: result.resetsAt }),
+					};
+				}
 				const codex = isCodexResponsesClient(
 					headerValue(prepared.headers, "user-agent"),
 					headerValue(prepared.headers, "originator"),
 				);
 				await countingSink.write(
-					streamErrorEvent(input.protocol, result.status, result.message, eventSeq, codex),
+					streamErrorEvent(input.protocol, result.status, result.message, eventSeq, codex, result.resetsAt),
 				);
 				countingSink.flush?.();
 				return { kind: "done" };
 			}
-			return {
+			const streamResult: Extract<StreamResult, { kind: "error" }> = {
 				kind: "error",
 				status: result.status,
 				message: result.message,
 				retryAfterSeconds: result.retryAfterSeconds,
 			};
+			if (result.resetsAt !== undefined) streamResult.resetsAt = result.resetsAt;
+			return streamResult;
 		},
 
 		listModels: createModelListing(deps, now),
