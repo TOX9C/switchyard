@@ -19,6 +19,8 @@ services:
       SWITCHYARD_CODEX_CALLBACK_HOST: 0.0.0.0
       SWITCHYARD_CODEX_WEBSOCKETS: ${SWITCHYARD_CODEX_WEBSOCKETS:-0}
       SWITCHYARD_ASTRA_AUDIO_GUARD: ${SWITCHYARD_ASTRA_AUDIO_GUARD:-0}
+      # Optional bearer key for T3's CLIProxy-compatible usage-limit source.
+      SWITCHYARD_MANAGEMENT_KEY: ${SWITCHYARD_MANAGEMENT_KEY:-}
       TZ: Asia/Baghdad
       SWITCHYARD_TAILSCALE_HOST: apollos.tailb76b8b.ts.net
     volumes:

@@ -69,6 +69,7 @@ export async function main(): Promise<void> {
 		codexWebSockets,
 		astraAudioGuard,
 		maxBodyBytes: config.maxBodyBytes,
+		managementKey: config.managementKey,
 	});
 	await app.listen({ host: config.host, port: config.port });
 	await settings.apply();
