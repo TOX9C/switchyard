@@ -428,6 +428,32 @@ test("all accounts blocked returns 429 with retryAfterSeconds", async (t) => {
 	assert.equal(body.error?.type, "rate_limit_error");
 });
 
+test("all quota-benched accounts return their reset immediately", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()));
+	const h = makeHarness(t, [executor]);
+	const resetAt = Date.now() + 60_000;
+	for (const id of ["acct-a", "acct-b"]) {
+		addAccount(h.db, h.secrets, { id, provider: "nvidia" });
+		saveAccountState(
+			h.db,
+			id,
+			createAccountState({
+				models: [[modelId("test-model"), createModelState({ retryAfter: resetAt, reason: "quota" })]],
+			}),
+		);
+	}
+
+	const res = await h.pipeline.handleJson(input("openai-chat", chatBody("nvidia/test-model")));
+	assert.equal(res.kind, "json");
+	if (res.kind !== "json") return;
+	assert.equal(res.status, 429);
+	assert.equal(executor.calls.length, 0);
+	assert.equal((res.body as { error: { message: string } }).error.message, "all accounts for nvidia/test-model are at their usage limit");
+	assert.ok(res.retryAfterSeconds !== null && res.retryAfterSeconds > 0);
+	assert.ok(res.resetsAt !== undefined);
+	assert.ok(Math.abs(res.resetsAt - Math.floor(resetAt / 1000)) <= 1);
+});
+
 test("rate-limit JSON errors include the reset timestamp T3 uses for recovery", async (t) => {
 	const executor = stubExecutor("nvidia", () =>
 		jsonUpstream({ error: { message: "five-hour limit reached" } }, { status: 429, headers: { "retry-after": "30" } }),

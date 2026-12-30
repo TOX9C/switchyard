@@ -5,7 +5,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Account } from "../domain/account.ts";
 import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
-import type { AccountId } from "../domain/ids.ts";
+import type { AccountId, ModelId } from "../domain/ids.ts";
 import { CredentialTimeoutError, ExternalCredentialOwnershipError, InvalidGrantError, credentialFor, parseCredential } from "../credentials/store.ts";
 import { createArtifactCapture, MAX_ARTIFACT_ATTEMPTS } from "../logs/capture.ts";
 import { OAuthTokenError } from "../oauth/http.ts";
@@ -14,7 +14,7 @@ import { getAccount, loadAccountState, saveAccountState } from "../storage/accou
 import { getProvider, providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
-import type { Selector } from "../routing/selector.ts";
+import type { Candidate, Selector } from "../routing/selector.ts";
 import { redactDiagnostic } from "../credentials/redact.ts";
 import type { Credential, UpstreamCall, UpstreamResponse } from "../providers/types.ts";
 import { classify } from "../accounts/classify.ts";
@@ -76,6 +76,26 @@ const ERROR_BODY_LIMIT = 256 * 1024;
 const ASTRA_AUDIO_TOO_LARGE = "The combined audio input is too large.";
 const ASTRA_AUDIO_RECOVERY_FAILED =
 	"Astra audio history is too large to recover safely; retry with a shorter audio history.";
+
+// A quota bench is different from a transient failure. Once every enabled
+// candidate for this model is known to be quota-blocked, return the reset to
+// the client immediately so clients such as Codex can schedule recovery.
+function quotaResetAtIfAllBlocked(
+	candidates: readonly Candidate[],
+	model: ModelId,
+	now: number,
+): number | null {
+	let enabled = 0;
+	let earliest: number | null = null;
+	for (const candidate of candidates) {
+		if (!candidate.account.enabled) continue;
+		enabled += 1;
+		const block = blockReason(candidate.account, candidate.state, model, now);
+		if (block?.reason !== "quota" || block.until === null || block.until <= now) return null;
+		earliest = earliest === null ? block.until : Math.min(earliest, block.until);
+	}
+	return enabled === 0 ? null : earliest;
+}
 
 function isAstraAudioGuardTarget(
 	deps: PipelineDeps,
@@ -534,6 +554,21 @@ export async function runAttempts(options: {
 		const benchWait = pick.retryAfterMs;
 		blockedRetryAfterMs = benchWait;
 		if (pick.accountId === null) {
+			const quotaResetAt = rejectedAudio.size === 0
+				? quotaResetAtIfAllBlocked(all, model, at)
+				: null;
+			if (quotaResetAt !== null) {
+				const retryAfter = Math.max(0, quotaResetAt - at);
+				return failNow(
+					"all_blocked",
+					429,
+					`all accounts for ${provider}/${model} are at their usage limit`,
+					Math.ceil(retryAfter / 1000),
+					lastAccount,
+					null,
+					Math.floor(quotaResetAt / 1000),
+				);
+			}
 			const waitingAt = retryNow();
 			const remaining = deadline - waitingAt;
 			if (remaining <= 0) break;

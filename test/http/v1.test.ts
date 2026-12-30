@@ -18,7 +18,7 @@ import { createCallRecorder } from "../../src/logs/recorder.ts";
 import { createBindingCache } from "../../src/routing/bindings.ts";
 import { loadSecretBox, type SecretBox } from "../../src/storage/secrets.ts";
 import { openDb } from "../../src/storage/db.ts";
-import { deleteAccount, upsertAccount } from "../../src/storage/accounts.ts";
+import { deleteAccount, saveAccountState, upsertAccount } from "../../src/storage/accounts.ts";
 import { listProviderModels, setProviderModelEnabled, syncProviderModels, upsertProvider } from "../../src/storage/providers.ts";
 import { createAccount } from "../../src/domain/account.ts";
 import {
@@ -33,6 +33,7 @@ import {
 } from "../pipeline/helpers.ts";
 import type { Executor } from "../../src/providers/types.ts";
 import { modelId, providerId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
+import { createAccountState, createModelState } from "../../src/domain/state.ts";
 import { putSetting } from "../../src/storage/settings.ts";
 
 function tempDir(): { dir: string; db: DatabaseSync; dataDir: string; secrets: SecretBox } {
@@ -127,6 +128,31 @@ test("POST /v1/responses exposes Codex rate-limit headers for T3 recovery", asyn
 	assert.equal(res.headers["x-codex-active-limit"], "codex");
 	assert.equal(res.headers["x-codex-primary-used-percent"], "100");
 	assert.equal(res.headers["x-codex-primary-reset-at"], "1800000000");
+});
+
+test("POST /v1/responses exposes preflight quota resets for T3 recovery", async (t) => {
+	const executor = stubExecutor("nvidia", () => jsonUpstream(chatCompletion()), { protocol: "openai-responses" });
+	const { app, db, secrets } = await makeApp(t, [executor], undefined, undefined, 0);
+	const resetAt = Date.now() + 60_000;
+	for (const id of ["acct-a", "acct-b"]) {
+		addAccount(db, secrets, { id, provider: "nvidia" });
+		saveAccountState(db, id, createAccountState({
+			models: [[modelId("test-model"), createModelState({ retryAfter: resetAt, reason: "quota" })]],
+		}));
+	}
+
+	const res = await app.inject({
+		method: "POST",
+		url: "/v1/responses",
+		headers: { "content-type": "application/json", "user-agent": "codex_cli_rs/1.0", originator: "codex_cli_rs" },
+		payload: { model: "nvidia/test-model", input: "hi" },
+	});
+	assert.equal(res.statusCode, 429);
+	assert.equal(executor.calls.length, 0);
+	assert.equal(res.json<{ error: { type?: string } }>().error.type, "usage_limit_reached");
+	assert.equal(res.headers["x-codex-active-limit"], "codex");
+	assert.equal(res.headers["x-codex-primary-used-percent"], "100");
+	assert.ok(Math.abs(Number(res.headers["x-codex-primary-reset-at"]) - Math.floor(resetAt / 1000)) <= 1);
 });
 
 test("POST /v1/responses does not emit Codex rate-limit headers for ordinary OpenAI clients", async (t) => {
