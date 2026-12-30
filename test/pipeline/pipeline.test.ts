@@ -750,6 +750,26 @@ test("a retryable first Responses failure swaps accounts without forwarding the 
 	assert.equal(loadAccountState(h.db, "acct-a").models.get(modelId("test-model"))?.reason, "quota");
 });
 
+test("a streamed Responses usage limit preserves resets_at for the client and local cooldown", async (t) => {
+	const resetAt = Math.floor(Date.now() / 1_000) + 11;
+	const failure = {
+		type: "error",
+		error: {
+			type: "usage_limit_reached",
+			message: "Synthetic quota",
+			resets_at: resetAt,
+		},
+	};
+	const executor = stubExecutor("codex", () => sseUpstream(`data: ${JSON.stringify(failure)}\n\n`), { protocol: "openai-responses" });
+	const h = makeHarness(t, [executor]);
+	addAccount(h.db, h.secrets, { id: "acct-a", provider: "codex" });
+	const sink = collectSink();
+	const result = await h.pipeline.handleStream(input("openai-responses", { model: "codex/test-model", input: "hi", stream: true }), sink);
+	assert.deepEqual(result, { kind: "error", status: 429, message: failure.error.message, retryAfterSeconds: null, resetsAt: resetAt });
+	assert.equal(sink.events.length, 0);
+	assert.equal(loadAccountState(h.db, "acct-a").models.get(modelId("test-model"))?.retryAfter, resetAt * 1_000);
+});
+
 test("code-only Responses request failures do not commit, retry or bench", async (t) => {
 	for (const code of ["invalid_value", "previous_response_not_found"]) {
 		await t.test(code, async (t) => {

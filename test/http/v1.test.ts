@@ -185,6 +185,49 @@ test("POST /v1/responses short-circuits on fresh exhausted Codex quota samples",
 	assert.ok(Math.abs(Number(res.headers["x-codex-primary-reset-at"]) - Math.floor(resetAt / 1000)) <= 1);
 });
 
+test("mock Codex client resumes the same request after a Switchyard usage limit", { timeout: 15_000 }, async (t) => {
+	let attempts = 0;
+	const resetAt = Math.floor(Date.now() / 1000) + 11;
+	const executor = stubExecutor("mock", () => {
+		attempts += 1;
+		if (attempts === 1) {
+			return jsonUpstream(
+				{ error: { type: "usage_limit_reached", message: "mock five-hour limit", resets_at: resetAt } },
+				{ status: 429, headers: { "retry-after": "11" } },
+			);
+		}
+		return jsonUpstream({ id: "mock-response", object: "response", status: "completed", output: [] });
+	}, { protocol: "openai-responses" });
+	const { app, db, secrets } = await makeApp(t, [executor], undefined, undefined, 0);
+	addAccount(db, secrets, { id: "mock-account", provider: "mock" });
+	const url = await app.listen({ host: "127.0.0.1", port: 0 });
+	const request = () => fetch(`${url}/v1/responses`, {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			"user-agent": "codex_cli_rs/1.0",
+			originator: "codex_cli_rs",
+			"session-id": "mock-thread",
+		},
+		body: JSON.stringify({ model: "mock/test-model", input: "resume me" }),
+	});
+
+	const limited = await request();
+	assert.equal(limited.status, 429);
+	const limitedBody = await limited.json() as { error?: { type?: string; resets_at?: number } };
+	assert.equal(limitedBody.error?.type, "usage_limit_reached");
+	assert.equal(limitedBody.error?.resets_at, resetAt);
+	assert.equal(Number(limited.headers.get("x-codex-primary-reset-at")), resetAt);
+
+	const waitMs = Math.max(0, resetAt * 1_000 - Date.now() + 25);
+	await delay(waitMs);
+	const resumed = await request();
+	assert.equal(resumed.status, 200);
+	assert.equal((await resumed.json() as { id?: string }).id, "mock-response");
+	assert.equal(attempts, 2);
+	assert.equal(executor.calls[0]!.account.id, executor.calls[1]!.account.id);
+});
+
 test("POST /v1/responses does not emit Codex rate-limit headers for ordinary OpenAI clients", async (t) => {
 	const executor = stubExecutor("nvidia", () =>
 		jsonUpstream(
