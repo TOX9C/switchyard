@@ -5,7 +5,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Account } from "../domain/account.ts";
 import type { CallArtifact, FailureCode, StickyTag } from "../domain/call.ts";
-import type { AccountId } from "../domain/ids.ts";
+import type { AccountId, ModelId } from "../domain/ids.ts";
 import { CredentialTimeoutError, ExternalCredentialOwnershipError, InvalidGrantError, credentialFor, parseCredential } from "../credentials/store.ts";
 import { createArtifactCapture, MAX_ARTIFACT_ATTEMPTS } from "../logs/capture.ts";
 import { OAuthTokenError } from "../oauth/http.ts";
@@ -14,7 +14,7 @@ import { getAccount, loadAccountState, saveAccountState } from "../storage/accou
 import { getProvider, providerModelEnabled } from "../storage/providers.ts";
 import { getSetting } from "../storage/settings.ts";
 import { resolve, normalizeRebindOn } from "../routing/bindings.ts";
-import type { Selector } from "../routing/selector.ts";
+import type { Candidate, Selector } from "../routing/selector.ts";
 import { redactDiagnostic } from "../credentials/redact.ts";
 import type { Credential, UpstreamCall, UpstreamResponse } from "../providers/types.ts";
 import { classify } from "../accounts/classify.ts";
@@ -25,6 +25,7 @@ import { withoutRepeatedAssistantText } from "./repetition.ts";
 import { finishCall } from "./finish.ts";
 import { firstByteTimeoutMs, MAX_ATTEMPTS, maxConcurrent, raceAfterMs, streamIdleTimeoutMs, type PipelineDeps } from "./deps.ts";
 import { limitResetAt, resetAtFromBody, retryAfterMs, upstreamErrorMessage } from "./errors.ts";
+import { quotaRanks } from "../quota/resets.ts";
 import {
 	enabledAccountCount,
 	findAccount,
@@ -76,6 +77,36 @@ const ERROR_BODY_LIMIT = 256 * 1024;
 const ASTRA_AUDIO_TOO_LARGE = "The combined audio input is too large.";
 const ASTRA_AUDIO_RECOVERY_FAILED =
 	"Astra audio history is too large to recover safely; retry with a shorter audio history.";
+
+// A quota bench is different from a transient failure. Once every enabled
+// candidate for this model is known to be quota-blocked, return the reset to
+// the client immediately so clients such as Codex can schedule recovery.
+function quotaResetAtIfAllBlocked(
+	candidates: readonly Candidate[],
+	db: PipelineDeps["db"],
+	provider: string,
+	model: ModelId,
+	now: number,
+): number | null {
+	const sampled = quotaRanks(db, provider, model, now);
+	let enabled = 0;
+	let earliest: number | null = null;
+	for (const candidate of candidates) {
+		if (!candidate.account.enabled) continue;
+		enabled += 1;
+		const block = blockReason(candidate.account, candidate.state, model, now);
+		if (block !== null && block.reason !== "quota") return null;
+		const rank = sampled.get(candidate.account.id);
+		const resetAt = block?.reason === "quota" && block.until !== null && block.until > now
+			? block.until
+			: rank?.exhausted === true && rank.resetAt !== null && rank.resetAt > now
+				? rank.resetAt
+				: null;
+		if (resetAt === null) return null;
+		earliest = earliest === null ? resetAt : Math.min(earliest, resetAt);
+	}
+	return enabled === 0 ? null : earliest;
+}
 
 function isAstraAudioGuardTarget(
 	deps: PipelineDeps,
@@ -517,6 +548,21 @@ export async function runAttempts(options: {
 			astraRecoveryAccount = null;
 		}
 		if (rejectedAudio.size) all = all.filter(({ account }) => !rejectedAudio.has(account.id));
+		const quotaResetAt = rejectedAudio.size === 0
+			? quotaResetAtIfAllBlocked(all, db, provider, model, at)
+			: null;
+		if (quotaResetAt !== null) {
+			const retryAfter = Math.max(0, quotaResetAt - at);
+			return failNow(
+				"all_blocked",
+				429,
+				`all accounts for ${provider}/${model} are at their usage limit`,
+				Math.ceil(retryAfter / 1000),
+				lastAccount,
+				null,
+				Math.floor(quotaResetAt / 1000),
+			);
+		}
 		const boundSession = socket?.accountId != null ? null : sessionId;
 		const pick = resolve({
 			sessionId: boundSession,

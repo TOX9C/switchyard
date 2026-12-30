@@ -76,6 +76,7 @@ export function toCallOutcome(outcome: AttemptOutcome, model: ModelId): CallOutc
 				model,
 				status: outcome.status,
 				retryAfterMs: outcome.retryAfterMs,
+				...(outcome.resetsAt === undefined ? {} : { resetsAt: outcome.resetsAt }),
 				bodySummary: summarize(outcome.bodyText),
 			};
 		case "invalid_grant":

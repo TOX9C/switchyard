@@ -297,7 +297,7 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
 				if (pumped.clientGone || (signal.aborted && !streamTranslator.complete && !pumped.forwardedUpstreamError)) return { kind: "cancelled" };
 				if (pumped.upstreamErrorStatus !== null) {
 					forwardedUpstreamError = pumped.forwardedUpstreamError;
-					const resetsAt = limitResetAt(pumped.upstreamErrorStatus, pumped.upstreamRetryAfterMs, now());
+					const resetsAt = pumped.upstreamResetsAt ?? limitResetAt(pumped.upstreamErrorStatus, pumped.upstreamRetryAfterMs, now());
 					return {
 						kind: "http",
 						status: pumped.upstreamErrorStatus,

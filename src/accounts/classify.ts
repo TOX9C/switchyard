@@ -18,7 +18,14 @@ const REQUEST_SCOPED: ReadonlySet<number> = new Set([400, 413, 422]);
 
 export type CallOutcome =
 	| { kind: "success"; model: ModelId }
-	| { kind: "http"; model: ModelId; status: number; retryAfterMs: number | null; bodySummary: string }
+	| {
+			kind: "http";
+			model: ModelId;
+			status: number;
+			retryAfterMs: number | null;
+			resetsAt?: number;
+			bodySummary: string;
+	  }
 	| { kind: "invalid_grant"; model: ModelId; bodySummary?: string }
 	| { kind: "stream_truncated"; model: ModelId }
 	| { kind: "network"; model: ModelId; message: string };
@@ -59,13 +66,22 @@ function nextQuotaCooldown(prevLevel: number): { cooldownMs: number; level: numb
 	return { cooldownMs, level: level + 1 };
 }
 
-function quotaFailure(prev: ModelState | undefined, now: number, retryAfterMs: number | null): { until: number; level: number } {
+function quotaFailure(
+	prev: ModelState | undefined,
+	now: number,
+	retryAfterMs: number | null,
+	resetsAt: number | undefined,
+): { until: number; level: number } {
 	// quotaCooldownAfterFailure: a failure landing inside an open quota window
 	// reuses that window instead of escalating the backoff ladder.
 	if (prev?.reason === "quota" && prev.retryAfter !== null && prev.retryAfter > now) {
 		return { until: prev.retryAfter, level: prev.backoffLevel };
 	}
 	const prevLevel = prev?.backoffLevel ?? 0;
+	if (resetsAt !== undefined && Number.isFinite(resetsAt)) {
+		const resetAtMs = Math.floor(resetsAt * 1_000);
+		if (resetAtMs > now) return { until: resetAtMs, level: prevLevel };
+	}
 	if (retryAfterMs !== null) {
 		return { until: now + Math.max(retryAfterMs, MIN_QUOTA_COOLDOWN_FLOOR_MS), level: prevLevel };
 	}
@@ -145,7 +161,7 @@ export function classify(
 			return { ...account, models };
 		}
 		if (status === 429) {
-			const { until, level } = quotaFailure(prev, now, retryAfterMs);
+			const { until, level } = quotaFailure(prev, now, retryAfterMs, outcome.resetsAt);
 			benchModel(models, model, prev, {
 				retryAfter: neverShorter(until, prev, now),
 				backoffLevel: level,

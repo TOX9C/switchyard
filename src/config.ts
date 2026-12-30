@@ -7,6 +7,7 @@ export type AppConfig = {
 	dataDir: string;
 	allowedHosts: readonly string[];
 	maxBodyBytes: number;
+	managementKey?: string;
 };
 
 const DEFAULT_PORT = 20128;
@@ -44,5 +45,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 		dataDir: resolve(env.SWITCHYARD_DATA_DIR?.trim() || DEFAULT_DATA_DIR),
 		allowedHosts,
 		maxBodyBytes: parseMaxBodyBytes(env.SWITCHYARD_MAX_BODY_BYTES),
+		...(env.SWITCHYARD_MANAGEMENT_KEY?.trim() ? { managementKey: env.SWITCHYARD_MANAGEMENT_KEY.trim() } : {}),
 	};
 }

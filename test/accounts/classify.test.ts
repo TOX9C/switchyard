@@ -28,8 +28,15 @@ function stateWithModel(model: ModelId, patch: Partial<ModelState> = {}): Accoun
 	});
 }
 
-function http(status: number, retryAfterMs: number | null = null): CallOutcome {
-	return { kind: "http", model: MODEL_A, status, retryAfterMs, bodySummary: `HTTP ${status}` };
+function http(status: number, retryAfterMs: number | null = null, resetsAt?: number): CallOutcome {
+	return {
+		kind: "http",
+		model: MODEL_A,
+		status,
+		retryAfterMs,
+		...(resetsAt === undefined ? {} : { resetsAt }),
+		bodySummary: `HTTP ${status}`,
+	};
 }
 
 test("success clears only that model's state", () => {
@@ -122,6 +129,13 @@ test("429 with Retry-After uses the hint with the 10s floor", () => {
 
 	const floored = classify(http(429, 2_000), NOW, undefined, emptyState());
 	assert.equal(floored.models.get(MODEL_A)?.retryAfter, NOW + MIN_QUOTA_COOLDOWN_FLOOR_MS);
+});
+
+test("429 with resets_at uses the absolute reset timestamp", () => {
+	const resetAt = (NOW + 45_000) / 1_000;
+	const next = classify(http(429, 60_000, resetAt), NOW, undefined, emptyState());
+	assert.equal(next.models.get(MODEL_A)?.retryAfter, Math.floor(resetAt * 1_000));
+	assert.equal(next.models.get(MODEL_A)?.reason, "quota");
 });
 
 test("429 inside an open quota window reuses it without escalating", () => {

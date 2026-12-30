@@ -83,6 +83,11 @@ set its base URL to `http://127.0.0.1:20128/v1`.
   capacity, forecasts, and routing signals use enabled providers/accounts and
   windows sampled within two hours that have not reached their reported reset.
   A pool without current contributors remains visible as history, with unknown live capacity.
+  When `SWITCHYARD_MANAGEMENT_KEY` is set, Switchyard also exposes the narrow
+  `/v0/management/auth-files` and `/v0/management/api-call` contract that T3
+  Code's CLIProxy usage-limit source uses. It reports Codex account windows from
+  the same live sampler, so proxy-backed Codex threads can receive a reset time
+  and arm T3's automatic recovery worker.
 - **Usage.** Requests and tokens by provider, model, and account. Logs and
   Usage show the share of input tokens read from cache. Usage divides total
   cache reads by total input tokens for the selected range or group. Cache
@@ -112,6 +117,7 @@ set its base URL to `http://127.0.0.1:20128/v1`.
 | `SWITCHYARD_DATA_DIR` | `./data` | Directory holding `switchyard.db` |
 | `SWITCHYARD_MIHOMO_BIN` | `/usr/local/bin/mihomo` when present, otherwise `mihomo` on `PATH` | Native mihomo binary override |
 | `SWITCHYARD_SECRET_KEY` | — | **Required.** 32 bytes, base64 or hex; encrypts stored credentials |
+| `SWITCHYARD_MANAGEMENT_KEY` | — | Optional bearer key for T3's CLIProxy-compatible usage-limit source |
 | `SWITCHYARD_ALLOWED_HOSTS` | — | Extra allowed Host names besides loopback, comma-separated (for example the Tailscale Serve name) |
 | `SWITCHYARD_TAILSCALE_HOST` | — | Single extra allowed Host name, kept for compatibility |
 

@@ -35,6 +35,7 @@ export type StreamPumpResult = {
 	readError: unknown;
 	upstreamErrorStatus: number | null;
 	upstreamRetryAfterMs: number | null;
+	upstreamResetsAt?: number;
 	forwardedUpstreamError: boolean;
 };
 
@@ -63,7 +64,7 @@ function isRetryableUpstreamStatus(status: number | undefined): boolean {
 	return status === 429 || status === 503;
 }
 
-function upstreamSseError(event: SseEvent, upstreamResponses: boolean): { message: string; status?: number; retryAfterMs?: number | null; root: unknown } | null {
+function upstreamSseError(event: SseEvent, upstreamResponses: boolean): { message: string; status?: number; retryAfterMs?: number | null; resetsAt?: number; root: unknown } | null {
 	const { data } = event;
 	if (!data.includes('"error"') && !(upstreamResponses && (event.event === "response.failed" || event.event === "error" || data.includes('"response.failed"')))) return null;
 	try {
@@ -128,6 +129,7 @@ export async function pumpStream(options: {
 	let readError: unknown = null;
 	let upstreamErrorStatus: number | null = null;
 	let upstreamRetryAfterMs: number | null = null;
+	let upstreamResetsAt: number | undefined;
 	let forwardedUpstreamError = false;
 	let firstByteSent = false;
 
@@ -232,6 +234,7 @@ export async function pumpStream(options: {
 				readError = new Error(upstreamError.message);
 				upstreamErrorStatus = upstreamError.status ?? null;
 				upstreamRetryAfterMs = upstreamError.retryAfterMs ?? null;
+				upstreamResetsAt = upstreamError.resetsAt;
 				break;
 			}
 			for (const out of options.translator.push(value)) {
@@ -271,6 +274,7 @@ export async function pumpStream(options: {
 		readError,
 		upstreamErrorStatus,
 		upstreamRetryAfterMs,
+		...(upstreamResetsAt === undefined ? {} : { upstreamResetsAt }),
 		forwardedUpstreamError,
 	};
 }

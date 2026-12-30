@@ -11,6 +11,7 @@ import { usageRoutes } from "./api-usage.ts";
 import { pricingRoutes } from "./api-pricing.ts";
 import { logRoutes } from "./api-logs.ts";
 import { quotaApi } from "./api-quota.ts";
+import { managementRoutes } from "./api-management.ts";
 import { providerRoutes } from "./api-providers.ts";
 import { accountRoutes } from "./api-accounts.ts";
 import { settingsRoutes } from "./api-settings.ts";
@@ -45,6 +46,7 @@ export type AppDeps = PipelineDeps & {
 	codexWebSockets?: boolean;
 	codexSocket?: CodexSocketFactory;
 	maxBodyBytes?: number;
+	managementKey?: string;
 	// Dashboard bundle directory; defaults to <repo>/ui/dist.
 	uiDir?: string;
 };
@@ -81,6 +83,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 		now: deps.now,
 	});
 	await app.register(quotaApi({ db: deps.db, secrets: deps.secrets, sampler, now: deps.now }));
+	await app.register(managementRoutes({
+		db: deps.db,
+		secrets: deps.secrets,
+		sampler: { checkAccount: sampler.checkAccount ?? (async () => undefined) },
+		now: deps.now,
+		managementKey: deps.managementKey,
+	}));
 	const now = deps.now;
 	await app.register(providerRoutes({
 		db: deps.db,
