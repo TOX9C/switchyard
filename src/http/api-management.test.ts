@@ -70,8 +70,37 @@ test("T3 management auth-files lists Codex identities without credentials", asyn
 	});
 	assert.equal(response.statusCode, 200);
 	assert.deepEqual(response.json(), {
-		files: [{ id: "codex-a", auth_index: "codex-a", provider: "codex", email: "a@example.com", id_token: { chatgpt_account_id: "workspace-a" } }],
+		files: [{ id: "Codex A", auth_index: "codex-a", provider: "codex", disabled: false, id_token: { chatgpt_account_id: "workspace-a" } }],
 	});
+});
+
+test("T3 management models route is available for the configured Codex pool", async (t) => {
+	const { app, db, dir } = await makeManagementApp();
+	t.after(async () => { await app.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+	const response = await app.inject({
+		method: "GET",
+		url: "/v0/management/auth-files/models?name=Codex%20A",
+		headers: { authorization: "Bearer test-management-key" },
+	});
+	assert.equal(response.statusCode, 200);
+	assert.deepEqual(response.json(), { models: [] });
+});
+
+test("T3 management api-call answers the reset-credits probe", async (t) => {
+	const { app, db, dir } = await makeManagementApp();
+	t.after(async () => { await app.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+	const response = await app.inject({
+		method: "POST",
+		url: "/v0/management/api-call",
+		headers: { authorization: "Bearer test-management-key", "content-type": "application/json" },
+		payload: {
+			auth_index: "codex-a",
+			method: "GET",
+			url: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
+		},
+	});
+	assert.equal(response.statusCode, 200);
+	assert.deepEqual(response.json(), { status_code: 200, body: JSON.stringify({ credits: [] }) });
 });
 
 test("T3 management api-call returns Codex usage windows", async (t) => {
