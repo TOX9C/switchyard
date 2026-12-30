@@ -25,6 +25,7 @@ import { withoutRepeatedAssistantText } from "./repetition.ts";
 import { finishCall } from "./finish.ts";
 import { firstByteTimeoutMs, MAX_ATTEMPTS, maxConcurrent, raceAfterMs, streamIdleTimeoutMs, type PipelineDeps } from "./deps.ts";
 import { limitResetAt, resetAtFromBody, retryAfterMs, upstreamErrorMessage } from "./errors.ts";
+import { quotaRanks } from "../quota/resets.ts";
 import {
 	enabledAccountCount,
 	findAccount,
@@ -82,17 +83,27 @@ const ASTRA_AUDIO_RECOVERY_FAILED =
 // the client immediately so clients such as Codex can schedule recovery.
 function quotaResetAtIfAllBlocked(
 	candidates: readonly Candidate[],
+	db: PipelineDeps["db"],
+	provider: string,
 	model: ModelId,
 	now: number,
 ): number | null {
+	const sampled = quotaRanks(db, provider, model, now);
 	let enabled = 0;
 	let earliest: number | null = null;
 	for (const candidate of candidates) {
 		if (!candidate.account.enabled) continue;
 		enabled += 1;
 		const block = blockReason(candidate.account, candidate.state, model, now);
-		if (block?.reason !== "quota" || block.until === null || block.until <= now) return null;
-		earliest = earliest === null ? block.until : Math.min(earliest, block.until);
+		if (block !== null && block.reason !== "quota") return null;
+		const rank = sampled.get(candidate.account.id);
+		const resetAt = block?.reason === "quota" && block.until !== null && block.until > now
+			? block.until
+			: rank?.exhausted === true && rank.resetAt !== null && rank.resetAt > now
+				? rank.resetAt
+				: null;
+		if (resetAt === null) return null;
+		earliest = earliest === null ? resetAt : Math.min(earliest, resetAt);
 	}
 	return enabled === 0 ? null : earliest;
 }
@@ -537,6 +548,21 @@ export async function runAttempts(options: {
 			astraRecoveryAccount = null;
 		}
 		if (rejectedAudio.size) all = all.filter(({ account }) => !rejectedAudio.has(account.id));
+		const quotaResetAt = rejectedAudio.size === 0
+			? quotaResetAtIfAllBlocked(all, db, provider, model, at)
+			: null;
+		if (quotaResetAt !== null) {
+			const retryAfter = Math.max(0, quotaResetAt - at);
+			return failNow(
+				"all_blocked",
+				429,
+				`all accounts for ${provider}/${model} are at their usage limit`,
+				Math.ceil(retryAfter / 1000),
+				lastAccount,
+				null,
+				Math.floor(quotaResetAt / 1000),
+			);
+		}
 		const boundSession = socket?.accountId != null ? null : sessionId;
 		const pick = resolve({
 			sessionId: boundSession,
@@ -554,21 +580,6 @@ export async function runAttempts(options: {
 		const benchWait = pick.retryAfterMs;
 		blockedRetryAfterMs = benchWait;
 		if (pick.accountId === null) {
-			const quotaResetAt = rejectedAudio.size === 0
-				? quotaResetAtIfAllBlocked(all, model, at)
-				: null;
-			if (quotaResetAt !== null) {
-				const retryAfter = Math.max(0, quotaResetAt - at);
-				return failNow(
-					"all_blocked",
-					429,
-					`all accounts for ${provider}/${model} are at their usage limit`,
-					Math.ceil(retryAfter / 1000),
-					lastAccount,
-					null,
-					Math.floor(quotaResetAt / 1000),
-				);
-			}
 			const waitingAt = retryNow();
 			const remaining = deadline - waitingAt;
 			if (remaining <= 0) break;

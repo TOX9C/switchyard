@@ -35,6 +35,7 @@ import type { Executor } from "../../src/providers/types.ts";
 import { modelId, providerId, type ModelId, type ProviderId } from "../../src/domain/ids.ts";
 import { createAccountState, createModelState } from "../../src/domain/state.ts";
 import { putSetting } from "../../src/storage/settings.ts";
+import { insertQuotaSamples } from "../../src/quota/store.ts";
 
 function tempDir(): { dir: string; db: DatabaseSync; dataDir: string; secrets: SecretBox } {
 	const dir = mkdtempSync(join(tmpdir(), "switchyard-http-"));
@@ -152,6 +153,35 @@ test("POST /v1/responses exposes preflight quota resets for T3 recovery", async 
 	assert.equal(res.json<{ error: { type?: string } }>().error.type, "usage_limit_reached");
 	assert.equal(res.headers["x-codex-active-limit"], "codex");
 	assert.equal(res.headers["x-codex-primary-used-percent"], "100");
+	assert.ok(Math.abs(Number(res.headers["x-codex-primary-reset-at"]) - Math.floor(resetAt / 1000)) <= 1);
+});
+
+test("POST /v1/responses short-circuits on fresh exhausted Codex quota samples", async (t) => {
+	const executor = stubExecutor("codex", () => jsonUpstream(chatCompletion()), { protocol: "openai-responses" });
+	const now = 1_800_000_000_000;
+	const { app, db, secrets } = await makeApp(t, [executor], () => now, undefined, 0);
+	const resetAt = now + 60_000;
+	for (const id of ["acct-a", "acct-b"]) {
+		addAccount(db, secrets, { id, provider: "codex" });
+		insertQuotaSamples(db, "codex", id, now, [{
+			pool: "codex:codex:5h",
+			model: null,
+			usedFraction: 1,
+			remaining: 0,
+			limit: null,
+			resetAt,
+		}]);
+	}
+
+	const res = await app.inject({
+		method: "POST",
+		url: "/v1/responses",
+		headers: { "content-type": "application/json", "user-agent": "codex_cli_rs/1.0", originator: "codex_cli_rs" },
+		payload: { model: "codex/gpt-6.3-astra", input: "hi" },
+	});
+	assert.equal(res.statusCode, 429);
+	assert.equal(executor.calls.length, 0);
+	assert.equal(res.json<{ error: { type?: string } }>().error.type, "usage_limit_reached");
 	assert.ok(Math.abs(Number(res.headers["x-codex-primary-reset-at"]) - Math.floor(resetAt / 1000)) <= 1);
 });
 
